@@ -292,6 +292,23 @@ What stands out:
   repeated "more markers" errors and needed about 30 % overlap to merge scans, and found no
   measuring tools in the MetroX software [S8]. A Pika review measured no reference part [S54].
   `DESKTOP_APP_PLAN.md` (section 1) lists more user reports, with links.
+- **Where Revopoint puts its cameras and lasers (looked at on 2026-11-28, at the owner's question).**
+  On the maker's own picture of the MetroX and MetroX Pro [S78] the body is a bar, 209 mm long, with
+  one camera at each end, each inside a ring of six LEDs (the "12 blue LEDs" of the specification),
+  a small colour camera between them, and one window in the middle of the bar that holds every
+  emitter: three small apertures (the laser line projectors) above a larger one (the full-field
+  projector). Scaled from that picture the two cameras are about 150 mm apart (an estimate from a
+  drawn perspective view, give or take 10 mm; no source states the figure). The MetroY is a curved
+  bar of about 21 cm with its two ends turned inward, by the external photographs of its FCC filing
+  [S79]; the filing's internal photographs show circuit boards, not the optics. Not found: any
+  statement of how the depth is computed. With the emitters midway between two cameras that far
+  apart, the two cameras see every line from 150 mm apart, which at 300 mm is about the same angle
+  as OpenHandScan gets between one camera and a laser on a 92 mm arm (28 against 25 degrees); that
+  the lines are matched between the two cameras is the usual design of such scanners and is this
+  document's reading, not Revopoint's statement. **What it means here:** OpenHandScan's two
+  cameras sit 60 mm apart on one board, so its lasers have to stand out on arms to get that angle;
+  a head as slim as Revopoint's needs two separate cameras about 150 mm apart with the emitters
+  between them, which is a different camera, not a different place for the lasers.
 
 ### 3.2 Professional, metrology-grade handheld scanners
 
@@ -718,6 +735,8 @@ claim comes from a web search's summary of it. "2026-11-23" notes what a second 
 - S74. Journal of Prosthodontics 2026, face scans with two handheld scanners and a smartphone. Summary only; the page refused. https://onlinelibrary.wiley.com/doi/full/10.1111/jopr.70228
 - S75. Wu, Dantanarayana, Yue, Huntley, Loughborough, SPIE 2017, hole geometries by fringe projection. Summary only. https://dspace.lboro.ac.uk/dspace-jspui/handle/2134/25980
 - S76. Schild and others, Measurement Science and Technology 2022, hole diameters from fitted cylinders. Summary only. https://publikationen.bibliothek.kit.edu/1000147685/148863644
+- S78. Revopoint, MetroX and MetroX Pro product page and its picture of the two scanners' fronts. Read in a browser on 2026-11-28 (the page opened; automated fetches had been refused before): specification table and the picture. https://www.revopoint3d.com/pages/3d-laser-scanner-metrox
+- S79. FCC filing 2AY7J-METROY (Revopoint MetroY, applied 2025-12-11), external and internal photographs by the test laboratory. Looked at on 2026-11-28. https://fccid.io/2AY7J-METROY
 
 **Professional scanners and software**
 - S21. Creaform, HandySCAN 3D BLACK series technical specifications. 2026-11-23: read again, unchanged. https://www.creaform3d.com/en/portable-3d-scanner-handyscan-3d/technical-specifications
@@ -817,3 +836,5 @@ claim comes from a web search's summary of it. "2026-11-23" notes what a second 
 [S74]: https://onlinelibrary.wiley.com/doi/full/10.1111/jopr.70228
 [S75]: https://dspace.lboro.ac.uk/dspace-jspui/handle/2134/25980
 [S76]: https://publikationen.bibliothek.kit.edu/1000147685/148863644
+[S78]: https://www.revopoint3d.com/pages/3d-laser-scanner-metrox
+[S79]: https://fccid.io/2AY7J-METROY
