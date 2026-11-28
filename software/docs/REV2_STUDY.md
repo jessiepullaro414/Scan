@@ -64,13 +64,17 @@ rev1, about $20 to $50 in parts.
 
 Asked whether a rev2 should reuse rev1's camera board twice (two narrow pairs at the ends of the head), the
 owner answered: "No ultimately, we want the best accuracy so we should march toward that". So rev2 is judged
-by accuracy, not by how much of rev1 it reuses or how little it costs. What follows from the study:
+by accuracy, not by how much of rev1 it reuses or how little it costs. The owner then put the goal in one
+sentence: "The most accurate scanner that someone could make at their house." That sets two limits at once:
+accuracy decides between designs, and everything in it must be buyable, printable and adjustable by a maker
+at home, with the proof run at home too. What follows from the study:
 
 1. **Every step is proven by measurement.** The verification kit (option D) and a tool that turns its scans
    into the standards' numbers come first, on rev1, because without them no later step can be shown to help.
 2. **A traceable scale.** The calibration board measured, then scale bars seen by the scanner itself.
 3. **Positioning by targets** (option A's dots and LED rings, a solved target map), as every accurate laser
-   scanner read here does.
+   scanner read here does. Stickers on or around the part are therefore part of the accurate mode (read
+   from the owner's answer; not said in so many words).
 4. **A wide, stiff, triggered camera pair** (option B, on carbon), with the best global-shutter sensors that
    can be had, not rev1's board. More than two cameras only if they are triggered together and the
    measurements show blind spots that two leave.
