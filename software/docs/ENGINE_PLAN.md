@@ -1044,7 +1044,12 @@ and thin parts".
          times stiffer in the laser crossings was better on 8 of 9 drifts with a reference
          and 7 of 9 without, and left the true poses of the short walls and sphere scans 3
          to 5 times less wrong (the bracket's a little).
-         It changes scan results, so it needs the scorecard before it is adopted (E-D1).
+         **On the scorecard 2026-11-28: not adopted.** With a fresh baseline of the app's
+         chain (`tools/scorecard_baselines/2026-11-28-gpu-core-app.json`), the crossings
+         act on 1 of 36 recordings with either setting; that one's small features came
+         out a little worse with the stiffer prior and nothing came out better. The
+         held-out check refuses the crossings on 31 recordings, so the scorecard has
+         almost nothing for this setting to act on.
        - **The app's Make mesh on such a scan, done 2026-11-28** (`VALIDATION.md`, "Make mesh
          on a scan with frames in turn"): Follow the camera, Straighten, Fuse and Refine
          with lasers through the server. Most worked already; mended: the result folder

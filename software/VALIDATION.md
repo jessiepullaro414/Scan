@@ -7548,14 +7548,40 @@ tests' (seed 3). The lead was followed in the design that was built, over nine d
   default gives 6.20). A change of today's default is a scan-result change and needs the scorecard: a task of its
   own.
 
+**The stiffer motion prior on the scorecard, the same day: not adopted** (the owner said yes to the run). Two runs
+of what the app's Make mesh runs, on the graphics card, 36 recordings each, from a frozen copy of be8de5f:
+
+- A fresh baseline with the default settings, saved as `tools/scorecard_baselines/2026-11-28-gpu-core-app.json`
+  (62 minutes). It replaces the one of 2026-11-21, which was made by older code, as the baseline of the app's
+  chain.
+- The same with `curve.odo_mm = 0.0632` and `curve.odo_deg = 0.0158` (both divided by the square root of ten;
+  38 minutes), compared with it.
+
+| | default | stiffer prior |
+|---|---|---|
+| recordings where the laser crossings act | 1 of 36 (`hard-speck2`) | the same one |
+| refused by the held-out check ("not better") / too few crossings | 31 / 4 | 31 / 4 |
+| `hard-speck2`: crossings, held-out ratio, poses moved | 295, 0.763, 1.41 mm | 295, 0.767, 1.00 mm |
+| `hard-speck2`: camera path error, median / largest / at the end | | -0.10 / -0.15 / +0.07 mm, within the spread |
+| `hard-speck2`: small features | | left boss radius 0.05 mm further off (worse than the spread), right boss radius 0.36, shaft diameter 0.11, shaft radius 0.08 further off |
+| scene rows identical | | 29 of 30 |
+| verdict | | worse on one scene (`hard-bracket-speckle`), better on none |
+
+So it does not meet the rule for adopting a change (better or the same on every scene, nothing small made worse),
+and `CurveParams` keeps `odo_mm = 0.2`, `odo_deg = 0.05`. Why the scorecard shows so little: on these recordings the
+held-out check already refuses the crossings nearly everywhere, so the prior's stiffness has nothing to act on.
+The gains of the nine drifts were on orbits with a drift put in by hand, where the crossings do act; the scorecard
+has one recording of that kind. No driver timeout in either run (the count stayed 5). Tables:
+`D:\OpenHandScan-work\scratch\x8\sc1128-base.md`, `sc1128-stiff.md`.
+
 Processor path, 640 x 400, the recordings above; the short scans' tracked paths and meshes were taken from the
 earlier runs. Not measured: meshes and wall thickness, the graphics card, 1280 px, drift on the short scans.
 Work files: `D:\OpenHandScan-work\scratch\turnW` (`sweep.py`, `show.py`, `meas\*.jsonl`).
 
 **Open, as tasks of their own.** Refusing a line's crossing with the same line of a near frame; a held-out check
 that false crossings at bends cannot pass, and that a drift like seed 1's cannot pass; the choice of the pair per
-pair of curves. The weighting is not the remedy in turn ("Nine drifts" above). For today's way: the stiffer
-motion prior, on the scorecard. Until then the crossings are not to be relied on to straighten an in-turn
+pair of curves. The weighting is not the remedy in turn ("Nine drifts" above), and for today's way the stiffer
+motion prior did not pass the scorecard (above). Until then the crossings are not to be relied on to straighten an in-turn
 scan, and the server's Straighten step, when it learns frames in turn, should say so or leave them off.
 
 **Tests.** `tests/test_track_curve_ba_in_turn.py`, 13: the guard of six (five digests, and a kinds column of
