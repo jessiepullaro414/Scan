@@ -7696,10 +7696,33 @@ mean lateness 3.7 ms). `tests/test_devices_pico.py`: 22 pass in three runs; in a
 busy on this PC, `test_alternating_start_nudge_period_and_stop` failed once (a test that runs in real time; the
 changed lines do not run on a PC), not seen again and its message not kept.
 
+**The last 1 in 100, traced and mended the same day (firmware 1.3.2, no change to the protocol).** Timed on the
+board: acting on a line and answering takes the loop 0.6 ms for `HB`, 1.2 ms for `TIME`, 1.8 to 2.2 ms for
+`STATUS` and 2.5 ms for `EMIT`, after about 0.15 ms for each character taken in (up to 32 in one pass). A switch
+that fell due meanwhile waited, and a 1 ms window inside it was lost. Now, only while the dots and the lasers
+are in turn: the loop takes in two characters a pass, and a complete line waits until no switch is due within
+3 ms, at most 20 ms (so that a fast switching, where one is always due, can still be stopped). Lines are answered
+in the order they came, a line that was too long included. Without `ALT` nothing waits and nothing changes.
+
+| 30 s each, the PC asking `STATUS` once a second | 1.3.1 | 1.3.2 |
+|---|---|---|
+| 60 frames a second: lateness, mean / worst | 0.21 / 4.1 ms | 0.22 / 1.2 ms |
+| windows missed, of 1800 | 11 | 2 |
+| 120 frames a second: lateness, mean / worst | 0.20 / 3.7 ms | 0.24 / 1.9 ms |
+| windows missed, of 3600 | 31 | 0 |
+| a `TIME` question and its answer (no switching), best / median | 2.49 / 2.53 ms | 2.53 / 2.61 ms |
+
+Tests: `tests/test_firmware.py`, 39 pass (3 new). With a command every 23.7 ms and the measured costs the real
+main loop misses no window, stays within 0.6 ms, and answers every command in order within 25 ms; on 1.3.1 that
+test reproduces the board (8 windows missed, worst 3.2 ms). A waiting line is not starved at the shortest period;
+the order holds when the switching stops while lines wait. With `tests/test_devices_pico.py`: 61 pass, three runs.
+
 **Still open.**
 
-- About 1 window in 100 is still missed and the worst switch is 4 ms late. Not yet traced; the suspects are the
-  commands the PC sends (the loop reads up to 32 characters in one pass, then answers) and the collections.
+- With 1.3.2 (above) 2 windows of 5400 are still missed and the worst switch is 1.2 to 1.9 ms late; the mean
+  lateness, 0.2 ms, is the loop's own pass (0.3 to 0.6 ms). A polled MicroPython loop will not get much below
+  that; exact windows would need the RP2040's own timing hardware (PIO), which an ESP32 does not have. Not
+  started, and not known to be needed: it depends on how much lateness the pictures tolerate.
 - Nothing with the motion sensor: its I2C reads, a line per sample over USB. With a stand-in sensor one pass with
   a sample took about 1.2 ms, so 833 samples a second may be out of reach on this board; the app asks for 416.
 - No emitter, no trigger button, no camera together with it; an ESP32 not tried.
@@ -7707,8 +7730,8 @@ changed lines do not run on a PC), not seen again and its message not kept.
   clock, but the PC's answers were slower than they would be on a quiet PC.
 
 Work files: `D:\OpenHandScan-work\scratch\pico\work` (`put.py` copies files over the raw REPL with pyserial
-alone, `ask.py`, `app_open.py`, `alt_late.py`, `probe.py`, `probe2.py`, `alt_late_busy.json`,
-`alt_late_mended.json`).
+alone, `ask.py`, `app_open.py`, `alt_late.py`, `probe.py`, `probe2.py`, `probe3.py`, `alt_late_busy.json`,
+`alt_late_mended.json`, `alt_late_132.json`).
 
 ## What the metrics mean
 

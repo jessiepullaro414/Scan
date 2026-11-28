@@ -55,7 +55,7 @@ python -m serial.tools.miniterm COM5 115200 --eol LF -e
 Then type:
 
 ```
-HELLO          -> OK HELLO ohs-fw 1.3.1 imu=LSM6DSOX
+HELLO          -> OK HELLO ohs-fw 1.3.2 imu=LSM6DSOX
 STATUS         -> S emit=0,0,0 imu=0 btn=0 up=42.137
 EMIT 0 0 20    -> OK EMIT 0 0 20      dot projector at 20 %; it switches off 1.5 s later (watchdog)
 IMU 104        -> OK IMU 104 6.1086524e-04 2.3928226e-03, then a stream of "I <t_us> gx gy gz ax ay az"
@@ -180,19 +180,22 @@ from what the pictures show.
 * While switching, the main loop leaves out the IMU read and the temperature read when a switch is
   due within 0.6 ms, and the garbage collection when one is due within 5 ms, so neither delays a
   switch (the IMU sample waits in the sensor; its time stamp can then be about 0.3 ms further off).
+  A command costs the loop 0.6 to 2.6 ms on a real Pico, so while switching (1.3.2) the loop takes in
+  two characters a pass and a complete line waits until no switch is due within 3 ms, at most 20 ms.
+  Lines are answered in the order they came; without `ALT` nothing waits.
   A window the loop reaches only after its end is skipped whole and counted as missed; a late loop
   never moves the grid. `STATUS` reports the mean and the worst lateness in microseconds of the
   switches since the last `STATUS` (`late=`), their number (`sw=`) and the missed windows (`miss=`),
   then counts afresh.
 * Without an `ALT` command the firmware behaves exactly as 1.2.0.
 * **Status:** on the simulated board (`software/tests/test_firmware.py`) the windows stay within 2 us
-  of their exact times over 10 000 cycles. On a real Pico (RP2040, MicroPython 1.29.0, firmware 1.3.1,
+  of their exact times over 10 000 cycles. On a real Pico (RP2040, MicroPython 1.29.0, firmware 1.3.2,
   2026-11-28; no IMU and no emitter wired, every level at 0, the PC asking `STATUS` once a second and
-  syncing the clock): the switches are 0.2 ms late on average and 4 ms at worst, and about 1 window in
-  100 is missed (11 of 1800 in 30 s at 60 frames a second, 31 of 3600 at 120). Firmware 1.3.0 missed
-  four in five there: its main loop asked `gc.mem_free()` on every pass, which takes 7 ms on the real
-  board. Not measured yet: with the IMU streaming (I2C reads and a line per sample), and on an ESP32.
-  Read `late=` and `miss=` in `STATUS`.
+  syncing the clock): the switches are 0.2 ms late on average and 1.2 to 1.9 ms at worst, and 2 windows
+  of 5400 were missed (2 of 1800 in 30 s at 60 frames a second, none of 3600 at 120). Firmware 1.3.0
+  missed four in five there (its main loop asked `gc.mem_free()` on every pass, 7 ms on the real
+  board), 1.3.1 about 1 in 100 (a command falling on a window). Not measured yet: with the IMU
+  streaming (I2C reads and a line per sample), and on an ESP32. Read `late=` and `miss=` in `STATUS`.
 
 ## Safety behaviour
 

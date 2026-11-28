@@ -66,7 +66,11 @@ Choices where the contract leaves room (all documented for the host client):
   a running switching answer ``E ALTN not running``.
 * While switching, the main loop leaves out the IMU read and the temperature read when a switch is
   due within ALT_GUARD_US, and ``run()`` leaves out the garbage collection when one is due within
-  ALT_GC_GUARD_US, so neither delays a switch. The deferred IMU sample waits in the sensor; its
+  ALT_GC_GUARD_US, so neither delays a switch. A command from the host costs the loop 0.6 to 2.6 ms
+  on a real Pico, so while switching ``run()`` takes in only ALT_RX_PER_STEP characters a pass and a
+  complete line waits (1.3.2) until no switch is due within ALT_CMD_GUARD_US, at most
+  ALT_HOLD_MAX_US; lines are always answered in the order they came, and without ``ALT`` nothing
+  waits. The deferred IMU sample waits in the sensor; its
   time stamp can then be up to about half that guard further off. A window the loop came round
   for only after its end is skipped whole (counted as ``miss``); a late loop never shifts the grid.
   ``STATUS`` reports the mean and the worst lateness of the switches since the last ``STATUS``
@@ -88,9 +92,10 @@ the main program (``main.py`` at boot, ``mpremote run``, Thonny "Run"), never on
 import sys
 
 FW_NAME = "ohs-fw"
-FW_VERSION = "1.3.1"  # 1.1.0: IMU chip temperature (C lines, STATUS temp=); 1.2.0: a channel per laser (EMIT with 5 levels);
+FW_VERSION = "1.3.2"  # 1.1.0: IMU chip temperature (C lines, STATUS temp=); 1.2.0: a channel per laser (EMIT with 5 levels);
 # 1.3.0: the dots and the lasers in turn, timed by the Pico's own clock (ALT, ALTN, ALTP)
 # 1.3.1: the main loop no longer asks gc.mem_free() (7 ms a call on a real Pico); no change to the protocol
+# 1.3.2: while switching in turn a command waits for a gap between the switches; no change to the protocol
 
 # Pin map (README.md wiring section): GPIO numbers on the Raspberry Pi Pico
 PIN_LASER_V = 2  # vertical-line laser, NPN low-side switch via 1 kOhm
@@ -139,6 +144,10 @@ ALT_PERIOD_MAX_NS = 100000000  # ALT: the longest (100 ms, 10 frames a second)
 ALT_GUARD_US = 600  # while switching: no IMU or temperature read when a switch is due sooner than this
 ALT_GC_GUARD_US = 5000  # while switching: no garbage collection when a switch is due sooner than this
 # (a collection takes up to 4.7 ms on a real Pico)
+ALT_RX_PER_STEP = 2  # while switching: characters taken in per loop pass (about 0.15 ms each on a real Pico)
+ALT_CMD_GUARD_US = 3000  # while switching: a complete line waits while a switch is due sooner than this
+# (acting on a line and answering takes 0.6 ms for HB, up to 2.6 ms for EMIT, on a real Pico)
+ALT_HOLD_MAX_US = 20000  # ... but never longer than this, so the host can always stop a fast switching
 
 
 def _parse_int(text):
@@ -221,6 +230,10 @@ class Firmware:
         self.temp_c100 = None  # last IMU chip temperature, hundredths of a degree C
         self._rx = []
         self._rx_overflow = False
+        # Lines held back while switching in turn (process()): (time it was complete, line); the line is
+        # None for one that was too long. _holding is True only while process() feeds characters.
+        self._held = []
+        self._holding = False
         # Emitters in turn (ALT). The period now running starts at _alt_us + _alt_ns / 1000 (the
         # nanoseconds kept apart, so no rounding error builds up); _alt_k is 0 in the dots period, 1 in
         # the lasers period; _alt_lit is True while that period's window is on; _alt_next is the time
@@ -298,16 +311,17 @@ class Firmware:
 
     # ------------------------------------------------------------------ input
     def feed(self, chars):
-        """Consume received characters; complete lines are executed immediately."""
+        """Consume received characters; complete lines are executed immediately (from the main loop,
+        while switching in turn or while earlier lines wait: held for :meth:`process` to run)."""
         for c in chars:
             if c == "\n" or c == "\r":
                 rx = self._rx
                 self._rx = []
                 if self._rx_overflow:
                     self._rx_overflow = False
-                    self.send("E line too long")
+                    self._line(None)
                 elif rx:
-                    self.handle_line("".join(rx))
+                    self._line("".join(rx))
             elif self._rx_overflow:
                 pass
             elif len(self._rx) >= MAX_LINE:
@@ -315,6 +329,25 @@ class Firmware:
                 self._rx_overflow = True
             else:
                 self._rx.append(c)
+
+    def _line(self, line):
+        """A complete line (None: one that was too long): run it now, or hold it for process()."""
+        if self._holding and (self.alt or self._held):
+            self._held.append((self.now(), line))
+        elif line is None:
+            self.send("E line too long")
+        else:
+            self.handle_line(line)
+
+    def _run_held(self):
+        """The oldest held line, when no switch is due soon or it has waited long enough."""
+        if self.alt and self.switch_due_within(ALT_CMD_GUARD_US) and self.now() - self._held[0][0] < ALT_HOLD_MAX_US:
+            return
+        line = self._held.pop(0)[1]
+        if line is None:
+            self.send("E line too long")
+        else:
+            self.handle_line(line)
 
     def handle_line(self, line):
         """Execute one command line (terminator already removed)."""
@@ -583,8 +616,15 @@ class Firmware:
         """
         try:
             if chars:
-                self.feed(chars)
-            return self.step()
+                self._holding = True
+                try:
+                    self.feed(chars)
+                finally:
+                    self._holding = False
+            sent = self.step()
+            if self._held:
+                self._run_held()  # after the switches that were due, one line a pass
+            return sent
         except Exception as e:
             try:
                 self.fault("internal", e)
@@ -763,7 +803,8 @@ def run(machine=None, time=None, select=None, stdin=None, stdout=None, max_itera
                 n += 1
             chars = ""
             k = 0
-            while k < MAX_RX_PER_STEP and _readable(poller, ipoll, pollin):
+            limit = ALT_RX_PER_STEP if fw.alt else MAX_RX_PER_STEP
+            while k < limit and _readable(poller, ipoll, pollin):
                 c = stdin.read(1)
                 if not c:
                     break

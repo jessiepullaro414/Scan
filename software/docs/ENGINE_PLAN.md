@@ -982,8 +982,13 @@ and thin parts".
          firmware on a real Pico"). 1.3.0 missed four windows in five: its main loop
          asked `gc.mem_free()` on every pass, 7 ms on the real board. **Firmware 1.3.1**
          collects by the clock instead: switches 0.2 ms late on average, 4 ms at worst,
-         about 1 window in 100 missed. Open: that last 1 in 100 (the PC's commands are
-         the suspect), the loop with the motion sensor streaming, the ESP32.
+         about 1 window in 100 missed. **Firmware 1.3.2**: while switching, a command
+         from the PC (0.6 to 2.6 ms of the loop's time) waits for a gap between the
+         switches: 2 windows of 5400 missed, worst 1.2 to 1.9 ms. Open: the loop with
+         the motion sensor streaming (its guard of 0.6 ms is shorter than a pass with a
+         sample, about 1.2 ms with a stand-in sensor), the ESP32, and whether the
+         pictures need windows more exact than a polled loop gives (then the RP2040's
+         PIO; not started).
     2. *Frame kinds, the simulator and the kind from the pictures, done 2026-11-27.*
        - A recording can say what light each frame holds: `both` (today's frames), `dots`,
          `lasers`, `mixed` (the switch fell inside the exposure) or `dark`. It is a fourth

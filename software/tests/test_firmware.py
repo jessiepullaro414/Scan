@@ -1243,6 +1243,95 @@ def test_run_loop_collects_by_the_clock_while_the_imu_streams(fw_on_path, monkey
     assert n_imu > 0.9 * 416 * 2.0 * (1 - 0.0047 / (fw.GC_PERIOD_US * 1e-6) - 0.01)  # all but those a collection covers
 
 
+class CostlyStdin(TimedStdin):
+    """Taking a character in costs what it costs on a real Pico (about 0.15 ms)."""
+
+    def read(self, n: int = 1) -> str:
+        self.clock.advance(150)
+        return super().read(n)
+
+
+def _run_with_command_costs(script, iterations):
+    """The real main loop on the simulated board with what a command costs on a real Pico (measured
+    2026-11-28: 0.15 ms a character taken in, 0.6 ms for ``HB`` up to 2.6 ms for ``EMIT`` to act and
+    answer; here 2 ms for every line the firmware writes). Returns (clock, start, [(time, line)])."""
+    clock = SimClock(10_000_000)
+    t0 = clock.t
+    stdin = CostlyStdin(clock, [(t0 + dt, text) for dt, text in script])
+    machine, time_mod, select_mod, _, _, _ = make_stubs(clock, stdin, imu_present=False)
+    lines = []
+    buf = [""]
+
+    def write(s):
+        buf[0] += s
+        while "\n" in buf[0]:
+            line, buf[0] = buf[0].split("\n", 1)
+            clock.advance(2000)
+            lines.append((clock.t, line))
+
+    fw.run(machine, time_mod, select_mod, stdin, types.SimpleNamespace(write=write), max_iterations=iterations)
+    return clock, t0, lines
+
+
+def test_a_command_waits_for_a_gap_between_the_switches(fw_on_path):
+    """On a real Pico with firmware 1.3.1 about 1 window in 100 was missed with the dots and the lasers in
+    turn, and the worst switch was 4 ms late: a command from the PC takes the loop 0.6 to 2.6 ms, and a
+    1 ms window that falls inside that is lost. While switching, a complete line now waits until no
+    switch is due soon, and the characters are taken in a few at a pass."""
+    seconds = 3.0
+    script = [(0, "EMIT 10 20 30\n"), (20_000, "ALT 16666667 3000 1000\n")]
+    asked = []
+    k = 0
+    t = 50_000
+    while t < seconds * 1e6 - 60_000:  # a command every 23.7 ms, so that they fall all over the cycle
+        text = ("TIME", "HB", "EMIT 10 20 30", "TIME")[k % 4]
+        script.append((t, text + "\n"))
+        if text != "HB":
+            asked.append((t, text))
+        k += 1
+        t += 23_700
+    script.append((int(seconds * 1e6), "STATUS\n"))
+    clock, t0, lines = _run_with_command_costs(script, 200_000)
+    assert clock.t > t0 + int(seconds * 1e6) + 50_000
+    st = [ln for _, ln in lines if ln.startswith("S ")][0]
+    late = [int(x) for x in st.split(" late=")[1].split()[0].split(",")]
+    assert int(st.split(" miss=")[1]) == 0, st
+    assert late[1] < 600, st  # worst lateness in us: a few characters taken in, or one pass of the loop
+    assert int(st.split(" sw=")[1].split()[0]) >= 0.95 * 4 * 30 * (seconds - 0.02)
+    # every command is answered, in the order asked, and soon: within a cycle
+    answers = [(t, ln) for t, ln in lines if ln.startswith(("T ", "OK EMIT"))][1:]  # without the first EMIT's
+    assert len(answers) == len(asked)
+    for (t_ask, text), (t_ans, ln) in zip(asked, answers):
+        assert ln.startswith("T " if text == "TIME" else "OK EMIT"), (text, ln)
+        assert 0 < t_ans - (t0 + t_ask) < 25_000, (text, t_ans - t0 - t_ask)
+
+
+def test_a_waiting_command_is_not_starved_by_fast_switching(fw_on_path):
+    """With the shortest period (2 ms) a switch is always due soon. A line still runs after it has
+    waited ALT_HOLD_MAX_US, so the PC can always stop the switching."""
+    script = [(0, "ALT 2000000 900 900\n"), (100_000, "TIME\n"), (200_000, "HB\n"), (300_000, "ALT 0\n"),
+              (400_000, "STATUS\n")]
+    clock, t0, lines = _run_with_command_costs(script, 60_000)
+    t_time = [t for t, ln in lines if ln.startswith("T ")]
+    t_stop = [t for t, ln in lines if ln == "OK ALT 0"]
+    assert len(t_time) == 1 and len(t_stop) == 1
+    assert t_time[0] - (t0 + 100_000) < fw.ALT_HOLD_MAX_US + 15_000
+    assert t_stop[0] - (t0 + 300_000) < fw.ALT_HOLD_MAX_US + 15_000
+    st = [ln for _, ln in lines if ln.startswith("S ")][0]
+    assert " alt=" not in st  # stopped
+
+
+def test_lines_keep_their_order_when_the_switching_stops_while_they_wait(fw_on_path):
+    """A line too long, commands held while switching and commands after the watchdog or ``ALT 0`` has
+    stopped it are answered in the order they came."""
+    script = [(0, "ALT 16666667 3000 1000\n"),
+              (50_000, "TIME\n" + "X" * 80 + "\nALT 0\nHELLO\nSTATUS\n")]
+    clock, t0, lines = _run_with_command_costs(script, 30_000)
+    got = [ln.split()[0] + " " + ln.split()[1] if ln.startswith(("OK", "E ")) else ln.split()[0]
+           for _, ln in lines if not ln.startswith("L ")]
+    assert got == ["OK ALT", "T", "E line", "OK ALT", "OK HELLO", "S"]
+
+
 # --------------------------------------------------------------------------- MicroPython compatibility lint
 ALLOWED_IMPORTS = {"sys", "struct", "math", "machine", "select", "time", "gc", "lsm6dsox"}
 
