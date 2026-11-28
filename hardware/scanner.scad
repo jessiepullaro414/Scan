@@ -80,10 +80,19 @@ base_h2 = 56;   // camera centre -> low horizontal-line laser centre (Z, below).
 st_board      = [80, 16.5];  // PCB width (X), height (Z)
 st_board_t    = 1.6;
 st_base       = 60;        // lens centre-to-centre distance
-// 4 M2 holes, one per corner, hole edge 0.8 mm in from the board edges -> centres 0.8 + 1.1 = 1.9 mm in
-st_hole_in    = 1.9;
-st_holes      = [for (sx=[-1,1], sz=[-1,1]) [sx*(st_board[0]/2 - st_hole_in), sz*(st_board[1]/2 - st_hole_in)]];
+// 4 M2 holes, one per corner. Measured with calipers on 2026-11-28, inside jaws in the holes: outer
+// edge to outer edge 78.45 mm along the board and 14.99 mm across it, one hole 2.10 mm (inside jaws
+// read a small hole a little small: taken as 2.15). Centres: 78.45 - 2.15 and 14.99 - 2.15.
+// The first value here was 76.2 x 12.7 (from the board's size and the holes' distance to its edge):
+// 0.1 mm off at every corner, and with the print's shrink too much for an M2 screw in a 2.15 mm
+// hole, which has less than 0.1 mm of play (first build: the screws would not go in).
+st_hole_sp    = [76.3, 12.85];   // hole centres: along the board (X), across it (Z)
+st_holes      = [for (sx=[-1,1], sz=[-1,1]) [sx*st_hole_sp[0]/2, sz*st_hole_sp[1]/2]];
 st_pilot_d    = 1.8;       // M2 self-tapping
+// The two posts at +x have short slots instead of round holes: a print comes out a little short
+// (ASA about 0.5 %, 0.4 mm over this length), which puts the board's holes outward of the posts'.
+// The -x pair sets the board's place; the slots reach from st_slot[0] to st_slot[1] along X.
+st_slot       = [-0.15, 0.65];
 st_standoff_d = 4.4;       // clears the lens openings (posts sit ~10.3 mm from the lens axes)
 st_lens_d     = 14;        // lens + holder, round
 st_lens_len   = 16;        // lens front above the PCB front
@@ -97,6 +106,21 @@ st_base_gap   = 1.1;       // hole centre -> edge of the holder's base (estimate
 st_base_h     = 2.5;       // height of that base above the PCB
 st_base_clear = 0.3;       // gap left between the post and the base
 st_post_ext   = 2.5;       // how far each post is stretched away from the lens
+
+/* [Camera cable] */
+// The board's USB-C socket is on its FRONT (lens) face, in the middle, and opens over the bottom
+// edge: the plug comes straight down, in front of the cable slot, and the opening's floor is only
+// 11.75 mm below the board (found on the first build, 2026-11-28: the plug hit the floor). So the
+// slot is carried forward under the socket, through the head's floor and the grip's solid top, and
+// the plug hangs down into the grip. What stood there is moved or left out: the two front screws
+// from the opening down into the grip (the yoke's four cross screws and the two rear ones hold the
+// head), the faceplate's bottom-centre screw, and the grip halves' front pin.
+cam_plug      = [14.5, 8];  // opening for the plug's body, X and Y (a USB-C plug is about 12.5 x 6.5 mm); [0, 0] = none
+cam_usb_x     = 0;          // the socket's centre along the board
+cam_usb_h     = 1.6;        // the socket's centre above the board's front face
+cam_plug_len  = 22;         // the plug's hard body below the socket (dummy in the assembly view only: measure yours).
+                            // The grip's front wall leans back under the head, so a body longer than about
+                            // 26 mm touches it; the thinner strain relief and the cable pass further down.
 
 /* [Head] */
 head_d      = 36;
@@ -118,7 +142,7 @@ cable_slit  = 6;           // slit from that slot to the back edge, so wires lea
 laser_d        = 12;
 laser_len      = 35;
 laser_clear    = 0.35;
-setscrew_pilot = 2.6;      // M3 screw self-taps, pinches the module
+setscrew_pilot = 1.8;      // M2 screw cuts its own thread and pinches the module (2.6 for an M3, as until 2026-11-28)
 doe_d          = 5;        // DOE disc (Lasermate 5 mm PET)
 doe_recess     = 0.5;
 doe_lip        = 1.2;      // printed lip in front of the DOE
@@ -180,7 +204,7 @@ grip_y      = 34;
 grip_r      = 5;    // leaves a 20 mm flat front face for the 16 mm button bezel
 grip_wall   = 2.5;
 ledge_t     = 14;   // solid top of the grip: takes the screws from above and from the yoke
-grip_screws = [[7.5, -10], [-7.5, -10], [7.5, -26], [-7.5, -26]];
+grip_screws = [[7.5, -10], [-7.5, -10], [7.5, -26], [-7.5, -26]];  // the front two are left out where the camera's plug comes down (grip_screws_used)
 button_d    = 16.2; // Adafruit 16 mm panel-mount momentary pushbutton (#1502-#1505)
 button_z    = -30;  // the button's body tilts up inside: keep it below the ledge
 pico_cz     = -64;
@@ -208,7 +232,8 @@ pin_fit   = 0.3;    // hole = pin + this
 pin_pos   = [[-56, 9], [56, -9]];  // world x, z. The second hole is a short slot
 gpin_d    = 4;      // pins between the grip halves
 gpin_h    = 3;
-gpin_pos  = [[-7, -7], [-31, -7]]; // world y, z below the head's underside
+gpin_pos  = [[-26.5, -11.5], [-31, -7]]; // world y, z below the head's underside; both behind the cable slot
+                                         // (the front one stood at [-7, -7], where the camera's plug now comes down)
 corner_r  = 3;      // outline radius of the head, faceplate and cover
 edge_c    = 1.2;    // chamfer on the visible outer edges
 logo      = "OpenHandScan";
@@ -238,6 +263,17 @@ frame_screws = [for (sx=[-1,1], sz=[-1,1]) [sx*(bw/2 - 3.5), sz*(bh/2 - 4)],
                 [0, bh/2 - 4], [0, -(bh/2 - 4)]];
 // the back cover has no bottom-centre screw when the wire slit runs there
 cover_screws = [for (p = frame_screws) if (!(cable_slit > 0 && p[0] == 0 && p[1] < 0)) p];
+// the opening for the camera's plug (world): X centred on the socket, Y from the cable slot's front
+// edge (y0) forward to just in front of the plug (y1)
+cam_plug_on = cam_plug[0] > 0 && cam_plug[1] > 0;
+cam_plug_y1 = -st_standoff_h + cam_usb_h + cam_plug[1]/2;
+cam_plug_y0 = grip_cy + cable_slot[1]/2;
+function near_cam_plug(x, y, r) = cam_plug_on && abs(x - cam_usb_x) - r < cam_plug[0]/2 + 1.2
+                                  && y + r > cam_plug_y0 && y - r < cam_plug_y1 + 1.2;
+// the screws from the camera opening down into the grip: not where the plug comes down
+grip_screws_used = [for (s = grip_screws) if (!near_cam_plug(s[0], s[1], m3_head_d/2)) s];
+// the faceplate's screws: not the bottom-centre one when its insert would stand in the plug's opening
+face_screws = [for (p = frame_screws) if (!(p[1] < -ph/2 && near_cam_plug(p[0], -ins_depth, ins_d/2))) p];
 
 // ------------------------------- helpers -------------------------------
 module ycyl(d, h, center=false) rotate([-90,0,0]) cylinder(d=d, h=h, center=center);
@@ -367,13 +403,16 @@ module head() {
         // off, the wires slide out to the back one by one and the head comes away with nothing desoldered
         if (cable_slit > 0) translate([-cable_slit/2, -head_d - eps, head_bot - eps])
             cube([cable_slit, head_d + grip_cy + eps, bh/2 - ph/2 + 2*eps]);
+        // ... and forward under the camera's USB-C socket: its plug drops through the floor into the grip
+        if (cam_plug_on) translate([cam_usb_x - cam_plug[0]/2, cam_plug_y0 - eps, head_bot - eps])
+            cube([cam_plug[0], cam_plug_y1 - cam_plug_y0 + eps, bh/2 - ph/2 + 2*eps]);
         // grip screws: M3 x 12 dropped in from the opening, counterbored
-        for (s = grip_screws) {
+        for (s = grip_screws_used) {
             translate([s[0], s[1], head_bot - eps]) cylinder(d=m3_clear, h=bh/2 - ph/2 + 2*eps);
             translate([s[0], s[1], -ph/2 - 3]) cylinder(d=m3_head_d, h=3 + eps);
         }
         // heat-set inserts: faceplate (front) and back cover (back)
-        for (p = frame_screws) translate([p[0], -ins_depth, p[1]]) ycyl(ins_d, ins_depth + eps);
+        for (p = face_screws) translate([p[0], -ins_depth, p[1]]) ycyl(ins_d, ins_depth + eps);
         for (p = cover_screws) translate([p[0], -head_d - eps, p[1]]) ycyl(ins_d, ins_depth + eps);
         // alignment pin holes: faceplate pins (front), back cover pins (back, mirrored in z)
         for (i = [0:1]) {
@@ -438,12 +477,12 @@ module faceplate() {
         }
         for (sx=[-1,1]) translate([sx*st_base/2, 0, -eps])               // lens openings, 45 deg flare
             cylinder(d1=st_lens_hole + 2*fp_t, d2=st_lens_hole, h=fp_t + 2*eps);
-        for (h = st_holes) translate([h[0], h[1], fp_t + 1])
+        for (h = st_holes) hull() for (e = (h[0] > 0 ? st_slot : [0, 0])) translate([h[0] + e, h[1], fp_t + 1])
             cylinder(d=st_pilot_d, h=st_standoff_h);
         for (h = st_holes)                                               // notch for the lens holder's base
             translate([h[0] - sign(h[0])*(st_base_gap - st_base_clear + 2), h[1], fp_t + st_standoff_h - (st_base_h + 0.5)/2 + eps])
                 cube([4, st_standoff_d + 2, st_base_h + 0.5], center=true);
-        for (p = frame_screws) translate([p[0], p[1], -eps]) screw_seat(fp_t);
+        for (p = face_screws) translate([p[0], p[1], -eps]) screw_seat(fp_t);
     }
 }
 
@@ -525,7 +564,12 @@ module grip_full() {
         }
         translate([-cable_slot[0]/2, grip_cy - cable_slot[1]/2, head_bot - ledge_t - 1])
             cube([cable_slot[0], cable_slot[1], ledge_t + 2]);
-        for (s = grip_screws)
+        if (cam_plug_on) intersection() {                      // the camera's plug comes down in front of the slot
+            translate([cam_usb_x - cam_plug[0]/2, cam_plug_y0 - eps, head_bot - ledge_t - 1])
+                cube([cam_plug[0], cam_plug_y1 - cam_plug_y0 + eps, ledge_t + 2]);
+            grip_frame() grip_loft(grip_wall);                 // the leaning front wall keeps its thickness
+        }
+        for (s = grip_screws_used)
             translate([s[0], s[1], head_bot - ins_depth]) cylinder(d=ins_d, h=ins_depth + eps);
         for (sx=[-1,1], y = yoke_screw_y)                      // inserts for the yoke's cross screws
             translate([sx*(grip_x/2 - ins_depth + 0.3), y, head_bot - yoke_screw_z]) scale([sx, 1, 1]) xcyl(ins_d, ins_depth);
@@ -567,6 +611,13 @@ module dummy_stereo() {
     for (sx=[-1,1]) translate([sx*st_base/2, 0, 0])
         color("black") translate([0, yb, 0]) ycyl(st_lens_d, st_lens_len);
 }
+// a USB-C plug in the camera's socket: its hard body, then the strain relief and the first of the cable
+module dummy_cam_plug() {
+    y = -st_standoff_h + cam_usb_h;
+    z = -st_board[1]/2 - 1;                                   // the socket's mouth, about 1 mm below the board's edge
+    color("dimgray") translate([cam_usb_x - 6.25, y - 3.25, z - cam_plug_len]) cube([12.5, 6.5, cam_plug_len]);
+    color("gray") translate([cam_usb_x, y, z - cam_plug_len - 10]) cylinder(d=5, h=10 + eps);
+}
 module dummy_laser(c="silver") {
     color(c) translate([0, -laser_len/2, 0]) ycyl(laser_d, laser_len);
 }
@@ -597,6 +648,7 @@ module assembly() {
     color("#e8762c") grip_left();
     color("#e8762c") grip_right();
     dummy_stereo();
+    if (cam_plug_on) dummy_cam_plug();
     laser_v_frame() { dummy_laser(); if (show_fans) fan(true); }
     laser_h_frame() { dummy_laser(); if (show_fans) fan(false); }
     if (lasers == 4) {

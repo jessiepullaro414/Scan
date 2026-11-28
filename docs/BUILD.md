@@ -12,6 +12,13 @@ files yet, so the steps from the wiring onward are written from the CAD model, t
 and the firmware, not from a finished build. Printers differ: dry-fit your own parts before you
 solder.
 
+**Changed on 2026-11-28, after the first try at a build, and not printed yet:** the head, both grip
+halves and the faceplate. The camera's USB-C plug comes straight down from the board and hit the
+floor of the camera opening, so the cable slot now runs forward under the socket, through the
+head's floor and the top of the grip. Three screws and three inserts that stood there are gone,
+and the lasers' pinch screws are M2 now. Parts printed before that date do not take the camera's
+cable: print `head*.stl`, `grip_left.stl`, `grip_right.stl` and `faceplate.stl` again.
+
 ![The scanner from the front](../renders/front_led.png)
 
 | Where to look | For |
@@ -56,18 +63,18 @@ calibration later.
 
 | Screw | Count | Where |
 |---|---|---|
-| M3 × 5.7 heat-set insert | 21 | Head 11, grip ledges 8, left grip half 2 |
-| M3 × 8 flat-head | 11 | Faceplate 6, back cover 5 |
-| M3 × 10 socket-head | 8 | Grip to head: 4 from above, 4 through the yoke |
-| M3 × 12 socket-head | 2 | One per line laser (pinch screw, cuts its own thread) |
+| M3 × 5.7 heat-set insert | 18 | Head 10, grip ledges 6, left grip half 2 |
+| M3 × 8 flat-head | 10 | Faceplate 5, back cover 5 |
+| M3 × 10 socket-head | 6 | Grip to head: 2 from above, 4 through the yoke |
+| M2 × 10 | 2 | One per line laser (pinch screw, cuts its own thread) |
 | M3 × 16 socket-head | 2 | Joins the grip halves at the bottom |
 | M2 × 5 | 4 | Pico to its standoffs |
-| M2 × 6 | 6 | Camera board to the faceplate posts 4, lens holder to the cartridge 2 |
-| M2 × 8 | 4 | LED cartridge into the head |
+| M2 × 6 | 2 | Lens holder to the cartridge |
+| M2 × 8 | 8 | Camera board to the faceplate posts 4, LED cartridge into the head 4 |
 | M2.5 × 5 | 4 | IMU to the back cover |
 
 The M2 and M2.5 screws cut their own thread in the plastic. Turn them in gently and stop when they
-seat. Check that your M2 kit includes the 8 mm length.
+seat. Check that your M2 kit includes the 8 mm and 10 mm lengths.
 
 ---
 
@@ -106,13 +113,13 @@ will not enter the yoke, sand the grip's top flanks, not the cheeks.
 
 ## 3. Press in the inserts
 
-21 inserts. Set the iron to about 240 °C for ASA, push each insert straight until it sits flush or
+18 inserts. Set the iron to about 240 °C for ASA, push each insert straight until it sits flush or
 a hair below the surface, and let it cool before loading it.
 
 | Part | Inserts | Where |
 |---|---|---|
-| Head | 6 + 5 | Front face (for the faceplate) and back face (for the back cover) |
-| Each grip half | 2 + 2 | Two in the top surface (screws come down from the head), two in the outer side near the top (screws come through the yoke) |
+| Head | 5 + 5 | Front face (for the faceplate) and back face (for the back cover) |
+| Each grip half | 1 + 2 | One in the top surface, at the back (a screw comes down from the head), two in the outer side near the top (screws come through the yoke) |
 | Left grip half | 2 | The two bosses at the bottom, from the split face |
 
 Press each one against something flat while it is still warm, so none stands proud. A proud insert
@@ -242,16 +249,17 @@ Also solder, staying inside the grip:
 
 ## 9. Fix the grip to the head
 
-The head's camera opening must still be **empty** for this step: the first four screws go in
-through it.
+The first two screws go in through the head's camera opening, at its back, so do this before
+the back cover goes on.
 
 1. Pass the tails and the camera cable up through the slot in the head's underside, into the
    camera opening.
    The slot is open to the head's back edge through a 6 mm slit: later, with the back cover off,
    the wires slide out to the back one at a time and the head comes off with nothing desoldered.
 2. Slide the top of the grip up between the head's two cheeks until it stops against the head.
-3. From inside the camera opening, drop 4× M3 × 10 through the floor into the grip's top inserts.
-   Tighten them evenly.
+3. From inside the camera opening, drop 2× M3 × 10 through the floor, behind the slot, into the
+   grip's top inserts. Tighten them evenly. (In front of the slot the floor is open: the camera's
+   plug comes down there.)
 4. Put 4× M3 × 10 through the cheeks from the sides, two a side. **These are the screws that stop
    the head rocking on the grip**, so do not leave them out.
 
@@ -262,7 +270,7 @@ through it.
 ## 10. Fit the lasers and the projector
 
 1. Slide a line laser into the **right** bore from the back, lens forward, and another into the
-   **top** bore. Start an M3 × 12 pinch screw in each block, only until the module stops falling
+   **top** bore. Start an M2 × 10 pinch screw in each block, only until the module stops falling
    out. It must still turn.
 2. Slide the projector cartridge into the bay from the back, lens first, and fix it with
    4× M2 × 8.
@@ -281,15 +289,22 @@ through it.
 
 ## 11. Mount the camera
 
-1. Screw the stereo board to the four posts on the faceplate's back with 4× M2 × 6, lenses
-   through the two holes. The lenses stand about 2 mm proud of the front, so you can turn them to
+1. Screw the stereo board to the four posts on the faceplate's back with 4× M2 × 8, lenses
+   through the two holes. Start with the pair of posts that have round holes; the other pair
+   have short slots, because a print comes out a little short and the board's holes leave an
+   M2 screw less than 0.1 mm of play. The lenses stand about 2 mm proud of the front, so you can turn them to
    focus later. The board must sit flat on all four posts. Each post is notched at its top, on
    the side of the lens, to clear the square base of the lens holder. A faceplate printed before
-   2026-11-16 has round posts that hit those bases: print `faceplate.stl` again, or cut the
-   notch by hand (the top 3 mm of each post, on the lens side, back to the edge of the screw
-   hole).
-2. Plug the camera's cable into the board.
-3. Seat the faceplate on its two pins and fix it with 6× M3 × 8 flat-head. They should sit flush.
+   2026-11-28 has its holes 0.1 mm off at every corner (they were set from the board's outline;
+   now from the holes themselves, measured with calipers) and the screws do not go in: print
+   `faceplate.stl` again. The new one is not tried on a board yet.
+2. Seat the faceplate on its two pins and fix it with 5× M3 × 8 flat-head. They should sit flush.
+3. Plug the camera's cable into the board. The socket is on the board's front face and opens
+   downward, into the opening in the floor in front of the slot. The plug cannot be on the board
+   while the faceplate goes in (it would catch the floor), so bring it up from the grip through
+   that opening and push it up into the socket from behind, holding it by its narrow sides with
+   long-nose pliers. The plug's hard body may be up to about 26 mm long; a longer one touches the
+   grip's front wall. Not tried on a build yet.
 
 ---
 
@@ -344,7 +359,7 @@ cross.
    whole module in its bore: the right laser until its line is exactly **vertical**, the top one
    until its line is exactly **horizontal**. A door frame or a level line on the wall helps. The
    two lines should form a "+".
-4. Snug the two M3 × 12 pinch screws. Do not over-tighten: the screw only has to stop the module
+4. Snug the two M2 × 10 pinch screws. Do not over-tighten: the screw only has to stop the module
    turning, and too much force dents it.
 
 ![Where the laser sheets go](../renders/laser_pattern.png)

@@ -33,7 +33,7 @@ Laser-sheet geometry: both sheets cross on the centre axis 250 mm in front of th
 
 Summary:
 - **Optics/electronics:** ELP synced OV9281 stereo camera, 2 line lasers and 1 dot laser (650 nm 5 mW, Ø12 mm), Lasermate DOE-RD10K650, Raspberry Pi Pico, Adafruit LSM6DSOX IMU, 16 mm momentary button, MTS-102 toggle, 3× PN2222 + 3× 1 kΩ (the optional 4-laser variant needs 4 line lasers and two more PN2222 and 1 kΩ: see [4-laser variant](#4-laser-variant-optional)), silicone wire, heat-shrink, micro-USB data cable.
-- **Hardware:** 21× M3×5.7 heat-set inserts. **M3×8 flat-head (countersunk)** ×11 for the faceplate and back cover, so they sit flush. Socket-head screws: **M3×10** ×8 (grip→head: 4 from above, 4 through the yoke), **M3×12** ×3 (laser pinch; ×5 for the 4-laser variant), **M3×16** ×2 (grip halves). Also M2×6 ×4 (camera), M2×5 ×4 (Pico) and M2.5×5 ×4 (IMU).
+- **Hardware:** 18× M3×5.7 heat-set inserts. **M3×8 flat-head (countersunk)** ×10 for the faceplate and back cover, so they sit flush. Socket-head screws: **M3×10** ×6 (grip→head: 2 from above, 4 through the yoke), **M3×16** ×2 (grip halves). **M2×10** ×3 (laser pinch; ×5 for the 4-laser variant). Also M2×8 ×4 (camera), M2×5 ×4 (Pico) and M2.5×5 ×4 (IMU).
 - **Consumables:**
   - **ASA** filament (~350 g). A closed car reaches 70–80 °C; PLA warps and PETG is marginal.
   - **AESUB Blue** vanishing spray, for glossy paint, chrome and black trim.
@@ -125,8 +125,8 @@ IMU (LSM6DSOX): VIN ── 3V3 (pin 36)  GND ── GND  SDA ── GP4 (pin 6) 
 
 1. **Inserts:** press M3 inserts into the head (6 front, 5 back), into each grip-half ledge (2 + 2 from above, 2 + 2 from the sides), and into the left grip half's bottom bosses (2).
 2. **Grip:** screw the Pico onto the standoffs in the right half, with USB pointing down. The 16 mm trigger button sits in the split front hole. Spin its nut down to leave a ~2.5 mm gap under the bezel, then close the halves around it; the right half's two pins find the left half.
-3. **Grip → head:** join the halves at the bottom with M3×16 and slide the top of the grip up between the head's two cheeks (the yoke). With the head's camera opening still empty, drop M3×10 screws through the pocket floor into each half's ledge. Then put 4× M3×10 through the cheeks from the sides. These side screws are what stops the head rocking on the grip.
-4. **Line lasers:** slide them in from the back. Focus each one sharp at about 25 cm. Rotate the right laser until its line is exactly **vertical** and the top laser until its line is exactly **horizontal**. Snug the M3×12 pinch screws; don't over-tighten.
+3. **Grip → head:** join the halves at the bottom with M3×16 and slide the top of the grip up between the head's two cheeks (the yoke). Drop an M3×10 screw through the pocket floor, behind the cable slot, into each half's ledge (in front of the slot the floor is open for the camera's USB-C plug). Then put 4× M3×10 through the cheeks from the sides. These side screws are what stops the head rocking on the grip.
+4. **Line lasers:** slide them in from the back. Focus each one sharp at about 25 cm. Rotate the right laser until its line is exactly **vertical** and the top laser until its line is exactly **horizontal**. Snug the M2×10 pinch screws; don't over-tighten.
 5. **Pattern projector, option A (laser + DOE):** drop the DOE disc down the top-arm bore from the back with tweezers so it sits in the recess behind the front lip. Slide the dot laser in until it stops, then pinch. You should see a field of dots on the wall.
 
    **Pattern projector, option B (LED + mask):**
@@ -171,8 +171,8 @@ H2-laser black ── C  Q5 PN2222A  E ── GND     B ── 1kΩ ── GP1 (
 - Two more laser return wires run from the head to the grip through the slot under the camera. The guide's count of 3× laser returns becomes 5×.
 
 **Assembly.** Do steps 1 to 7 as above, with these differences in step 4:
-- **Left vertical laser:** slide it in from the back, like the right one. Pinch it with an M3×12 screw from the **top**. Turn it until its line is exactly vertical.
-- **Low horizontal laser:** it sits in the block that hangs below the camera block on the right, next to the yoke. Slide it in from the back and pinch it with an M3×12 screw from the **outside** (from the right). Turn it until its line is exactly horizontal.
+- **Left vertical laser:** slide it in from the back, like the right one. Pinch it with an M2×10 screw from the **top**. Turn it until its line is exactly vertical.
+- **Low horizontal laser:** it sits in the block that hangs below the camera block on the right, next to the yoke. Slide it in from the back and pinch it with an M2×10 screw from the **outside** (from the right). Turn it until its line is exactly horizontal.
 - The wire channels on the back face lead each new laser's wires to the stereo opening and on to the slot.
 - **Long hex driver:** the right yoke cross screws (the two M3×10 on the right side) now sit behind the low laser block. Their tunnel runs on through that block, and the screw heads are about 52 mm inside it. You need a 2.5 mm hex driver with at least 55 mm of shaft. The left side is unchanged.
 
