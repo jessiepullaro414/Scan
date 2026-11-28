@@ -309,6 +309,10 @@ What stands out:
   cameras sit 60 mm apart on one board, so its lasers have to stand out on arms to get that angle;
   a head as slim as Revopoint's needs two separate cameras about 150 mm apart with the emitters
   between them, which is a different camera, not a different place for the lasers.
+  How the professional scanners get their accuracy, and what a rev2 could take from them, is in
+  `REV2_STUDY.md` (2026-11-28). Its main finding for this comparison: targets are not what
+  separates the tiers (the consumer laser scanners need them too); a calibrated length in the
+  calibration and a test against a calibrated artefact are.
 
 ### 3.2 Professional, metrology-grade handheld scanners
 
