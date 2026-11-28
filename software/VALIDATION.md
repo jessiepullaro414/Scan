@@ -7645,6 +7645,71 @@ in-turn scans and the fuse at the first pass's poses: 2600 passed, 15 skipped wi
 reports was 5 before, between and after). The exe is still the one built from 1725546; the engine changes since act
 on in-turn recordings only.
 
+## The firmware on a real Pico (ENGINE_PLAN X8, 2026-11-28)
+
+The owner plugged a Raspberry Pi Pico into this PC, with not everything wired yet. It was a blank board (boot
+drive `RPI-RP2`, no serial port). MicroPython 1.29.0 (`RPI_PICO-20260824-v1.29.0.uf2` from micropython.org, 680,960
+bytes, a well-formed RP2040 image) was copied onto it, then `lsm6dsox.py` and `main.py` over the serial port and
+read back identical. This is the firmware's first run on real hardware: until now it ran on the simulated board
+of `tests/test_firmware.py` only. **No emitter was switched on in any of this:** every level stayed at 0 (with
+levels of 0 the timed switching writes 0 to every pin in and out of its windows), and only questions and "off"
+commands were sent.
+
+**What worked at once (firmware 1.3.0).** It boots after a soft and a hard reset (`L boot ohs-fw 1.3.0
+imu=NONE`, the motion sensor is not wired: "no LSM6DSOX at 0x6A/0x6B; answered: none"), the port is back 1.0 s
+after a reset, and the app's own `Pico` class finds it (COM3), opens it, reads `STATUS` and syncs the clock with
+no error and no unparsed line.
+
+**What did not: the main loop took 7.6 ms a pass.** With the dots and the lasers in turn (`ALT`, every level 0):
+
+| 30 s each, the PC asking `STATUS` once a second | 1.3.0 | 1.3.1 |
+|---|---|---|
+| 60 frames a second (3 ms and 1 ms windows): switches made, of 3600 | 757 | 3598 |
+| their lateness, mean / worst | 4.4 / 11.8 ms | 0.21 / 4.1 ms |
+| windows missed, of 1800 | 1439 | 11 |
+| 120 frames a second (2 ms and 1 ms windows): switches made, of 7200 | 824 | 7179 |
+| their lateness, mean / worst | 4.8 / 12.0 ms | 0.20 / 3.7 ms |
+| windows missed, of 3600 | 3222 | 31 |
+| a `TIME` question and its answer, best / median of 8 bursts | 3.4 / 6.4 ms | 2.49 / 2.53 ms |
+
+(The 1.3.0 column was measured while the scorecard ran on this PC, the 1.3.1 column too.)
+
+**Cause, timed on the board piece by piece:** `gc.mem_free()` takes 7.26 ms there (it walks the whole heap, 233
+KB), and the loop asked it on every pass while the motion sensor was off, and after every sample while it
+streamed, to decide whether to collect garbage. A collection itself takes 2.5 to 3.5 ms (4.7 ms with 90 KB of
+garbage), less than the question. The simulated board answered the question in no time, so no test saw it. The
+other pieces are small: looking for a character 0.05 ms, one pass of the loop's own work 0.3 to 0.6 ms.
+
+**The mend (firmware 1.3.1, no change to the protocol).** The loop never asks how much memory is free. It
+collects by the clock, in the same slack as before (right after a sample, or any time while the sensor is off,
+and never when a switch is due within the guard): every 150 ms while the sensor streams, every second while it
+is off. The periods come from the garbage measured on the board with a stand-in sensor (no I2C): none while idle,
+18 KB a second idle after 18 minutes up (when the times become long integers), 23 to 59 with the switching, 74
+at 416 samples a second, 131 to 319 at 833, up to 400 with both; the heap has about 200 KB free. The guard before
+a switch went from 4 to 5 ms, since a collection can take 4.7.
+
+**Tests.** `tests/test_firmware.py`, 36 pass (2 new, both fail on 1.3.0): the real main loop with the measured
+costs (7.3 ms a question, 4.7 ms a collection) never asks, misses no window and stays within 0.15 ms at 60 frames
+a second, and collects every `GC_IDLE_PERIOD_US`; with the sensor streaming it collects every `GC_PERIOD_US`,
+right after a sample. On 1.3.0 the first of them reproduces the real board (129 of about 180 windows missed,
+mean lateness 3.7 ms). `tests/test_devices_pico.py`: 22 pass in three runs; in a first run, with the scorecard
+busy on this PC, `test_alternating_start_nudge_period_and_stop` failed once (a test that runs in real time; the
+changed lines do not run on a PC), not seen again and its message not kept.
+
+**Still open.**
+
+- About 1 window in 100 is still missed and the worst switch is 4 ms late. Not yet traced; the suspects are the
+  commands the PC sends (the loop reads up to 32 characters in one pass, then answers) and the collections.
+- Nothing with the motion sensor: its I2C reads, a line per sample over USB. With a stand-in sensor one pass with
+  a sample took about 1.2 ms, so 833 samples a second may be out of reach on this board; the app asks for 416.
+- No emitter, no trigger button, no camera together with it; an ESP32 not tried.
+- The measurements were taken while the scorecard ran on this PC; the lateness is counted on the Pico's own
+  clock, but the PC's answers were slower than they would be on a quiet PC.
+
+Work files: `D:\OpenHandScan-work\scratch\pico\work` (`put.py` copies files over the raw REPL with pyserial
+alone, `ask.py`, `app_open.py`, `alt_late.py`, `probe.py`, `probe2.py`, `alt_late_busy.json`,
+`alt_late_mended.json`).
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

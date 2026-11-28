@@ -977,6 +977,13 @@ and thin parts".
        real board: the main loop's lateness (USB writes, garbage collection; the loop
        leaves the motion sensor read out when a switch is due within 0.6 ms), the ESP32
        port, and how the Pico's clock keeps step with the camera's.
+       - **First run on a real Pico, 2026-11-28** (the owner plugged one in; no emitter
+         and no motion sensor wired, every level kept at 0; `VALIDATION.md`, "The
+         firmware on a real Pico"). 1.3.0 missed four windows in five: its main loop
+         asked `gc.mem_free()` on every pass, 7 ms on the real board. **Firmware 1.3.1**
+         collects by the clock instead: switches 0.2 ms late on average, 4 ms at worst,
+         about 1 window in 100 missed. Open: that last 1 in 100 (the PC's commands are
+         the suspect), the loop with the motion sensor streaming, the ESP32.
     2. *Frame kinds, the simulator and the kind from the pictures, done 2026-11-27.*
        - A recording can say what light each frame holds: `both` (today's frames), `dots`,
          `lasers`, `mixed` (the switch fell inside the exposure) or `dark`. It is a fourth

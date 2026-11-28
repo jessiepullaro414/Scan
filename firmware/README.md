@@ -9,7 +9,8 @@ LSM6DSOX IMU to the PC over the Pico's USB serial port.
 | `main.py` | Serial protocol, emitter safety (watchdog), trigger debounce, IMU streaming. Runs at power-up. |
 | `lsm6dsox.py` | Minimal LSM6DSOX I2C driver (+-1000 dps, +-8 g, 104-833 Hz). |
 
-Requires MicroPython 1.20 or newer. The PC side is `software/ohs/devices/pico.py`.
+Requires MicroPython 1.20 or newer; run on a real Pico (RP2040) with MicroPython 1.29.0. The PC side is
+`software/ohs/devices/pico.py`.
 
 ## 1. Flash MicroPython (once)
 
@@ -54,7 +55,7 @@ python -m serial.tools.miniterm COM5 115200 --eol LF -e
 Then type:
 
 ```
-HELLO          -> OK HELLO ohs-fw 1.3.0 imu=LSM6DSOX
+HELLO          -> OK HELLO ohs-fw 1.3.1 imu=LSM6DSOX
 STATUS         -> S emit=0,0,0 imu=0 btn=0 up=42.137
 EMIT 0 0 20    -> OK EMIT 0 0 20      dot projector at 20 %; it switches off 1.5 s later (watchdog)
 IMU 104        -> OK IMU 104 6.1086524e-04 2.3928226e-03, then a stream of "I <t_us> gx gy gz ax ay az"
@@ -177,17 +178,21 @@ from what the pictures show.
   disturbed); in the dark gap after the lasers window, the cycle about to begin. Several `ALTN`
   before that start add up; for `ALTP` the last one counts.
 * While switching, the main loop leaves out the IMU read and the temperature read when a switch is
-  due within 0.6 ms, and the garbage collection when one is due within 4 ms, so neither delays a
+  due within 0.6 ms, and the garbage collection when one is due within 5 ms, so neither delays a
   switch (the IMU sample waits in the sensor; its time stamp can then be about 0.3 ms further off).
   A window the loop reaches only after its end is skipped whole and counted as missed; a late loop
   never moves the grid. `STATUS` reports the mean and the worst lateness in microseconds of the
   switches since the last `STATUS` (`late=`), their number (`sw=`) and the missed windows (`miss=`),
   then counts afresh.
 * Without an `ALT` command the firmware behaves exactly as 1.2.0.
-* **Status:** tested with the simulated board only (`software/tests/test_firmware.py`): the windows
-  stay within 2 us of their exact times over 10 000 cycles there. The lateness of the real main loop
-  on a Pico or an ESP32 (USB writes, I2C, garbage collection) is not measured yet: read `late=` in
-  `STATUS` on the real board.
+* **Status:** on the simulated board (`software/tests/test_firmware.py`) the windows stay within 2 us
+  of their exact times over 10 000 cycles. On a real Pico (RP2040, MicroPython 1.29.0, firmware 1.3.1,
+  2026-11-28; no IMU and no emitter wired, every level at 0, the PC asking `STATUS` once a second and
+  syncing the clock): the switches are 0.2 ms late on average and 4 ms at worst, and about 1 window in
+  100 is missed (11 of 1800 in 30 s at 60 frames a second, 31 of 3600 at 120). Firmware 1.3.0 missed
+  four in five there: its main loop asked `gc.mem_free()` on every pass, which takes 7 ms on the real
+  board. Not measured yet: with the IMU streaming (I2C reads and a line per sample), and on an ESP32.
+  Read `late=` and `miss=` in `STATUS`.
 
 ## Safety behaviour
 

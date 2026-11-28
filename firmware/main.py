@@ -88,8 +88,9 @@ the main program (``main.py`` at boot, ``mpremote run``, Thonny "Run"), never on
 import sys
 
 FW_NAME = "ohs-fw"
-FW_VERSION = "1.3.0"  # 1.1.0: IMU chip temperature (C lines, STATUS temp=); 1.2.0: a channel per laser (EMIT with 5 levels);
+FW_VERSION = "1.3.1"  # 1.1.0: IMU chip temperature (C lines, STATUS temp=); 1.2.0: a channel per laser (EMIT with 5 levels);
 # 1.3.0: the dots and the lasers in turn, timed by the Pico's own clock (ALT, ALTN, ALTP)
+# 1.3.1: the main loop no longer asks gc.mem_free() (7 ms a call on a real Pico); no change to the protocol
 
 # Pin map (README.md wiring section): GPIO numbers on the Raspberry Pi Pico
 PIN_LASER_V = 2  # vertical-line laser, NPN low-side switch via 1 kOhm
@@ -124,12 +125,20 @@ IMU_RATES = (104, 208, 416, 833)
 TEMP_PERIOD_US = 1000000  # IMU chip temperature at most once a second while the IMU streams
 MAX_LINE = 64  # longest accepted command line (characters)
 MAX_RX_PER_STEP = 32  # characters consumed per loop iteration (bounds command latency)
-GC_MIN_FREE = 16384  # run gc.collect() in the slack after an IMU sample below this many bytes
+# Garbage is collected by the clock, in the slack (right after an IMU sample, or any time while the IMU
+# is off). Measured on a real Pico (RP2040, MicroPython 1.29.0, 2026-11-28): gc.mem_free() walks the
+# whole heap and takes 7.3 ms, more than a collection (3.5 ms, 4.7 ms with 90 KB of garbage), so the
+# loop never asks how much is free. The heap holds about 200 KB; the loop makes up to 400 KB of garbage
+# a second while the IMU streams (833 Hz with ALT, after 18 minutes up, when the times are long
+# integers), at most 60 KB a second while it is off.
+GC_PERIOD_US = 150000  # while the IMU streams: at most 60 KB between two collections
+GC_IDLE_PERIOD_US = 1000000  # while the IMU is off
 TICKS_PERIOD = 1 << 30  # rp2 ticks_us() wraps at 2**30
 ALT_PERIOD_MIN_NS = 2000000  # ALT: the shortest period accepted (2 ms, 500 frames a second)
 ALT_PERIOD_MAX_NS = 100000000  # ALT: the longest (100 ms, 10 frames a second)
 ALT_GUARD_US = 600  # while switching: no IMU or temperature read when a switch is due sooner than this
-ALT_GC_GUARD_US = 4000  # while switching: no garbage collection when a switch is due sooner than this
+ALT_GC_GUARD_US = 5000  # while switching: no garbage collection when a switch is due sooner than this
+# (a collection takes up to 4.7 ms on a real Pico)
 
 
 def _parse_int(text):
@@ -740,8 +749,11 @@ def run(machine=None, time=None, select=None, stdin=None, stdout=None, max_itera
     poller = select.poll()
     poller.register(stdin, pollin)
     ipoll = getattr(poller, "ipoll", None)
-    mem_free = getattr(gc, "mem_free", None)  # MicroPython only
+    on_device = getattr(gc, "mem_free", None) is not None  # MicroPython only; never called (GC_PERIOD_US)
+    ticks_us = time.ticks_us
+    ticks_diff = time.ticks_diff
     gc.collect()
+    t_gc = ticks_us()
     n = 0
     try:
         while True:
@@ -760,9 +772,11 @@ def run(machine=None, time=None, select=None, stdin=None, stdout=None, max_itera
             sent = fw.process(chars)
             # Collect garbage right after a sample (slack until the next one) or when idle,
             # so an automatic GC never lands on a sample edge, nor (while switching in turn) on a switch.
-            if mem_free is not None and (sent or not fw.imu_rate) and mem_free() < GC_MIN_FREE \
+            if on_device and (sent or not fw.imu_rate) \
+                    and ticks_diff(ticks_us(), t_gc) >= (GC_PERIOD_US if fw.imu_rate else GC_IDLE_PERIOD_US) \
                     and not fw.switch_due_within(ALT_GC_GUARD_US):
                 gc.collect()
+                t_gc = ticks_us()
     finally:
         fw.all_off()
     return fw

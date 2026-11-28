@@ -1136,9 +1136,9 @@ def test_run_loop_switches_on_time_while_the_imu_streams(fw_on_path, monkeypatch
     collects = []
     calls = [0]
 
-    def mem_free():  # now and then the heap runs low
+    def mem_free():  # only marks MicroPython for run(); the loop never calls it (the tests below)
         calls[0] += 1
-        return 0 if calls[0] % 50 == 0 else 1 << 20
+        return 1 << 20
 
     def slow_collect():
         collects.append(clock.t)
@@ -1161,6 +1161,86 @@ def test_run_loop_switches_on_time_while_the_imu_streams(fw_on_path, monkeypatch
     assert n_imu > 0.6 * 833 * 1.8  # the IMU still streams
     assert len(collects) > 10  # and the garbage is still collected, in the slack
     assert all(p.duty == 0 for p in pwms) and not f.alt  # loop exit: off
+
+
+def test_run_loop_never_asks_how_much_memory_is_free(fw_on_path, monkeypatch):
+    """On a real Pico ``gc.mem_free()`` takes 7.3 ms. The loop asked it on every pass while the IMU was
+    off, so a pass took 7.6 ms: with the dots and the lasers in turn at 60 frames a second four windows
+    in five were missed and the switches made were 4.4 ms late on average (measured on the real board,
+    every level at 0). The loop collects by the clock instead and never asks."""
+    import gc
+
+    clock = SimClock(10_000_000)
+    t0 = clock.t
+    seconds = 3.0
+    script = [(t0, "EMIT 10 20 30\n"), (t0 + 20_000, "ALT 16666667 3000 1000\n")]
+    script += [(t0 + k * 200_000, "HB\n") for k in range(1, 16)]
+    script += [(t0 + int(seconds * 1e6), "STATUS\n")]
+    stdin = TimedStdin(clock, script)
+    machine, time_mod, select_mod, _, pwms, _ = make_stubs(clock, stdin, imu_present=False)
+    asked, collects = [], []
+
+    def mem_free():
+        asked.append(clock.t)
+        clock.advance(7300)
+        return 200_000
+
+    def collect():
+        collects.append(clock.t)
+        clock.advance(4700)  # the longest measured, with 90 KB of garbage
+
+    monkeypatch.setattr(gc, "mem_free", mem_free, raising=False)
+    monkeypatch.setattr(gc, "collect", collect)
+    out = Out()
+    fw.run(machine, time_mod, select_mod, stdin, types.SimpleNamespace(write=out), max_iterations=120_000)
+    assert clock.t > t0 + int(seconds * 1e6) + 50_000  # the run reached the STATUS
+    st = [ln for ln in out.lines if ln.startswith("S ")][0]
+    late = [int(x) for x in st.split(" late=")[1].split()[0].split(",")]
+    assert int(st.split(" miss=")[1]) == 0, st
+    assert late[1] < 150, st  # worst lateness in us
+    assert int(st.split(" sw=")[1].split()[0]) >= 0.95 * 4 * 30 * (seconds - 0.02)  # four switches a cycle
+    assert not asked  # never asked: it costs more than a collection
+    # the garbage is collected by the clock: about once every GC_IDLE_PERIOD_US while the IMU is off
+    after_boot = [t for t in collects if t > t0]
+    gaps = [b - a for a, b in zip(collects, collects[1:])]
+    assert len(after_boot) >= int(seconds * 1e6 / fw.GC_IDLE_PERIOD_US) - 1
+    assert min(gaps) >= fw.GC_IDLE_PERIOD_US
+
+
+def test_run_loop_collects_by_the_clock_while_the_imu_streams(fw_on_path, monkeypatch):
+    """While the IMU streams the loop makes up to 400 KB of garbage a second on a real Pico (833 Hz with
+    the switching in turn, after 18 minutes up, when the times are long integers); the heap holds about
+    200 KB. So the collections come every GC_PERIOD_US, right after a sample, and none when the IMU has
+    not just delivered one."""
+    import gc
+
+    clock = SimClock(10_000_000)
+    t0 = clock.t
+    script = [(t0, "IMU 416\n")] + [(t0 + k * 200_000, "HB\n") for k in range(1, 11)]
+    stdin = TimedStdin(clock, script)
+    machine, time_mod, select_mod, _, _, _ = make_stubs(clock, stdin)
+    asked, collects = [], []
+    out = Out()
+
+    def mem_free():
+        asked.append(clock.t)
+        clock.advance(7300)
+        return 200_000
+
+    def collect():
+        collects.append((clock.t, out.lines[-1][:2] if out.lines else ""))
+        clock.advance(4700)
+
+    monkeypatch.setattr(gc, "mem_free", mem_free, raising=False)
+    monkeypatch.setattr(gc, "collect", collect)
+    fw.run(machine, time_mod, select_mod, stdin, types.SimpleNamespace(write=out), max_iterations=60_000)
+    assert clock.t > t0 + 2_000_000 and not asked
+    times = [t for t, _ in collects if t > t0 + 10_000]
+    gaps = [b - a for a, b in zip(times, times[1:])]
+    assert len(times) >= 10 and min(gaps) >= fw.GC_PERIOD_US and max(gaps) < fw.GC_PERIOD_US + 10_000
+    assert all(last in ("I ", "C ") for t, last in collects if t > t0 + 10_000)  # right after a sample (or its temperature)
+    n_imu = sum(1 for ln in out.lines if ln.startswith("I ") and int(ln.split()[1]) < t0 + 2_000_000)
+    assert n_imu > 0.9 * 416 * 2.0 * (1 - 0.0047 / (fw.GC_PERIOD_US * 1e-6) - 0.01)  # all but those a collection covers
 
 
 # --------------------------------------------------------------------------- MicroPython compatibility lint
