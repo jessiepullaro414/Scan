@@ -7717,6 +7717,25 @@ main loop misses no window, stays within 0.6 ms, and answers every command in or
 test reproduces the board (8 windows missed, worst 3.2 ms). A waiting line is not starved at the shortest period;
 the order holds when the switching stops while lines wait. With `tests/test_devices_pico.py`: 61 pass, three runs.
 
+**The outputs on the bare board (firmware 1.3.2).** The owner then said that nothing is wired to the Pico yet,
+so the outputs were driven with nothing connected, and the pins read back on the board itself:
+
+| checked | result |
+|---|---|
+| `EMIT 10 20 30`, then `STATUS` | `OK EMIT 10 20 30`, `emit=10,20,30` |
+| `EMIT 150 -5 50` | clamped: `OK EMIT 100 0 50` |
+| `EMIT 1 2 3 4 5` (a level per laser) | `emit=1,2,3,4,5` |
+| `EMIT 1 2`, `EMIT a b c` | `E EMIT bad args ...`, levels unchanged |
+| levels on, heartbeats for 2 s | still on |
+| then 2.2 s without a line | `L emitters-off watchdog`, `emit=0,0,0` |
+| the same while switching in turn (levels 40, 60 frames a second) | running: `late=200,444 sw=94 miss=0`; after the silence `L emitters-off watchdog`, no `alt=`, `emit=0,0,0`; `ALTN` then answers `E ALTN not running` |
+| which pin each channel drives (one channel at 100 %, pins read back) | V laser GP2, H laser GP3, dots GP6, second V laser GP0, second H laser GP1: each alone, as in the wiring section |
+| V, H and dots at 100 % with no levels for the second lasers | all five pins high (the second lasers follow) |
+| an exception while the levels are on | `E test ValueError: test`, `L emitters-off exception`, every pin low |
+| trigger pin GP15 with nothing on it | high (pull-up), `btn=0` |
+
+Not checked: the PWM's frequency and duty on a scope, the transistors, any emitter's light.
+
 **Still open.**
 
 - With 1.3.2 (above) 2 windows of 5400 are still missed and the worst switch is 1.2 to 1.9 ms late; the mean
@@ -7725,13 +7744,13 @@ the order holds when the switching stops while lines wait. With `tests/test_devi
   started, and not known to be needed: it depends on how much lateness the pictures tolerate.
 - Nothing with the motion sensor: its I2C reads, a line per sample over USB. With a stand-in sensor one pass with
   a sample took about 1.2 ms, so 833 samples a second may be out of reach on this board; the app asks for 416.
-- No emitter, no trigger button, no camera together with it; an ESP32 not tried.
+- No emitter's light, no trigger button pressed, no camera together with it; an ESP32 not tried.
 - The measurements were taken while the scorecard ran on this PC; the lateness is counted on the Pico's own
   clock, but the PC's answers were slower than they would be on a quiet PC.
 
 Work files: `D:\OpenHandScan-work\scratch\pico\work` (`put.py` copies files over the raw REPL with pyserial
 alone, `ask.py`, `app_open.py`, `alt_late.py`, `probe.py`, `probe2.py`, `probe3.py`, `alt_late_busy.json`,
-`alt_late_mended.json`, `alt_late_132.json`).
+`alt_late_mended.json`, `alt_late_132.json`, `emit_check.py`).
 
 ## What the metrics mean
 
