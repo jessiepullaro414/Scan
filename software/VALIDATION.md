@@ -7638,6 +7638,13 @@ not touched by this (the digests of "A recording without kinds gives the same re
 Guard: `tests/test_app_process_in_turn.py`, two cases, both seen failing first. With the frame pass's other tests (unchanged results, the pick by motion, the pipeline, the quality settings) and the server's processing and in-turn tests: 95 pass and 4 are skipped on the processor path, 90 pass and 9 are skipped on the graphics card (each path skips the other's own tests).
 Not run through the server with frames picked by motion.
 
+**The whole suite after the day's in-turn pieces (commit be8de5f, 2026-11-28).** The whole test suite on a frozen
+copy of be8de5f, which holds the camera clock's second look, the laser crossings on in-turn recordings, Make mesh on
+in-turn scans and the fuse at the first pass's poses: 2600 passed, 15 skipped with the graphics card (50 min) and
+2524 passed, 91 skipped on the processor (48 min); no failure, no driver timeout (the count of the driver's fault
+reports was 5 before, between and after). The exe is still the one built from 1725546; the engine changes since act
+on in-turn recordings only.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with
