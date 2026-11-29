@@ -531,7 +531,38 @@ def sheet_tags_scene(seed: int = 0, tag_mm: float = TAG_MM, at: tuple[tuple[floa
                  meta=meta)
 
 
-VARIANTS = ("ball", "ball-behind", "balls2", "tags", "reversed", "sheet-tags")
+def fins_dots_scene(seed: int = 0, diameter_mm: float = 6.0, min_spacing_mm: float = 50.0):
+    """The standing walls (:func:`tools.preset_study.fins_scene`) with round retro-reflective targets (ENGINE_PLAN
+    X23, :mod:`ohs.sim.targets`), ``min_spacing_mm`` to about twice that apart (50 to 100 mm by default): on the base plate's top beside the walls (the two strips
+    between the walls' faces and the plate's long edges, at least 7 mm from both), on the block's top, and on the
+    table round the part. None on a wall: not on its faces, not on its top edge (a 0.5 to 2 mm wall has no room
+    for a 10 mm sticker, and a sticker would change what is measured there). The walls and the part are
+    unchanged (stickers have no thickness). Per host at the default 6 mm and 50 mm: seed 0 has 86 targets (4 on
+    the base plate, 82 on the table, none on the block), seed 1 85 (3, 82, 0), seed 2 88 (4, 84, 0); with 3 mm
+    targets seed 0 has 82 (4, 77 and 1 on the block). Frames of the scene's hand path see 10 to 29 (median 16 to
+    20). The plate, block and table use the seeds ``seed``, ``seed + 1``, ``seed + 2`` (see
+    :func:`ohs.sim.targets.scatter_xy` on shared streams)."""
+    from ohs.sim.targets import add_targets, ring_outer_mm, scatter_xy, targets_on_table  # noqa: PLC0415
+    from tools.preset_study import FIN_BASE, FIN_HALF, FIN_X, fins_scene  # noqa: PLC0415
+
+    sc = fins_scene(seed)
+    cl = ring_outer_mm(diameter_mm) / 2.0 + 2.0
+    walls = [(x - FIN_HALF[0], x + FIN_HALF[0], -1.0, 1.0) for x in FIN_X]
+    sp = float(min_spacing_mm)
+    plate = scatter_xy([(-80.0, 80.0, 1.0, 25.0), (-80.0, 80.0, -25.0, -1.0)], seed=seed, keep_out=walls, clearance=cl,
+                       min_spacing=sp)
+    block = scatter_xy((-20.0, 20.0, 28.0, 52.0), seed=seed + 1, clearance=cl, avoid=plate, min_spacing=sp)
+    table = scatter_xy((-320.0, 320.0, -260.0, 260.0), seed=seed + 2, clearance=cl, avoid=np.vstack([plate, block]),
+                       keep_out=[(-80.0, 80.0, -25.0, 25.0), (-20.0, 20.0, 28.0, 52.0)], min_spacing=sp)
+    add_targets(sc, targets_on_table(plate, FIN_BASE, diameter_mm, host="base"))
+    add_targets(sc, targets_on_table(block, 20.0, diameter_mm, host="block"))
+    add_targets(sc, targets_on_table(table, 0.0, diameter_mm, host="table"))
+    sc.name = "fins_dots"
+    sc.meta = dict(sc.meta, tie={"kind": "dots", "diameter_mm": float(diameter_mm)})
+    return sc
+
+
+VARIANTS = ("ball", "ball-behind", "balls2", "tags", "reversed", "sheet-tags", "dots", "dots3")
 
 
 def variant_scene(variant: str, seed: int):
@@ -545,6 +576,8 @@ def variant_scene(variant: str, seed: int):
         return fins_tags_scene(seed)
     if variant == "sheet-tags":
         return sheet_tags_scene(seed)
+    if variant in ("dots", "dots3"):
+        return fins_dots_scene(seed, 6.0 if variant == "dots" else 3.0)
     if variant == "reversed":  # experiment 0 d1: no tie, the sweep the other way round (the same seed's wander)
         from tools.preset_study import fins_scene  # noqa: PLC0415
 

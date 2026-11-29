@@ -75,6 +75,8 @@ __all__ = [
     "panel_seam_mesh",
     "panel_seam_truth",
     "charuco_board",
+    "sphere_on_plane_targets",
+    "artefact_scene",
     "SCENE_PRESETS",
     "make_scene",
 ]
@@ -774,7 +776,9 @@ class Scene:
     ``target`` / ``radius``: what a scan trajectory should look at; ``markers``: true world
     corners (4,3) of AprilTag decals by id (ArUco order TL, TR, BR, BL); ``meta``: free-form dict
     (e.g. ``meta["trajectory"]`` holds suggested :class:`~ohs.sim.trajectory.HandheldTrajectory`
-    keyword arguments, ``meta["board"]`` the ChArUco spec and ``T_wb``).
+    keyword arguments, ``meta["board"]`` the ChArUco spec and ``T_wb``). ``targets``: round
+    retro-reflective stickers (:class:`ohs.sim.targets.RetroTarget`, their true centres and normals);
+    they are not primitives and change no shape: the renderer shades the hits that fall on one.
     """
 
     def __init__(
@@ -785,6 +789,7 @@ class Scene:
         radius: float = 100.0,
         markers: dict[int, np.ndarray] | None = None,
         meta: dict | None = None,
+        targets: Sequence | None = None,
     ) -> None:
         self.primitives: list[Primitive] = list(primitives)
         self.name = name
@@ -792,6 +797,7 @@ class Scene:
         self.radius = float(radius)
         self.markers: dict[int, np.ndarray] = dict(markers or {})
         self.meta: dict = dict(meta or {})
+        self.targets: list = list(targets or [])
 
     def add(self, prim: Primitive) -> int:
         self.primitives.append(prim)
@@ -1297,17 +1303,34 @@ def charuco_board(
     return Scene(prims, name="charuco_board", target=center, radius=0.5 * math.hypot(W, H), meta=meta)
 
 
+def sphere_on_plane_targets(seed: int = 0, **kw: object) -> Scene:
+    """:func:`ohs.sim.targets.sphere_on_plane_targets`: the sphere on the plane with retro-reflective targets."""
+    from ohs.sim import targets  # noqa: PLC0415 (targets imports this module)
+
+    return targets.sphere_on_plane_targets(seed=seed, **kw)  # type: ignore[arg-type]
+
+
+def artefact_scene(seed: int = 0, **kw: object) -> Scene:
+    """:func:`ohs.sim.targets.artefact_scene`: a ball bar and a scale bar on a table with targets."""
+    from ohs.sim import targets  # noqa: PLC0415
+
+    return targets.artefact_scene(seed=seed, **kw)  # type: ignore[arg-type]
+
+
 SCENE_PRESETS: dict[str, Callable[..., Scene]] = {
     "sphere_on_plane": sphere_on_plane,
     "car_panel": car_panel,
     "bracket": bracket,
     "panel_seam": panel_seam,
     "thin_plate": thin_plate,
+    "sphere_on_plane_targets": sphere_on_plane_targets,
+    "artefact": artefact_scene,
 }
 
 
 def make_scene(scene: str | Scene, seed: int = 0) -> Scene:
-    """A preset by name (``sphere_on_plane``, ``car_panel``, ``bracket``, ``panel_seam``) or the scene itself."""
+    """A preset by name (``sphere_on_plane``, ``car_panel``, ``bracket``, ``panel_seam``, ``thin_plate``, and with
+    retro-reflective targets ``sphere_on_plane_targets`` and ``artefact``) or the scene itself."""
     if isinstance(scene, Scene):
         return scene
     try:

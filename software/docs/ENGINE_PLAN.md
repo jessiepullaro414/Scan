@@ -1594,7 +1594,7 @@ reference. Nothing here is built.
   cooled again. The calibration already records its temperature. If the board bends: one fixed
   screw and three that let it slide.
 
-### [ ] X23. Round reflective targets as the accurate positioning (rev2 path, step 3) (L): planned 2026-11-28, tasks 1 and 2 started
+### [ ] X23. Round reflective targets as the accurate positioning (rev2 path, step 3) (L): planned 2026-11-28; task 1 done
 
 **Why.** The owner's goal for rev2: "the most accurate scanner that someone could make at their house"
 (`REV2_STUDY.md`, "The direction chosen"). Three of the four results of E-D3 are positioning errors
@@ -1635,6 +1635,9 @@ only when it is really hard.
    the thin-walls and long-panel scenes of the scorecard and of `tools/large_part_study.py` with dots
    50 to 100 mm apart. Existing scenes and recordings byte for byte unchanged. Files: `ohs/sim/scene.py`,
    `ohs/sim/render.py`, `ohs/sim/datasets.py`, tests.
+   **Done 2026-11-28** (`ohs/sim/targets.py`; `VALIDATION.md`, "Round reflective targets", task 1). The
+   film's brightness is an extrapolated model: real stickers will settle it. With the projector on, its dots
+   saturate the targets at 150 and 250 mm.
 2. *The detector* (Opus). Bright blobs, shape gates, an ellipse fitted to the edge for the centre to a
    fraction of a pixel, its own sigma, and the known bias of an ellipse's centre against the circle's
    centre stated and measured. On synthetic images first (centre error against noise, blur, size,

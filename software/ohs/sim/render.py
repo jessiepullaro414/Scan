@@ -29,6 +29,13 @@ Image model per pixel (Lambertian surfaces; irradiance ``E`` in DN for an albedo
   ``gain`` - the right sensor is 3 % less sensitive than the left by default.
 * Noise: read noise ``noise_sigma`` + shot noise (variance ``shot_noise * I``), quantised to 8
   bit, saturating at 255. Misses (no geometry) show ``background``.
+* Retro-reflective targets (``Scene.targets``) and the ring lights round the lenses
+  (:class:`~ohs.sim.targets.RingLight`, the ``ring`` argument; on by default when the scene has targets):
+  a diffuse ring term on every surface (incoherent, beside ``E_amb``) and, on a target, its film's retro
+  return for every source and its black ring, area-sampled per camera sample (:mod:`ohs.sim.targets`).
+  The coverage is not valid for views within about 5 degrees of a target's plane: there the target is not
+  drawn (the surface under it shows) and the aux layers give it no id and no cover.
+  A scene without targets and no ``ring`` renders exactly as before they existed.
 
 ``dot_power`` / ``line_power`` are the **peak DN of an un-blurred dot / line on a white (albedo 1)
 surface facing the emitter at r_ref = 250 mm**. After pixel box and lens blur at 1280x800 the line
@@ -54,12 +61,14 @@ import time
 import weakref
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
+from typing import Callable
 
 import cv2
 import numpy as np
 
 from ohs.sim.nominal import LASER_HEADS, LASER_LAYOUTS, layout_planes, nominal_emitters
 from ohs.sim.scene import Scene, _sample
+from ohs.sim.targets import RING_ALBEDO, RingLight, box_coverage, film_gain
 from ohs.types import ScannerCalibration, StereoCalibration
 from ohs.vision.laser import LINE_NAMES, is_line_name, line_family
 
@@ -77,6 +86,7 @@ log = logging.getLogger(__name__)
 _AMBIENT_DIR = np.array([0.3, -0.25, 1.0]) / np.linalg.norm([0.3, -0.25, 1.0])
 _PIXEL_BOX_STD = 0.2887  # std of a 1-pixel box filter (1/sqrt(12))
 _SHADOW_OFFSET = 1e-3  # mm, shadow-ray start offset along the normal
+_GRAZING_SIN = math.sin(math.radians(5.0))  # views within 5 deg of a target's plane are not shaded as the target
 
 
 @dataclass
@@ -126,6 +136,8 @@ class _Camera:
     pix_angle: np.ndarray  # (N,) angular sample pitch (rad), for footprints
     vignette: np.ndarray  # (h, w) float32
     is_rect_left: bool  # identical to the rectified-left pixel-centre grid
+    side: str = ""  # "left" / "right"
+    ray_fn: Callable[[np.ndarray], np.ndarray] | None = None  # unit rays in C through sample coordinates (N,2) px
 
 
 @dataclass
@@ -272,12 +284,25 @@ class Renderer:
         emitters: dict | None = None,
         scene: Scene | None = None,
         params: RenderParams | None = None,
+        ring: RingLight | None = None,
     ) -> None:
         if scene is None:
             raise ValueError("Renderer needs a scene")
         t0 = time.perf_counter()
         self.stereo = calib.stereo if isinstance(calib, ScannerCalibration) else calib
         self.params = params or RenderParams()
+        self._targets = list(getattr(scene, "targets", None) or [])
+        #: the ring lights round the lenses (ohs.sim.targets.RingLight): on by default when the scene has targets
+        self.ring = ring if ring is not None else (RingLight() if self._targets else None)
+        self._ring_on = self.ring is not None and bool(self.ring.on)
+        self._extras = bool(self._targets) or self._ring_on  # False: every picture exactly as before targets existed
+        if self._targets:
+            from scipy.spatial import cKDTree  # noqa: PLC0415
+
+            self._tC = np.array([tg.center for tg in self._targets])
+            self._tN = np.array([tg.normal for tg in self._targets])
+            self._tR = np.array([tg.ring_radius for tg in self._targets])
+            self._t_tree = cKDTree(self._tC)
         if emitters is None:
             emitters = nominal_emitters(baseline=self.stereo.baseline, layout=_nominal_layout(calib))
         self.emitters = emitters
@@ -285,6 +310,13 @@ class Renderer:
         self.size = (int(self.stereo.image_size[0]), int(self.stereo.image_size[1]))
         self._rng = np.random.default_rng(self.params.seed)
         self._frames = _raw_frames(self.stereo)
+        self._ring_geo: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+        if self._ring_on:  # each ring: its centre (the camera's) and its LEDs' offsets, in C, square to the raw axis
+            k = np.arange(max(1, int(self.ring.n_leds)))
+            phi = 2.0 * math.pi * k / len(k)
+            for side, (R_cr, origin, _, _) in self._frames.items():
+                off = float(self.ring.radius_mm) * (np.cos(phi)[:, None] * R_cr[:, 0] + np.sin(phi)[:, None] * R_cr[:, 1])
+                self._ring_geo[side] = (np.asarray(origin, dtype=np.float64), off)
         self._K_rect = self.stereo.K_rect
         st = self.stereo
         self._identity = (
@@ -344,6 +376,11 @@ class Renderer:
         (h,w,3), ``normal_c`` (h,w,3) (facing the camera), ``albedo``, irradiances ``E_ambient``,
         ``E_dots``, ``E_<laser>`` (DN for albedo 1, before speckle/blur), and ``lit_dots``,
         ``lit_<laser>`` (bool: inside the emitter's field/sheet band, facing it and not shadowed).
+        With retro-reflective targets in the scene or a ring light on, also ``E_ring`` (the rings' diffuse
+        irradiance, DN for albedo 1), ``target_id`` (the target a pixel's box meets, -1 none),
+        ``target_cover`` and ``target_ring_cover`` (the box's share in the dot and in the black ring). The
+        coverage is not valid for views within about 5 degrees of the target's plane: such pixels get no id and
+        no cover (and are shaded as the surface the sticker is on).
         """
         T_wc = np.asarray(T_wc, dtype=np.float64).reshape(4, 4)
         cam = self._depth_camera()
@@ -398,7 +435,11 @@ class Renderer:
         dirs = rays @ R_cr.T
         pix = (rays[:, 2] ** 1.5) / (float(K[0, 0]) * ss)
         is_rl = side == "left" and ss == 1 and self._identity
-        return _Camera(f"raw_{side}", self.size, ss, dirs, origin, pix, self._vignette(side, rays, ss), is_rl)
+
+        def ray_fn(q: np.ndarray) -> np.ndarray:
+            return raw_pixel_rays(q, K, D) @ R_cr.T
+
+        return _Camera(f"raw_{side}", self.size, ss, dirs, origin, pix, self._vignette(side, rays, ss), is_rl, side, ray_fn)
 
     def _make_rect_camera(self, side: str, ss: int) -> _Camera:
         R_cr, origin, _, _ = self._frames[side]
@@ -412,7 +453,15 @@ class Renderer:
         rays_raw = dirs @ R_cr  # same rays in the raw camera frame (for vignetting)
         pix = (dirs[:, 2] ** 1.5) / (float(K[0, 0]) * ss)
         o = np.zeros(3) if side == "left" else origin
-        return _Camera(f"rect_{side}", self.size, ss, dirs, o, pix, self._vignette(side, rays_raw, ss), side == "left" and ss == 1)
+
+        def ray_fn(q: np.ndarray) -> np.ndarray:
+            yy = (q[:, 1] - K[1, 2]) / K[1, 1]
+            xx = (q[:, 0] - K[0, 2] - K[0, 1] * yy) / K[0, 0]
+            r = np.column_stack([xx, yy, np.ones_like(xx)])
+            return r / np.linalg.norm(r, axis=1, keepdims=True)
+
+        return _Camera(f"rect_{side}", self.size, ss, dirs, o, pix, self._vignette(side, rays_raw, ss), side == "left" and ss == 1,
+                       side, ray_fn)
 
     def _rect_cameras(self) -> tuple[_Camera, _Camera]:
         if self._rect is None:
@@ -506,7 +555,7 @@ class Renderer:
 
         def run(task: tuple) -> dict[str, np.ndarray]:
             _, cam, s, e, aux, depth_only = task
-            return self._shade(cam.origin, cam.dirs[s:e], cam.pix_angle[s:e], T_wc, aux, depth_only, shares)
+            return self._shade(cam.origin, cam.dirs[s:e], cam.pix_angle[s:e], T_wc, aux, depth_only, shares, cam=cam, start=s)
 
         results = list(self._pool.map(run, tasks)) if self._pool is not None and len(tasks) > 1 else [run(t) for t in tasks]
         out = []
@@ -599,14 +648,15 @@ class Renderer:
 
     def _shade(
         self, o_c: np.ndarray, d_c: np.ndarray, pix: np.ndarray, T_wc: np.ndarray, aux: bool, depth_only: bool,
-        shares: tuple[float, float] = (1.0, 1.0),
+        shares: tuple[float, float] = (1.0, 1.0), cam: _Camera | None = None, start: int = 0,
     ) -> dict[str, np.ndarray]:
         """Trace one chunk of rays (origin ``o_c``, unit directions ``d_c`` in frame C).
 
         Returns ``z`` (depth in C, 0 = miss) and, unless ``depth_only``, the incoherent (``amb``)
         and laser (``coh``) radiance per ray; ``aux`` adds the ground-truth layers. ``shares``: the dot
         projector's and the line lasers' share of the exposure (:meth:`render`); a share of 0 leaves
-        that light out as if it were switched off, a share of 1 leaves it as it is (the same numbers)."""
+        that light out as if it were switched off, a share of 1 leaves it as it is (the same numbers). ``cam`` and
+        ``start`` (the chunk's first sample in the camera's grid) are used by the ring light and the targets only."""
         p = self.params
         R, tw = T_wc[:3, :3], T_wc[:3, 3]
         d_w = d_c @ R.T
@@ -641,6 +691,10 @@ class Renderer:
         coh = np.zeros(n, np.float32)
         amb[idx] = alb * E_amb
         coh[idx] = alb * E_coh
+        extra: dict[str, np.ndarray] = {}
+        if self._extras and m:
+            extra = self._ring_and_targets(amb, coh, idx, t, X_w, n_w, d_w[idx], o_w, pix[idx], alb, E_amb, layers, shares,
+                                           T_wc, cam, start)
         out["amb"], out["coh"] = amb, coh
         if aux:
             full = lambda shape, dtype=np.float32: np.zeros((n,) + shape, dtype)  # noqa: E731
@@ -657,7 +711,158 @@ class Renderer:
                 out[f"E_{name}"][idx] = E_k
                 out[f"lit_{name}"] = full((), bool)
                 out[f"lit_{name}"][idx] = lit_k
+            if self._extras:
+                for name, dtype in (("E_ring", np.float32), ("target_id", np.int32), ("target_cover", np.float32),
+                                    ("target_ring_cover", np.float32)):
+                    out[name] = np.full(n, -1 if name == "target_id" else 0, dtype)
+                    if m:
+                        out[name][idx] = extra[name]
         return out
+
+    # ------------------------------------------------------------------ ring lights and targets
+    def _ring_and_targets(self, amb: np.ndarray, coh: np.ndarray, idx: np.ndarray, t: np.ndarray, X_w: np.ndarray,
+                          n_w: np.ndarray, d_w: np.ndarray, o_w: np.ndarray, pix: np.ndarray, alb: np.ndarray,
+                          E_amb: np.ndarray, layers: dict, shares: tuple[float, float], T_wc: np.ndarray,
+                          cam: _Camera | None, start: int) -> dict[str, np.ndarray]:
+        """The ring lights' diffuse term on every surface and the targets' film and black ring
+        (:mod:`ohs.sim.targets`), written into ``amb`` / ``coh`` at the hit rays ``idx`` of a chunk; returns the
+        aux layers ``E_ring``, ``target_id``, ``target_cover`` (the sample's share in the dot) and
+        ``target_ring_cover`` (in the black ring)."""
+        m = idx.size
+        R, tw = T_wc[:3, :3], T_wc[:3, 3]
+        side = cam.side if cam is not None and cam.side else "left"
+        other = "right" if side == "left" else "left"
+        rg = self.ring
+        E_ring = np.zeros(m)
+        rings: list[tuple[np.ndarray, np.ndarray]] = []  # (LED positions (k,3) world, visibility (m,))
+        if self._ring_on:
+            ref = float(rg.ref_distance_mm)
+            for s_name, own in ((side, True), (other, False)):
+                if not own and not rg.other_eye:
+                    continue
+                c_c, off_c = self._ring_geo[s_name]
+                c_w = R @ c_c + tw
+                v = c_w - X_w
+                r = np.linalg.norm(v, axis=1)
+                cosr = np.clip(np.einsum("ij,ij->i", n_w, v) / r, 0.0, None)
+                vis = np.ones(m, dtype=bool)
+                if not own:  # the other camera's ring casts shadows this camera sees; its own does not
+                    sel = np.flatnonzero(cosr > 0)
+                    vis[:] = False
+                    vis[sel] = self._visible(X_w[sel], n_w[sel], c_w)
+                E_ring += float(rg.power) * (ref / r) ** 2 * cosr * vis
+                rings.append((off_c @ R.T + c_w, vis))
+            amb[idx] = alb * (E_amb + E_ring)
+        tid = np.full(m, -1, dtype=np.int64)
+        c_in = np.zeros(m)
+        c_out = np.zeros(m)
+        if self._targets:
+            cos_ray = np.abs(np.einsum("ij,ij->i", n_w, d_w))
+            lim = 2.0 * t * pix / np.maximum(cos_ray, _GRAZING_SIN)  # mm: two samples' footprints beyond the ring
+            # the nearest target's centre (targets are tens of mm apart: no sample is near two)
+            dist, near = self._t_tree.query(X_w, distance_upper_bound=float(self._tR.max() + lim.max()) + 1e-6)
+            sel = np.flatnonzero(np.isfinite(dist))
+            if sel.size:
+                k = near[sel]
+                Nk = self._tN[k]
+                qs = X_w[sel] - self._tC[k]
+                ok = (dist[sel] < self._tR[k] + lim[sel]) & (np.abs(np.einsum("ij,ij->i", qs, Nk)) < 0.2)
+                ok &= (np.einsum("ij,ij->i", d_w[sel], Nk) < -_GRAZING_SIN) & (np.einsum("ij,ij->i", n_w[sel], Nk) > 0.9)
+                tid[sel[ok]] = k[ok]  # seen from its front, more than 5 deg off its plane, on its plane
+            hit = np.flatnonzero(tid >= 0)
+            if hit.size and cam is not None and cam.ray_fn is not None:
+                self._shade_targets(amb, coh, idx, hit, tid, c_in, c_out, X_w, o_w, alb, E_amb, E_ring, rings, layers,
+                                    shares, R, tw, cam, start)
+            tid[c_out <= 0.0] = -1  # an id only where the sample's box meets the sticker
+        ids = np.array([tg.id for tg in self._targets] + [-1], dtype=np.int32)
+        return {"E_ring": E_ring.astype(np.float32), "target_id": ids[tid], "target_cover": c_in.astype(np.float32),
+                "target_ring_cover": (c_out - c_in).astype(np.float32)}
+
+    def _shade_targets(self, amb, coh, idx, hit, tid, c_in, c_out, X_w, o_w, alb, E_amb, E_ring, rings, layers, shares,
+                       R, tw, cam: _Camera, start: int) -> None:
+        """Shade the samples ``hit`` (of the chunk's hit rays) that fall on a target: the dot's and the ring's
+        share of each sample's box (the box filter of the linearised edges on the target's plane, from the rays
+        through the box's sides), the film's retro return for the ring LEDs, the projector and the lasers
+        (:func:`ohs.sim.targets.film_gain`), and the black ring."""
+        rg = self.ring
+        ss = cam.ss
+        W = cam.size[0] * ss
+        g = start + idx[hit]
+        uv = np.column_stack([(g % W + 0.5) / ss - 0.5, (g // W + 0.5) / ss - 0.5])
+        h = 0.5 / ss
+        T = [self._targets[k] for k in tid[hit]]
+        C = np.array([tg.center for tg in T])
+        N = np.array([tg.normal for tg in T])
+        U = np.array([tg.u for tg in T])
+        V = np.array([tg.v for tg in T])
+
+        def local(off: tuple[float, float]) -> np.ndarray:  # where the rays through uv + off meet the targets' planes
+            d = cam.ray_fn(uv + np.asarray(off)) @ R.T
+            s = np.einsum("ij,ij->i", N, C - o_w) / np.einsum("ij,ij->i", N, d)
+            X = o_w + s[:, None] * d - C
+            return np.column_stack([np.einsum("ij,ij->i", X, U), np.einsum("ij,ij->i", X, V)])
+
+        q0 = X_w[hit] - C
+        x0 = np.column_stack([np.einsum("ij,ij->i", q0, U), np.einsum("ij,ij->i", q0, V)])
+        Ju = (local((h, 0.0)) - local((-h, 0.0))) / (2.0 * h * ss)  # mm per sample across, on the plane
+        Jv = (local((0.0, h)) - local((0.0, -h))) / (2.0 * h * ss)
+        rho = np.hypot(x0[:, 0], x0[:, 1])
+        grad = np.where(rho[:, None] > 1e-9, x0 / np.maximum(rho, 1e-12)[:, None], np.array([1.0, 0.0]))
+        a = np.einsum("ij,ij->i", Ju, grad)
+        b = np.einsum("ij,ij->i", Jv, grad)
+        perp = np.column_stack([-grad[:, 1], grad[:, 0]])
+        pa, pb = np.einsum("ij,ij->i", Ju, perp), np.einsum("ij,ij->i", Jv, perp)
+        bend = (pa * pa + pb * pb) / (24.0 * np.maximum(rho, 1e-6))  # mean of across^2 / (2 rho) over the box
+        bend = np.where(rho > 1e-6, bend, 0.0)
+        r_in = np.array([tg.radius for tg in T])
+        r_out = np.array([tg.ring_radius for tg in T])
+        ci = box_coverage(r_in - rho - bend, a, b)
+        co = np.maximum(box_coverage(r_out - rho - bend, a, b), ci)
+        c_in[hit], c_out[hit] = ci, co
+        # the film's return for each source, toward this camera
+        X = X_w[hit]
+        to_cam = o_w - X
+        to_cam /= np.linalg.norm(to_cam, axis=1, keepdims=True)
+        cos_view = np.einsum("ij,ij->i", N, to_cam)
+        films = [tg.film for tg in T]
+        uniq = {id(f): f for f in films}
+
+        def gain(src_w: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+            """(film gain, distance, cos of incidence) for point sources at ``src_w`` (n,3)."""
+            lv = src_w - X
+            r = np.linalg.norm(lv, axis=1)
+            lv = lv / r[:, None]
+            cos_in = np.einsum("ij,ij->i", N, lv)
+            alpha = np.degrees(np.arccos(np.clip(np.einsum("ij,ij->i", lv, to_cam), -1.0, 1.0)))
+            beta = np.degrees(np.arccos(np.clip(cos_in, -1.0, 1.0)))
+            if len(uniq) == 1:
+                return film_gain(alpha, beta, cos_in, cos_view, films[0]), r, cos_in
+            gn = np.zeros(len(X))
+            for f in uniq.values():
+                sel = np.array([ff is f for ff in films])
+                gn[sel] = film_gain(alpha[sel], beta[sel], cos_in[sel], cos_view[sel], f)
+            return gn, r, cos_in
+
+        film_amb = np.array([f.diffuse for f in films]) * E_amb[hit]
+        if self._ring_on and rings:
+            ref, n_led = float(rg.ref_distance_mm), len(rings[0][0])
+            for leds, vis in rings:
+                for L in leds:
+                    gn, r, cos_in = gain(np.broadcast_to(L, X.shape))
+                    film_amb += float(rg.power) / n_led * (ref / r) ** 2 * np.clip(cos_in, 0.0, None) * vis[hit] * gn
+        dot_share, line_share = shares
+        E_coh = np.zeros(hit.size)
+        film_coh = np.zeros(hit.size)
+        srcs = {"dots": self._proj.origin, **{las.name: las.origin for las in self._lasers}}
+        for name, (E_s, _) in layers.items():
+            sh = dot_share if name == "dots" else line_share
+            src_w = R @ srcs[name] + tw
+            gn, _, _ = gain(np.broadcast_to(src_w, X.shape))
+            E_coh += sh * E_s[hit]
+            film_coh += sh * E_s[hit] * gn
+        mix = (1.0 - co) * alb[hit] + (co - ci) * RING_ALBEDO
+        amb[idx[hit]] = mix * (E_amb[hit] + E_ring[hit]) + ci * film_amb
+        coh[idx[hit]] = mix * E_coh + ci * film_coh
 
     # ------------------------------------------------------------------ sensor
     def _speckle(self, h: int, w: int) -> np.ndarray:
@@ -712,5 +917,5 @@ class Renderer:
         return np.clip(np.rint(img), 0, 255).astype(np.uint8)
 
     def with_params(self, **changes: object) -> "Renderer":
-        """A new renderer sharing calibration/emitters/scene with some parameters changed."""
-        return Renderer(self.stereo, self.emitters, self.scene, replace(self.params, **changes))
+        """A new renderer sharing calibration/emitters/scene (and ring light) with some parameters changed."""
+        return Renderer(self.stereo, self.emitters, self.scene, replace(self.params, **changes), ring=self.ring)

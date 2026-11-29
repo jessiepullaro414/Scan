@@ -153,6 +153,31 @@ def panel_scene(seed: int = 0, tags: str | None = None):
                  meta={"panel_T_wo": T.tolist(), "tags": tags})
 
 
+def panel_dots_scene(seed: int = 0, diameter_mm: float = 6.0, on_panel: bool = True, min_spacing_mm: float = 50.0):
+    """The plain 1.3 m panel (:func:`panel_scene`, no tags) with round retro-reflective targets (ENGINE_PLAN X23,
+    :mod:`ohs.sim.targets`), ``min_spacing_mm`` to about twice that apart (50 to 100 mm by default): scattered on the panel's top (``on_panel``; at least 7 mm from its
+    edges and from its two Ø 10 holes; each sticker flat, tangent to the panel at its centre: the panel's curve
+    leaves a 10 mm sticker's plane by under 0.01 mm) and on the table round it (x within 850 mm of the middle, y
+    within 420 mm, at least 7 mm from the panel's outline)."""
+    from ohs.sim.targets import add_targets, ring_outer_mm, scatter_xy, targets_on_heightfield, targets_on_table  # noqa: PLC0415
+
+    sc = panel_scene(seed)
+    panel = sc.primitives[sc.object_id("panel")]
+    cl = ring_outer_mm(diameter_mm) / 2.0 + 2.0
+    top = np.zeros((0, 2))
+    if on_panel:
+        top = scatter_xy((-HALF_L, HALF_L, -HALF_W, HALF_W), seed=seed, clearance=cl, min_spacing=min_spacing_mm,
+                         keep_out=[(-HOLE_X, 0.0, HOLE_R), (HOLE_X, 0.0, HOLE_R)])
+        add_targets(sc, targets_on_heightfield(panel, top, diameter_mm))
+    # the panel's frame is the world's shifted up (panel_scene): its local x, y are the world's
+    table = scatter_xy((-850.0, 850.0, -420.0, 420.0), seed=seed + 1, clearance=cl, avoid=top, min_spacing=min_spacing_mm,
+                       keep_out=[(-HALF_L, HALF_L, -HALF_W, HALF_W)])
+    add_targets(sc, targets_on_table(table, 0.0, diameter_mm))
+    sc.name = "panel1300_dots"
+    sc.meta = dict(sc.meta, dots={"diameter_mm": float(diameter_mm), "on_panel": bool(on_panel)})
+    return sc
+
+
 def scene_for(rec: Path):
     """The scene a recording was rendered from (its seed, and its tags: ``tags.json``, step 2)."""
     m = json.loads((rec / "meta.json").read_text(encoding="utf-8"))

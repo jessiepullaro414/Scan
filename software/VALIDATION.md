@@ -7898,6 +7898,69 @@ thresholds (the shell, the 120 degree cap warning) are choices not yet tried on 
 coefficients are rounded handbook values. No page in the app yet: it would need an artefact library, picking
 shapes by a click, a temperature field and a history.
 
+## Round reflective targets (ENGINE_PLAN X23, from 2026-11-28)
+
+The rev2 path's positioning step, measured on the simulator before any hardware is bought. Each task was done by
+an agent, reviewed by a second one, and run on both compute paths before it was committed.
+
+### Task 1: the targets in the simulator
+
+The simulator has round retro-reflective stickers (a 6 mm dot in a 10 mm black ring; 3 mm in 5 mm) and a ring of
+eight LEDs 9.5 mm round each lens, on in every frame of a scene that has targets (`ohs/sim/targets.py`, the
+renderer, `make_scan_recording`, which writes the targets' true centres and normals to
+`ground_truth/targets.json`).
+
+**The film's return is a model with two warnings.** It is a coefficient of retroreflection fitted to the class-2
+minima of EN ISO 20471, and those figures were quoted from memory, not read from the standard. The fit holds at
+observation angles of 0.2 to 1.5 degrees and entrance angles of 5 to 40 degrees; the ring works at 1.4 to 3.6
+degrees and the projector and lasers at 11 to 25, so every brightness below is an extrapolation, with a matt
+floor of 0.25 assumed. Real stickers under real LEDs will settle it.
+
+**What a target looks like** (6 mm, matt table of albedo 0.45, default ring power, dots and lasers off; disc /
+table in grey levels):
+
+| distance | facing | 30 degrees | 45 | 60 |
+|---|---|---|---|---|
+| 150 mm | 191 / 34 | 125 / 36 | 99 / 35 | 49 / 32 |
+| 250 mm | 176 / 24 | 112 / 25 | 89 / 25 | 41 / 24 |
+| 400 mm | 155 / 21 | 97 / 21 | 77 / 21 | 35 / 21 |
+
+- The return barely changes with distance (the observation angle grows as the scanner comes closer). The black
+  ring reads 5 to 10; the other lens's ring adds about 4 %.
+- **With the dots and lasers on, the projector's dots saturate the disc at 150 and 250 mm** (57 to 94 pixels at
+  255), not at 400 mm. This is the case the plan's stop rule is about; task 2 measures what it does to the centre.
+- A facing 6 mm target at 250 mm images 17.28 px across, its coverage centred on the exact projected ellipse to
+  0.0005 px. The ellipse's centre lies off the image of the target's centre by 0.06 to 0.14 px for a facing
+  target 350 to 580 px off the image centre (the perspective bias task 2 corrects).
+- Views within 5 degrees of a target's plane are not drawn as the target (the coverage is not valid there).
+
+**Scenes with targets** 50 to 100 mm apart (counted in both cameras, tilt under 60 degrees, not hidden):
+
+| scene | targets | in view a frame: fewest / median / most |
+|---|---|---|
+| standing walls (`fins_dots`), three seeds | 85 to 88, all but 3 or 4 on the table, none on a wall | 10 to 12 / 16 to 20 / 24 to 29 |
+| the 1.3 m panel (`panel1300_dots`) | 353 (133 on the panel) | 26 / 37 / 49 |
+| sphere on a plane | 70 | 24 / 29 / 33 |
+| a ball bar with a scale bar (`artefact`) | 78 | 25 / 28 / 35 |
+
+The walls and parts of these scenes are the plain scenes' own, unchanged. The scenes are dense; task 4 thins them
+to eight, four and two in view.
+
+**Nothing existing changed.** Renders and recordings of eight existing scenes have the same digests before and
+after, and the reviewer rebuilt the old package beside the new one: three recordings, 36 files each, identical
+but for the time stamp.
+
+**Review.** Nothing serious. Mended from it: views near grazing (above), the truth layer marking a pixel beyond
+the sticker, two docstrings that claimed more than the code gave, seven missing tests. Left as it is, with a
+note: one scene's random streams overlap another seed's.
+
+**Tests.** `tests/test_sim_targets.py`, 29. With the simulator's other tests, the two study tools' tests, the unchanged-results guard of the frame pass and the end-to-end scan (14 files): 157 passed on the processor; 154 passed, 3 skipped on the graphics card (the skips are that path's own); no driver timeout. The engine's code changed, so cached scorecard results
+will run again.
+
+**Not known.** Everything about real film and real LEDs: how bright, how it falls with tilt, how often it
+saturates. Stickers are drawn without thickness. No processing was run on these recordings; that is tasks 3 and
+4. Work files: `D:\OpenHandScan-work\scratch\x23a`.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

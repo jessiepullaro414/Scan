@@ -22,6 +22,7 @@ exposure instant; trajectories are parameterised in camera time (:mod:`ohs.sim.t
 """
 from __future__ import annotations
 
+import json
 import logging
 import math
 import time
@@ -37,6 +38,7 @@ from ohs.sim.imu import ImuSimParams, synthesize_imu
 from ohs.sim.nominal import nominal_calibration, nominal_emitters
 from ohs.sim.render import Renderer, RenderParams, project_to_raw
 from ohs.sim.scene import Scene, charuco_board, make_scene
+from ohs.sim.targets import RingLight, targets_truth
 from ohs.sim.trajectory import HandheldTrajectory, Trajectory
 from ohs.types import Event, ScannerCalibration, StereoFrame
 
@@ -138,6 +140,7 @@ def make_scan_recording(
     lasers: int = 2,
     layout: str | None = None,
     light: str | Sequence[tuple[float, float]] | None = None,
+    ring: RingLight | None = None,
 ) -> Path:
     """Simulate a hand-held scan and write it as a recording folder; returns its path.
 
@@ -158,6 +161,12 @@ def make_scan_recording(
     ``lines=False`` count as a share of 0) is written to the recording (``RecordingWriter(kinds=True)``)
     and ``meta.json`` has ``light``. The motion, the frame times, the IMU and the ground truth (poses,
     depth) are those of the same scan without ``light``.
+
+    A scene with retro-reflective targets (``Scene.targets``, :mod:`ohs.sim.targets`) is rendered with the ring
+    lights round the lenses on in every frame (``ring``: their settings, default :class:`~ohs.sim.targets.RingLight`;
+    ``RingLight(on=False)`` switches them off); its truth (every target's centre, normal and diameters, and the
+    scene's bars) is written to ``ground_truth/targets.json`` and ``meta.json`` has ``targets`` (their number)
+    and ``ring_light``. Nothing of this is written for a scene without targets (and no ``ring``).
     """
     out = Path(out_dir)
     wall = time.perf_counter()
@@ -193,10 +202,18 @@ def make_scan_recording(
     }
     if shares is not None:
         meta["light"] = light if isinstance(light, str) else [list(s) for s in shares]
-    with Renderer(calib, nominal_emitters(baseline=calib.stereo.baseline, lasers=lasers, layout=layout), sc, rp) as renderer, RecordingWriter(
+    if sc.targets or ring is not None:
+        ring = ring if ring is not None else RingLight()
+        meta["targets"] = len(sc.targets)
+        meta["ring_light"] = ring.to_dict()
+    with Renderer(calib, nominal_emitters(baseline=calib.stereo.baseline, lasers=lasers, layout=layout), sc, rp,
+                  ring=ring) as renderer, RecordingWriter(
         out, overwrite=overwrite, png_compression=png_compression, source="sim", kinds=shares is not None, **meta
     ) as w:
         w.write_calibration(calib)
+        if sc.targets:
+            (out / "ground_truth").mkdir(parents=True, exist_ok=True)
+            (out / "ground_truth" / "targets.json").write_text(json.dumps(targets_truth(sc), indent=1), encoding="utf-8")
         w.write_event(Event(float(t_exp[0]) - 0.2, "button", "down"))
         w.write_imu(imu)
         for t, c in zip(*_imu_temperature(float(t_exp[0]) - 0.5, float(t_exp[-1]) + 0.5, seed)):
