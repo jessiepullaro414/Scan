@@ -1594,7 +1594,7 @@ reference. Nothing here is built.
   cooled again. The calibration already records its temperature. If the board bends: one fixed
   screw and three that let it slide.
 
-### [ ] X23. Round reflective targets as the accurate positioning (rev2 path, step 3) (L): planned 2026-11-28; tasks 1 and 2 done, the first stop rule met: the targets get frames without the projector's dots
+### [ ] X23. Round reflective targets as the accurate positioning (rev2 path, step 3) (L): planned 2026-11-28; tasks 1 to 3 done; two frames across a thin wall placed 0.007 to 0.013 mm apart (today 0.3 to 1.0); task 4 next
 
 **Why.** The owner's goal for rev2: "the most accurate scanner that someone could make at their house"
 (`REV2_STUDY.md`, "The direction chosen"). Three of the four results of E-D3 are positioning errors
@@ -1662,6 +1662,12 @@ only when it is really hard.
    refined on both images); the map grown as the scan goes; one joint least-squares solve of all poses
    and all targets, with an optional known length between two targets (the scale bar of X22). Honest
    uncertainties out. Files: `ohs/track/dot_targets.py`, tests.
+   **Done 2026-11-28** (`VALIDATION.md`, "Round reflective targets", task 3). Eight targets: a pose to
+   0.010 mm against an exact map; two frames on opposite sides of the standing walls 0.007 to 0.013 mm
+   apart on laser frames; a 1.12 m stretch of the panel 0.0004 % wrong; no inward pull. The review found
+   wrong poses given as good (a moved target, a chance match in a large map, regular layouts): mended.
+   For task 4: a pose marked `ambiguous_resolved` is low trust; honest covariances only after the joint
+   solve; detection costs about 200 ms a stereo frame on the processor.
 4. *In the pipeline, and the measurement that decides* (Opus; after 1 to 3). A mode beside Markers
    mode in the frame pass and in Straighten's anchors. Then the numbers, on the simulator, tracked and
    at true poses: standing walls of 0.5 to 2 mm (thickness error against today's 0.5 to 1.3 mm), the

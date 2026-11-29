@@ -8081,6 +8081,77 @@ outside. Not removed: where a laser line lies on the dot the error stays 0.083 p
 of the picture first, or weighing those targets down, would be needed. 66 tests in the file; with the laser and
 frame-kind tests 110 pass on the processor (warnings as errors) and on the graphics card.
 
+### Task 3: the target map and the pose
+
+`ohs/track/dot_targets.py`: stereo points from the detected dots with their covariances, each eye corrected for the
+perspective bias (the dot's normal comes from the two ellipses); matching to the map without codes, by the
+distances between the dots; a pose from three or more (closed form, then refined on both images, also with dots
+seen in one eye); a map that grows, merges duplicates and notices a moved target; one joint solve of all poses
+and all targets, with an optional known length; a tracker of the same shape as the tag tracker.
+
+**A frame's pose on synthetic detections** (0.015 px noise, the bias present and corrected, 250 mm, an exact
+map, 200 frames a cell; error at the scene in mm):
+
+| targets in view | spread over the view, one plane | two heights | bunched in a corner, one plane (60 / 150 mm camera spacing) |
+|---|---|---|---|
+| 3 | 0.057 | 0.038 | 0.095 / 0.068 |
+| 4 | 0.031 | 0.017 | 0.081 / 0.037 |
+| 8 | 0.010 | 0.008 | 0.033 / 0.019 |
+| 16 | 0.005 | 0.005 | 0.021 / 0.012 |
+| 30 | 0.004 | 0.003 | 0.016 / 0.008 |
+
+- The plan's arithmetic gave 0.03 to 0.05 mm for eight targets at an assumed 0.05 px; at the detector's 0.015 px
+  it is 0.010 mm, which is the same thing. Against a map built from one frame it is 0.026 to 0.14 mm (the
+  reviewer's measurement).
+- The covariances are honest (95 to 98 % within two sigma; the reviewer's own Monte Carlo agrees).
+- **No pull:** the mean error is under 3 micrometres with the correction; without it 15 to 22 micrometres. The
+  inward pull the tags showed (X17) is not there.
+
+**The case the item is for: two frames on opposite sides of the standing walls** that share only 13 to 15
+targets on the table and the base plate, on rendered frames with the real detector:
+
+| | error across the wall |
+|---|---|
+| today's tracking, no targets (X17) | 0.3 to 1.0 mm |
+| targets read in ordinary frames (first version) | 0.065 to 0.155 mm, one pair of three lost; after the review's mends all three are refused |
+| targets read in the laser frames | **0.007 to 0.013 mm** |
+
+**The 1.3 m panel, a stretch of 1.12 m, 21 frames, laser frames:** 508 of 557 targets in view found, none false;
+length between the farthest two targets 0.0016 mm off as tracked and 0.0050 mm (0.0004 %) after the joint solve,
+against today's 0.12 to 0.5 % and the need of 0.05 %. A short scale bar (218 mm, known to 0.01 mm) at one end
+made it worse (0.041 mm; 0.130 mm before the mends): the cameras hold that stretch better than the bar's two
+ends are seen. A known length earns its place when the calibration's scale is wrong: with the camera spacing 0.3 %
+off it brings every length to within 0.0005 and warns that the two disagree.
+
+**Review (a second agent, with its own projection), and what it changed.** Sound: the conventions (the pose
+recovered to 1e-6 mm), the covariances, the joint solve against SciPy and against a numerical Jacobian, the scale
+bar. **Found: wrong poses given as good.** Mended, and checked again by running the reviewer's own cases:
+
+| case | before | after |
+|---|---|---|
+| one map target moved 1.5 to 2.5 mm (20 layouts a row) | up to 14 frames lost and 3 poses over 1 mm wrong, one hundreds of mm off, false targets then entering the map | none lost, none wrong, at every shift from 0.5 to 10 mm |
+| a frame sharing 3 to 5 targets with a map of 200, with unknown points (60 trials a row) | up to 7 confidently wrong | none wrong; with 3 shared always refused |
+| a tidy grid, the camera stepping 12 mm a frame | 20 to 80 mm wrong | tracked right |
+| a step of exactly one grid pitch; an equilateral triangle turned 120 degrees | wrong, given as good | refused as ambiguous |
+| a symmetric grid turned 90 degrees | 90 degrees wrong | still 90 degrees wrong, now flagged (`ambiguous_resolved`): nothing in the picture can tell |
+| a target knocked 1 mm | never marked moved, averaged into its old place | marked moved on the third frame from 0.1 mm, never averaged in; no false alarm in 30 sweeps |
+
+How: fits in matching are trimmed (a bad pair is left out, counted and handed to the moved-target count); a
+match found by search must carry evidence (the expected number of chance matches for the map's size and the
+frame's unexplained points at most 0.01, and at least 30 % of the map targets expected in view seen), else "not
+enough evidence"; a predicted match of five or fewer targets, or on a regular layout, is checked for rivals.
+
+**Tests.** `tests/test_track_dot_targets.py`, 24, one of them against an independent projection. With the
+detector's, the simulator targets' and the tag tracker's tests: 140 pass on the processor and 140 on the graphics
+card; no driver timeout.
+
+**Not safe yet, for task 4 to respect.** A pose marked `ambiguous_resolved` is low trust. A frame sharing only
+three targets with a large map is refused. The tracked covariances are optimistic against a growing map until
+the joint solve has run. Finding the dots costs about 200 ms a stereo frame on this PC's processor (a third
+less when it searches only near predicted places), and a search in a map of 5000 targets takes 3.8 s. Every
+render used ideal cameras and sequences of 2 to 21 frames. Work files: `D:\OpenHandScan-work\scratch\x23c`,
+the reviewer's cases in `x23c_review`.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with
