@@ -7961,6 +7961,68 @@ will run again.
 saturates. Stickers are drawn without thickness. No processing was run on these recordings; that is tasks 3 and
 4. Work files: `D:\OpenHandScan-work\scratch\x23a`.
 
+### Task 2: the detector, and the stop rule
+
+`ohs/vision/targets.py`: `detect_targets` finds round, bright, sharply edged discs and gives each one's centre,
+ellipse, own 1 sigma, level and whether it clips; every rejection is counted by its reason.
+
+**How the centre is found.** A dual conic fitted to the edge's gradients, compared with two other methods on
+synthetic images made by true projection of a tilted disc (40 positions each, 6 mm at 250 mm, RMS per axis in
+px):
+
+| case | dual conic (kept) | weighted centroid | edge points on rays |
+|---|---|---|---|
+| unsaturated | 0.006 | 0.005 | 0.042 |
+| saturated | 0.015 | 0.017 | 0.020 |
+| the projector's dots on it, twice as dim | 0.021 | 0.056 | 0.040 |
+| a laser line 4 px off the centre | 0.026 | 0.137 | 0.037 |
+
+**On synthetic images the goal of 0.05 px is met with room to spare:** within 0.026 px for 3 and 6 mm dots at 150
+to 450 mm and tilts to 65 degrees, on backgrounds from 20 to 250 grey levels, 670 of 672 targets kept with a
+laser line through them, no false target among projector dots of 130 to 1500 grey levels or laser lines. The
+detector's own sigma follows the image's noise (95 to 100 % of errors within 2 sigma at 0.5 to 4 times the
+camera's noise). Limits there: a laser line much brighter than the dot and off its centre costs 0.07 to 0.09 px;
+one along an unsaturated dot's edge up to 0.1 px (flagged by `near_edge`).
+
+**The perspective bias** (the centre of a tilted circle's image is not the image of its centre): up to 0.14 px
+on the axis and 0.25 px off it for a 6 mm dot at 150 mm, 0.05 to 0.09 px at 250 mm, stated as a formula and
+removed by `correct_centre_bias` from the target's normal and depth (to 1e-10 px on exact ellipses).
+
+**On the simulator's frames, with the projector and lasers on, the plan's stop rule is NOT met.** Twelve frames
+of task 1's scenes at 1280 x 800, both eyes, 674 target images in view:
+
+| | |
+|---|---|
+| found | 517 (77 %); missed: 53 too dim to seed or dropped early, 46 not flat, 35 no fit, 13 neighbour, 9 border |
+| false targets | 60 in 24 images: 43 white cells of AprilTags, the rest a projector dot on a film seen beyond 60 degrees |
+| centre error, bias / RMS, before the bias correction | 0.052 / 0.117 px |
+| after it | 0.011 / 0.109 px (largest 0.95) |
+| where no projector dot lies on the target (35 of 258, left eye) | 0.051 px |
+| where one does (223 of 258) | 0.106 px |
+| tilt under 30 / 30 to 45 / 45 to 60 degrees | 0.070 / 0.119 / 0.112 px |
+| the detector's own sigma | too small by about four times in these frames (51 % within 2 sigma) |
+
+The bias correction does its work; what is left is scatter from the projector's dots, which the film shows nearly
+as brightly as a matt white surface does and which lie on 85 % of the targets. The targets themselves are dim in
+the simulator (42 to 193 grey levels, median 86, none saturated), which is the film model's extrapolation and may
+not be how real film looks. **So the targets are to be read in frames without the projector's dots** (decided in
+the plan the same day: the laser frames of a recording with frames in turn, the ring switched with the lasers).
+
+**Review** (a second agent, with its own renderer): the centre and the pixel convention sound (mean error within
+0.002 px per axis), the bias formula right to 5e-13 px on 200 random circles, the counts complete. Found and
+mended: a target on a bright background vanished without a count (the seed level came from the whole image's
+median; it is now the local background); the sigma was too small when the image is noisier than assumed; a laser
+line through a target at a shallow angle lost it; images of more than 8 bits were misread.
+
+**Speed.** 55 to 95 ms a frame on this PC's processor: too slow for every frame of a scan; the tracker searches
+only near predicted places (task 3).
+
+**Tests.** `tests/test_vision_targets.py`, 50, run with warnings as errors. With the laser-extraction and frame-kind tests: 94 passed on the processor and 94 on the graphics card; no driver timeout.
+
+**Not known.** Real film under real LEDs: its brightness, its edge (bead texture, the printed ring's sharpness),
+blooming, motion blur. The gates' thresholds are set on synthetic images. Work files:
+`D:\OpenHandScan-work\scratch\x23b`.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

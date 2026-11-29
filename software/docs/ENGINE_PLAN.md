@@ -1594,7 +1594,7 @@ reference. Nothing here is built.
   cooled again. The calibration already records its temperature. If the board bends: one fixed
   screw and three that let it slide.
 
-### [ ] X23. Round reflective targets as the accurate positioning (rev2 path, step 3) (L): planned 2026-11-28; task 1 done
+### [ ] X23. Round reflective targets as the accurate positioning (rev2 path, step 3) (L): planned 2026-11-28; tasks 1 and 2 done, the first stop rule met: the targets get frames without the projector's dots
 
 **Why.** The owner's goal for rev2: "the most accurate scanner that someone could make at their house"
 (`REV2_STUDY.md`, "The direction chosen"). Three of the four results of E-D3 are positioning errors
@@ -1616,6 +1616,12 @@ only when it is really hard.
   show in today's frames as small, very bright discs, with no new frame kind and no firmware change.
   Stop rule: if their centres are worse than 0.1 px there (saturation, the projector's dots lying on
   the disc), task 4 measures them in frames of their own before anything else is built on them.
+  **Met on 2026-11-28 (task 2):** 0.109 px in the simulator's ordinary frames, 0.051 px where no
+  projector dot lies on the target. **Decided:** the targets are read in frames without the
+  projector's dots: the laser frames of a recording with frames in turn (X8), the ring switched
+  together with the lasers; the dot frames keep the dense surface and get no ring. A laser line
+  across a target costs little (0.006 to 0.033 px in most cases). No new frame kind; the firmware's
+  timed switching gains one more output in the lasers' group when the hardware comes (task 5).
 - *The modules:* the simulator's targets in `ohs/sim` (scene and renderer); the detector in a new
   `ohs/vision/targets.py`; triangulation, the target map, the pose and the joint solve in a new
   `ohs/track/dot_targets.py`. The AprilTag code (`ohs/track/markers.py`, `tag_anchors.py`) stays as it
@@ -1643,6 +1649,11 @@ only when it is really hard.
    centre stated and measured. On synthetic images first (centre error against noise, blur, size,
    tilt, saturation, a neighbouring bright dot, the image edge), then on task 1's renders when they
    exist. Target: 0.05 px, 1 sigma, on a 6 mm dot at 250 mm. Files: `ohs/vision/targets.py`, tests.
+   **Done 2026-11-28** (`VALIDATION.md`, "Round reflective targets", task 2): 0.006 to 0.026 px on
+   synthetic images; 0.109 px on the simulator's frames with the projector on (the stop rule, above);
+   55 to 95 ms a frame on the processor.
+   *Task 1b* (the task 1 agent): the simulator's ring on in the laser frames only of an in-turn
+   recording, and the detector's numbers on those frames.
 3. *The target map and the pose* (Opus; after 2). Stereo triangulation with covariances; matching plain
    dots to the map by the distances between them; a frame's pose from three or more (closed form, then
    refined on both images); the map grown as the scan goes; one joint least-squares solve of all poses
