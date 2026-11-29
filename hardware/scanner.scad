@@ -22,6 +22,17 @@
 //                away from the centre line, so the two horizontal lines do not meet
 //                inside the working range (they would meet about 640 mm out) and never
 //                lie on top of each other.
+//                Two layouts of the 4-laser head (parameter "layout4"):
+//                  wide     the one above (the default), head about 212 x 164 mm.
+//                  compact  a smaller head, about 172 x 138 mm: both vertical lasers closer to the
+//                           cameras (base_v4c instead of base_v), each still crossing the centre line
+//                           at 250 mm, and the second horizontal laser ABOVE the cameras, left of the
+//                           projector, pointing 21 degrees DOWN, more steeply than the top one, so its
+//                           sheet stays below the top one's everywhere in front of the scanner (the two
+//                           never meet ahead) and its line falls in the lower half of the picture.
+//                           The price (simulator): the vertical-line points about 6-20 % noisier (a
+//                           shorter baseline), and the second horizontal laser's about 1.3-1.4 times
+//                           those of the wide head's low laser (its sheet runs closer to the cameras).
 //
 //  World frame: X = right, Y = forward (toward the object), Z = up.
 //  Head front face is y = 0; the faceplate sits proud of it (y 0..fp_t).
@@ -35,6 +46,14 @@
 //              |                                   |        |
 //            (grip)                              (grip)--(+)[H laser, low]
 //
+//  lasers = 4, layout4 = "compact":
+//                [H laser]
+//      (+)[H laser]  |  \
+//            \  [dot proj]\  brace
+//   (+)[V laser]--[ L-cam   R-cam ]--[V laser]      (V lasers closer to the cameras)
+//                     |
+//                   (grip)
+//
 //  The faceplate is a separate part so that ONLY it needs reprinting if
 //  your stereo board's dimensions differ from the placeholders below.
 //
@@ -42,13 +61,15 @@
 //           openscad -D lasers=4 -D part=\"head\" -o head_led_4laser.stl scanner.scad  (4 lasers, LED projector)
 //           openscad -D lasers=4 -D part=\"head\" -D holder_type=\"commonlands_cla020\" -o head_led_4laser_cla020.stl scanner.scad
 //           openscad -D lasers=4 -D part=\"head\" -D projector=\"laser\" -o head_4laser.stl scanner.scad  (4 lasers, option A)
-//  The faceplate, back cover, grip halves and LED cartridge are the same in both
-//  variants; only the head changes.
+//           openscad -D lasers=4 -D layout4=\"compact\" -D part=\"head\" -o head_led_4laser_compact.stl scanner.scad  (4 lasers, compact head)
+//  The faceplate, back cover, grip halves and LED cartridge are the same in all
+//  variants and layouts; only the head changes.
 // =====================================================================
 
 part = "assembly"; // [assembly, head, faceplate, back_cover, grip_left, grip_right, led_cartridge]
 show_fans = true;
 lasers = 2; // [2, 4]  2 = one vertical + one horizontal line laser (the default build);  4 = adds a left vertical and a low horizontal one
+layout4 = "wide"; // [wide, compact]  lasers = 4 only.  wide = as first built (the default);  compact = a smaller head, see "4-laser variant"
 projector = "led"; // [led, laser]  led = LED + printed mask + M12 lens (the current build);  laser = dot laser + DOE disc
 $fn = 72;
 eps = 0.01;
@@ -75,6 +96,30 @@ lowh_pitch = -5;    // low horizontal laser: pitch in degrees from straight ahea
                     // the centre line, negative = down (the default build)
 base_h2 = 56;   // camera centre -> low horizontal-line laser centre (Z, below). Keep >= 56: the
                 // yoke's screw tunnel (z = -38.5) must stay clear of the bore wall
+// The compact layout (layout4 = "compact") makes the head 40 mm narrower and 26 mm lower. A laser
+// point is a camera ray meeting the laser's sheet, from the camera farther from the sheet, so a
+// vertical-line laser measures better the farther it sits beside the cameras, and a horizontal-line
+// laser the farther above or below them; its other coordinate does not matter.
+//  * Both vertical lasers move in to base_v4c, each still aimed across the centre line at work_dist
+//    (the left one at work_dist_v2). Shorter baseline: vertical-line points about 6-20 % noisier.
+//  * The second horizontal laser leaves the low column beside the yoke (which made the head tall)
+//    and sits ABOVE the cameras, left of the projector (beside the LED projector's block), base_h2c
+//    above the camera centre, pitched DOWN by -toph_pitch (see there). Its block is a column standing
+//    on the camera block, so its wire runs straight down the back face into the camera opening; the
+//    column reaches higher than the block would (toph_top), because the tilted bore climbs toward
+//    the back face.
+//  * No extended yoke screw tunnel: it was there only for the low laser's block.
+base_v4c   = 72;    // compact: camera centre -> each vertical laser block centre (X). 72 is the smallest
+                    // whole mm at which each bore, where it leaves the front face, still stays outside the
+                    // faceplate (x = 60), so the sheet passes beside the faceplate, not through it
+base_h2c   = 56;    // compact: camera centre -> second horizontal laser centre (Z, ABOVE): as base_h2, mirrored
+toph_pitch = -21;   // compact: its pitch in degrees, positive = up; -21 = 21 degrees DOWN, steeper than the top
+                    // laser (16.4): the two horizontal sheets never meet in front of the scanner and stand 39 / 48 /
+                    // 66 mm apart at 150 / 254 / 450 mm, and the line falls low in the picture, on the near
+                    // surfaces. Compared on the simulator (2026-11-28): 5 up (the mirror of the low laser) put the
+                    // line high in the picture on far surfaces, a quarter of the points at twice the error; 15
+                    // down left the sheets 12-20 mm apart; 25 and 28 down gave more points but more error (the
+                    // steeper the sheet, the closer it runs to the cameras); 21 down was the best
 
 /* [Stereo camera board -- ELP OV9281 dual board, measured 2026-11-12] */
 st_board      = [80, 16.5];  // PCB width (X), height (Z)
@@ -243,11 +288,22 @@ bw = blk[0];  bh = blk[1];
 pw = pocket[0]; ph = pocket[1];
 head_bot = -bh/2;
 grip_cy  = -head_d/2;
-a_v = atan(base_v / (work_dist + fp_t + head_d/2));
+compact4 = lasers == 4 && layout4 == "compact";        // the compact 4-laser head
+v_x = compact4 ? base_v4c : base_v;                     // camera centre -> vertical laser(s) (X)
+a_v = atan(v_x / (work_dist + fp_t + head_d/2));
 a_h = atan(base_h / (work_dist + fp_t + head_d/2));
-a_v2 = atan(base_v / (work_dist_v2 + fp_t + head_d/2)); // left vertical laser (= a_v with the default 250)
-a_h2 = lowh_pitch;                                      // low horizontal laser, positive = up
-lowh_x = yoke_reach + lblk_l/2;                        // its X: block starts at the end of the yoke gusset
+a_v2 = atan(v_x / (work_dist_v2 + fp_t + head_d/2));   // left vertical laser (= a_v with the default 250)
+a_h2 = compact4 ? toph_pitch : lowh_pitch;              // second horizontal laser, positive = up
+lowh_x = yoke_reach + lblk_l/2;                        // wide: its X, block starts at the end of the yoke gusset
+// compact: its X, the block's inner side against the LED projector's block (left of it; either side
+// is the same for the optics, this is the side the layout study measured)
+toph_x = -(led_block_w/2 + lblk_l/2);
+h2_x = compact4 ? toph_x : lowh_x;                      // second horizontal laser: block centre X ...
+h2_z = compact4 ? base_h2c : -base_h2;                  // ... and Z
+h2_gz = h2_z - (head_d/2)*sin(a_h2);                    // its bore centre where it leaves the back face (Z)
+// compact: top of the second H laser's column. The tilted bore climbs (head_d/2)*tan(pitch) toward the
+// back face, so the column reaches that much higher than an upright block would, keeping the same wall
+toph_top = h2_z + lblk_w/2 + (head_d/2)*tan(abs(a_h2));
 led_tilt   = atan(led_proj_z / (work_dist + fp_t));   // aim the pattern centre at the stereo axis
 cart_t     = cart_plate_t + cart_gap + star_t;
 led_ledge  = led_front_t + holder_h + 1;               // depth of the cartridge seat (local frame)
@@ -282,10 +338,10 @@ module rrect(x, y, r, h)
     hull() for (sx=[-1,1], sy=[-1,1])
         translate([sx*(x/2-r), sy*(y/2-r), 0]) cylinder(r=r, h=h);
 
-module laser_v_frame() translate([base_v, -head_d/2, 0])  rotate([0,0,a_v])  children();
+module laser_v_frame() translate([v_x, -head_d/2, 0])  rotate([0,0,a_v])  children();
 module laser_h_frame() translate([0, -head_d/2, base_h])  rotate([-a_h,0,0]) children();
-module laser_v2_frame() translate([-base_v, -head_d/2, 0]) rotate([0,0,-a_v2]) children();  // lasers = 4: left, mirrored
-module laser_h2_frame() translate([lowh_x, -head_d/2, -base_h2]) rotate([a_h2,0,0]) children(); // lasers = 4: low, pitch lowh_pitch (down by default)
+module laser_v2_frame() translate([-v_x, -head_d/2, 0]) rotate([0,0,-a_v2]) children();  // lasers = 4: left, mirrored
+module laser_h2_frame() translate([h2_x, -head_d/2, h2_z]) rotate([a_h2,0,0]) children(); // lasers = 4: wide: low, pitch lowh_pitch (down by default); compact: top left, pitch toph_pitch (21 down)
 module proj_frame()   translate([0, -head_d/2, proj_z])  children();
 // LED projector: local +Y = optical axis (tilted down), origin on the front face at the lens axis
 module led_frame()     translate([0, 0, led_proj_z]) rotate([-led_tilt, 0, 0]) children();
@@ -316,18 +372,20 @@ module plate(x, y, t) {
 // The head's outline, seen from the front (2D x = world x, 2D y = world z).
 module head_outline_raw() {
     translate([-bw/2, -bh/2]) square([bw, bh]);                                   // camera block
-    translate([bw/2 - 1, -arm_w/2]) square([base_v - bw/2, arm_w]);               // V arm
-    translate([base_v - lblk_l/2, -lblk_w/2]) square([lblk_l, lblk_w]);           // V laser block
+    translate([bw/2 - 1, -arm_w/2]) square([v_x - bw/2, arm_w]);                  // V arm
+    translate([v_x - lblk_l/2, -lblk_w/2]) square([lblk_l, lblk_w]);              // V laser block
     translate([-harm_w/2, bh/2 - 1]) square([harm_w, base_h - bh/2]);             // H arm (+projector)
     translate([-lblk_w/2, base_h - lblk_l/2]) square([lblk_w, lblk_l]);           // H laser block
     if (projector == "led")                                                        // LED projector block
         translate([-led_block_w/2, led_z0]) square([led_block_w, led_z1 - led_z0]);
     if (lasers == 4) {
-        translate([-(base_v - 1), -arm_w/2]) square([base_v - bw/2, arm_w]);        // left V arm
-        translate([-base_v - lblk_l/2, -lblk_w/2]) square([lblk_l, lblk_w]);        // left V laser block
-        // low H laser block + the column that carries it up to the camera block
-        translate([lowh_x - lblk_l/2, -base_h2 - lblk_w/2])
-            square([lblk_l, base_h2 + lblk_w/2 - bh/2 + 1]);
+        translate([-(v_x - 1), -arm_w/2]) square([v_x - bw/2, arm_w]);              // left V arm
+        translate([-v_x - lblk_l/2, -lblk_w/2]) square([lblk_l, lblk_w]);           // left V laser block
+        if (compact4)   // second H laser block on top, as a column standing on the camera block
+            translate([h2_x - lblk_l/2, bh/2 - 1]) square([lblk_l, toph_top - bh/2 + 1]);
+        else            // low H laser block + the column that carries it up to the camera block
+            translate([lowh_x - lblk_l/2, -base_h2 - lblk_w/2])
+                square([lblk_l, base_h2 + lblk_w/2 - bh/2 + 1]);
     }
     xi = grip_x/2 + yoke_fit;                                                      // yoke: cheeks + gussets
     for (sx=[-1,1]) scale([sx, 1])
@@ -347,11 +405,11 @@ module head_body() {
             linear_extrude(edge_c/n + eps) offset(delta=-(i + 1)*edge_c/n) head_outline();
     }
     brace();
-    if (lasers == 4) mirror([1, 0, 0]) brace();                                           // left V block to the H block
+    if (lasers == 4) mirror([1, 0, 0]) brace();                                           // left V block to the H block (compact: across the second H laser's column)
 }
 module brace() hull() {
     // ends sit 1 mm inside the laser blocks (a tangent contact makes a non-manifold vertex)
-    translate([base_v - lblk_l/2 - brace_d/2 + 1, -brace_depth, lblk_w/2 - brace_d/2 + 1]) ycyl(brace_d, brace_depth);
+    translate([v_x - lblk_l/2 - brace_d/2 + 1, -brace_depth, lblk_w/2 - brace_d/2 + 1]) ycyl(brace_d, brace_depth);
     translate([lblk_w/2 - brace_d/2 + 1, -brace_depth, base_h - lblk_l/2 - brace_d/2 + 1]) ycyl(brace_d, brace_depth);
 }
 
@@ -363,13 +421,15 @@ module head() {
         // line-laser bores + pinch screws
         laser_v_frame() ycyl(laser_d + laser_clear, 120, center=true);
         laser_h_frame() ycyl(laser_d + laser_clear, 120, center=true);
-        translate([base_v, -head_d/2, 0]) cylinder(d=setscrew_pilot, h=lblk_w/2 + 1);
+        translate([v_x, -head_d/2, 0]) cylinder(d=setscrew_pilot, h=lblk_w/2 + 1);
         translate([0, -head_d/2, base_h]) xcyl(setscrew_pilot, lblk_w/2 + 1);
         if (lasers == 4) {
             laser_v2_frame() ycyl(laser_d + laser_clear, 120, center=true);
             laser_h2_frame() ycyl(laser_d + laser_clear, 120, center=true);
-            translate([-base_v, -head_d/2, 0]) cylinder(d=setscrew_pilot, h=lblk_w/2 + 1);          // pinch screw from the top, like the right one
-            translate([lowh_x, -head_d/2, -base_h2]) xcyl(setscrew_pilot, lblk_w/2 + 1);            // pinch screw from the outside (+x)
+            translate([-v_x, -head_d/2, 0]) cylinder(d=setscrew_pilot, h=lblk_w/2 + 1);             // pinch screw from the top, like the right one
+            // second H laser: pinch screw from the outside (wide: +x, beside the yoke; compact: -x, the column's free side)
+            if (compact4) translate([h2_x, -head_d/2, h2_z]) mirror([1, 0, 0]) xcyl(setscrew_pilot, lblk_w/2 + 1);
+            else          translate([h2_x, -head_d/2, h2_z]) xcyl(setscrew_pilot, lblk_w/2 + 1);
         }
         // LED projector: lens opening, holder cavity, cartridge + heatsink bay (tilted)
         if (projector == "led") led_cuts();
@@ -382,19 +442,22 @@ module head() {
             xcyl(setscrew_pilot, harm_w/2 + 1);
         }
         // wire channels on the back face
-        translate([pw/2 - 1, -head_d - eps, -groove_w/2]) cube([base_v - pw/2 + 7, groove_d + eps, groove_w]);
+        translate([pw/2 - 1, -head_d - eps, -groove_w/2]) cube([v_x - pw/2 + 7, groove_d + eps, groove_w]);
         translate([-groove_w/2, -head_d - eps, ph/2 - 1]) cube([groove_w, groove_d + eps, base_h - ph/2 + 7]);
         if (lasers == 4) {
             // left V laser: wire channel, mirror of the right one
-            translate([-(pw/2 - 1) - (base_v - pw/2 + 7), -head_d - eps, -groove_w/2])
-                cube([base_v - pw/2 + 7, groove_d + eps, groove_w]);
-            // low H laser: across to x = lowh_gx, then up into the stereo opening's lower edge
-            lowh_gx = 50;
-            lowh_gz = -base_h2 - (head_d/2)*sin(a_h2);   // bore centre where it leaves the back face
-            translate([lowh_gx - groove_w/2, -head_d - eps, lowh_gz - groove_w/2])
-                cube([lowh_x + 7 - lowh_gx + groove_w/2, groove_d + eps, groove_w]);
-            translate([lowh_gx - groove_w/2, -head_d - eps, lowh_gz - groove_w/2])
-                cube([groove_w, groove_d + eps, -ph/2 + 1 - lowh_gz + groove_w/2]);
+            translate([-(pw/2 - 1) - (v_x - pw/2 + 7), -head_d - eps, -groove_w/2])
+                cube([v_x - pw/2 + 7, groove_d + eps, groove_w]);
+            if (compact4)   // second H laser (top): straight down its column into the stereo opening's upper edge
+                translate([h2_x - groove_w/2, -head_d - eps, ph/2 - 1])
+                    cube([groove_w, groove_d + eps, h2_gz + groove_w/2 - ph/2 + 1]);
+            else {          // low H laser: across to x = lowh_gx, then up into the stereo opening's lower edge
+                lowh_gx = 50;
+                translate([lowh_gx - groove_w/2, -head_d - eps, h2_gz - groove_w/2])
+                    cube([lowh_x + 7 - lowh_gx + groove_w/2, groove_d + eps, groove_w]);
+                translate([lowh_gx - groove_w/2, -head_d - eps, h2_gz - groove_w/2])
+                    cube([groove_w, groove_d + eps, -ph/2 + 1 - h2_gz + groove_w/2]);
+            }
         }
         // cable slot down into the grip
         translate([-cable_slot[0]/2, grip_cy - cable_slot[1]/2, head_bot - eps])
@@ -422,8 +485,8 @@ module head() {
         // yoke cross screws: M3 x 10 from each side into the grip's ledge
         for (sx=[-1,1], y = yoke_screw_y) translate([0, y, head_bot - yoke_screw_z]) scale([sx, 1, 1]) {
             xcyl(m3_clear, yoke_reach + 1);
-            // lasers = 4: on the right the low laser's block stands in the way, so the screwdriver tunnel runs on through it
-            translate([grip_x/2 + yoke_fit + yoke_cb_floor, 0, 0]) xcyl(m3_head_d, (lasers == 4 && sx == 1) ? yoke_reach + lblk_l : yoke_reach);
+            // lasers = 4, wide: on the right the low laser's block stands in the way, so the screwdriver tunnel runs on through it
+            translate([grip_x/2 + yoke_fit + yoke_cb_floor, 0, 0]) xcyl(m3_head_d, (lasers == 4 && !compact4 && sx == 1) ? yoke_reach + lblk_l : yoke_reach);
         }
     }
 }

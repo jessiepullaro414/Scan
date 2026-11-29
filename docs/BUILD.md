@@ -386,7 +386,7 @@ calibration check after the scanner has been through a hot day in the car.
 
 | You have | What changes | Where it is described |
 |---|---|---|
-| **Four line lasers** | A different head file, two more transistors and resistors, two more tails, a long 2.5 mm hex driver for the right yoke screws | [README.md](../README.md#4-laser-variant-optional), "4-laser variant" |
+| **Four line lasers** | A different head file, in one of two layouts: the wide head (about 212 × 164 mm, the best accuracy) or the compact head (about 172 × 138 mm, the vertical lines' points about 6-20 % noisier and the second horizontal line's about 1.3-1.4 times as noisy, not printed yet). Two more transistors and resistors, two more tails, and for the wide head a long 2.5 mm hex driver for the right yoke screws | [README.md](../README.md#4-laser-variant-optional), "4-laser variant" |
 | **Dot laser + DOE** instead of the LED (option A) | Print `head.stl`, no cartridge. A third PN2222 replaces the MOSFET circuit. Drop the DOE disc into the top-arm bore from the back with tweezers, slide the dot laser in behind it and pinch it with a third M3 × 12 | [README.md](../README.md#assembly), step 5 |
 | **Commonlands CLA020** lens holder | Print `head_led_cla020.stl` and `led_cartridge_cla020.stl`; the holder takes M1.6 × 6 screws | [PARTS.md](../PARTS.md) |
 | **Waveshare ESP32-S3-Pico** instead of the Pico | Same wiring on the same pin numbers, USB-C cable, different flashing steps. Not yet tried on a real board | [firmware/README.md](../firmware/README.md), "ESP32 instead of a Pico" |

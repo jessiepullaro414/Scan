@@ -7778,6 +7778,80 @@ Work files: `D:\OpenHandScan-work\scratch\pico\work` (`put.py` copies files over
 alone, `ask.py`, `app_open.py`, `alt_late.py`, `probe.py`, `probe2.py`, `probe3.py`, `alt_late_busy.json`,
 `alt_late_mended.json`, `alt_late_132.json`, `emit_check.py`).
 
+## A compact 4-laser head (2026-11-28)
+
+The owner found the 4-laser head too large (212 x 164 mm) and asked for both layouts to be supported. A second
+layout is now a choice of the housing (`layout4 = "compact"` in `hardware/scanner.scad`, simulator layout
+`"4-compact"`); the wide head stays the default and is unchanged (the exported wide head is the same solid as
+before, and every existing simulator layout's planes are identical). Compact: 172 x 138 mm. Both vertical lasers
+sit 72 mm beside the camera centre instead of 92; the second horizontal laser sits on top, 56 mm above the
+cameras and left of the projector, pitched 21 degrees down. The two horizontal sheets never meet in front of the
+scanner and stand 39, 48 and 66 mm apart at 150, 254 and 450 mm. Not printed.
+
+**What decides a laser's accuracy.** A laser point is a camera ray against the calibrated sheet, measured from
+the camera farther from the sheet (`ohs/vision/laser.py`), so a vertical-line laser's accuracy goes with its
+sideways distance from that camera and a horizontal-line laser's with its height.
+
+**Compared on the simulator** (bracket and sphere on a plane, 640 x 400, ideal lenses, 4 frames at each of 220,
+250, 290 and 330 mm, the frame pipeline on the processor at true poses; each cell is points per frame / median
+/ 95 % error in mm):
+
+| scene, layout | vertical | horizontal | vertical_2 | horizontal_2 | wrong-plane points | part / walls covered |
+|---|---|---|---|---|---|---|
+| bracket, wide | 149 / 0.090 / 0.57 | 304 / 0.289 / 1.09 | 157 / 0.102 / 0.62 | 310 / 0.209 / 0.78 | 0 | 0.189 / 0.049 |
+| bracket, compact | 152 / 0.097 / 0.61 | 299 / 0.291 / 1.11 | 169 / 0.116 / 0.75 | 363 / 0.294 / 1.04 | 3 (vertical) | 0.191 / 0.057 |
+| sphere, wide | 191 / 0.124 / 0.65 | 319 / 0.265 / 1.04 | 192 / 0.106 / 0.57 | 329 / 0.256 / 0.96 | 0 | 0.288 / 0.145 |
+| sphere, compact | 200 / 0.133 / 0.73 | 320 / 0.266 / 1.04 | 195 / 0.120 / 0.66 | 372 / 0.322 / 1.26 | 0 | 0.297 / 0.138 |
+
+- **Vertical lines:** 6 to 20 % more error, about as many points: what the shorter distance predicts.
+- **Second horizontal laser:** 13 to 17 % more points than the wide head's low laser, median error 1.26 to 1.41
+  times higher, about level with the head's first horizontal laser. Its sheet runs 46 mm from the measuring
+  camera against 57 mm and meets the rays more obliquely. For the same reason the same plane-calibration error
+  shows about 2.4 times larger on its points (0.08 mm median in the simulated calibration against 0.03 mm).
+- **Coverage** of the part and of walls: the same within noise.
+- **Three vertical points of the bracket scans went to the wrong plane**, 21 to 89 mm off the surface: pixels of
+  the left laser's line near the centre of the picture, put on the right laser's plane. Crossing the left laser
+  at 350 mm instead of 250 left one such point but cost 20 to 35 % of a vertical line's points at one distance,
+  so it stays at 250. Open.
+
+**How the second horizontal laser's aim was found.** The first estimate, from its distance to the cameras alone,
+said the low laser could simply move to the top. On the simulator it could not:
+
+| second horizontal laser | points per frame (bracket; sphere) | median error, mm | sheets apart at 150 / 254 / 450 mm |
+|---|---|---|---|
+| low, 5 degrees down (wide head) | 310; 329 | 0.209; 0.256 | 101 / 80 / 39 |
+| top, 5 degrees up (the mirror image) | 76; 119 | 0.405; 0.436 | 40 / 80 / 155 |
+| top, 15 degrees down | 324; 326 | 0.334; 0.335 | 20 / 17 / 12 |
+| top, 21 degrees down (built) | 363; 372 | 0.294; 0.322 | 39 / 48 / 66 |
+| top, 25 degrees down | 383; 372 | 0.318; 0.334 | 53 / 71 / 105 |
+| top, 28 degrees down | 393; 378 | 0.323; 0.370 | 64 / 89 / 135 |
+
+Pointed up, its line lies high in the picture, where a scanner tilted down at a part sees far surfaces at a flat
+angle. Pointed steeply down its line falls low, on the near surfaces, and the points come back; but the steeper
+the pitch, the closer its sheet runs to the cameras (56 cos t - 18 sin t mm: the module sits 18 mm behind them),
+so the error does not come back to the low laser's. A "narrow" head (vertical lasers at 72 mm, the low laser left
+where it is, 172 x 164 mm) keeps the second horizontal laser exactly as on the wide head; the owner chose the
+compact one.
+
+**Checked in the model** (OpenSCAD intersections, each with a planted collision as a control): every bore grown
+by 2 mm against every other cut, for the LED projector with either lens holder and for the dot-laser projector;
+the four sheets against the head, faceplate and lenses (the vertical sheets pass the faceplate's edge with 6.2
+mm to spare, the second horizontal one passes 19.6 mm above its top edge); a 6 mm screwdriver on every pinch
+screw; the tilted bore leans 21 degrees from the print axis. The simulator's emission point and direction for
+the second horizontal laser agree with the model's to 0.0001 mm.
+
+**Tests.** `tests/test_sim_nominal.py` (the compact head's places, aims, sheet gaps, measuring cameras and
+names; every existing layout's planes exactly as before), `tests/test_sim_datasets.py` and
+`tests/test_calib_laser_sets.py` with `"4-compact"` added. In the simulated calibration the second horizontal
+laser's plane is found as well as the others (0.009 degrees, 0.03 mm); its point-error bound is its own (0.1 mm
+median, 1.0 mm max, against 0.05 and 0.4), for the reason above. Eight test files (the simulator's layouts and datasets, the laser calibration, the laser extraction, the renderer): 124 passed, 6 skipped on the processor and the same on the graphics card (the skips are the files' own "one layout is enough"); no driver timeout. An export of the compact head made again from the committed design has the same facets as the file in `stl/`.
+
+**Not known.** Nothing is printed or measured: no slicer run, the hand's room beside the column, the reach of the
+column's pinch screw, real lasers. Simulator only, two scenes, one seed, 640 x 400, true poses. Also seen on the
+way, on the wide head as it is today: the wall at the outer side of the vertical lasers' blocks is 1.39 mm, and
+0.19 mm inside the back chamfer; to be looked at on the printed part. Work files:
+`D:\OpenHandScan-work\scratch\lay4` (the study) and `lay4b` (the build).
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

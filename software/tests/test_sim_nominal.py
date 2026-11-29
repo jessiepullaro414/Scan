@@ -136,6 +136,86 @@ def test_layouts_of_the_second_pair():
         nominal_calibration(layout="4-nowhere")
 
 
+def test_compact_four_laser_head():
+    """``"4-compact"`` is the smaller 4-laser head (``layout4 = "compact"`` in hardware/scanner.scad):
+    both vertical lasers 72 mm beside the camera centre, each crossing the centre line at the working
+    distance like today's; the top horizontal laser unchanged; the second horizontal laser above the
+    cameras too, beside the LED projector (34 mm left, 56 mm up), turned 21 degrees down, more
+    steeply than the top one, so that its sheet stays below the top one's everywhere ahead."""
+    from ohs.calib.laser_planes import plane_intercept
+    from ohs.sim.nominal import COMPACT_LASER_MODULES, LASER_HEADS
+    from ohs.sim.render import _nominal_layout
+    from ohs.vision.laser import measuring_camera
+
+    assert COMPACT_LASER_MODULES == {"vertical": (72.0, 0.0), "horizontal": (0.0, 80.0),
+                                     "vertical_2": (-72.0, 0.0), "horizontal_2": (-34.0, 56.0)}
+    assert set(LASER_HEADS) == {"4-compact"}
+    wide, cal = nominal_calibration(lasers=4), nominal_calibration(layout="4-compact")
+    assert list(cal.lasers) == ["vertical", "horizontal", "vertical_2", "horizontal_2"]
+    v, h, v2, h2 = (cal.lasers[n] for n in ("vertical", "horizontal", "vertical_2", "horizontal_2"))
+    # the top horizontal laser is that of the wide head, exactly
+    assert np.array_equal(h.normal, wide.lasers["horizontal"].normal) and h.d == wide.lasers["horizontal"].d
+    # both vertical sheets cross the stereo midline 254 mm ahead of the left camera, mirror images
+    for pl in (v, v2):
+        assert (-pl.d - pl.normal[0] * 30.0) / pl.normal[2] == pytest.approx(254.0, abs=0.05) and abs(pl.normal[1]) < 1e-12
+    assert np.allclose(v2.normal * [-1, 1, 1], v.normal, atol=1e-12) or np.allclose(-v2.normal * [-1, 1, 1], v.normal, atol=1e-12)
+    assert abs(h2.normal[0]) < 1e-12 and all(pl.d <= 0 for pl in cal.lasers.values())
+    em = nominal_emitters(layout="4-compact")
+    assert set(em) == {"dots", "vertical", "horizontal", "vertical_2", "horizontal_2"}
+    # module centres 18 mm behind the front face, emission 17.5 mm ahead of them; frame C is the left
+    # camera, 30 mm left of the camera-block centre
+    a = np.arctan(72.0 / 272.0)
+    assert np.allclose(em["vertical"]["origin"], [30.0 + 72.0 - 17.5 * np.sin(a), 0.0, -18.0 + 17.5 * np.cos(a)], atol=1e-9)
+    assert np.allclose(em["vertical_2"]["origin"], [30.0 - 72.0 + 17.5 * np.sin(a), 0.0, -18.0 + 17.5 * np.cos(a)], atol=1e-9)
+    assert np.allclose(em["vertical"]["direction"], [-np.sin(a), 0.0, np.cos(a)], atol=1e-12)
+    assert np.allclose(em["vertical_2"]["direction"], [np.sin(a), 0.0, np.cos(a)], atol=1e-12)
+    b = np.radians(21.0)
+    assert np.allclose(em["horizontal_2"]["origin"], [30.0 - 34.0, -56.0 + 17.5 * np.sin(b), -18.0 + 17.5 * np.cos(b)], atol=1e-9)
+    assert np.allclose(em["horizontal_2"]["direction"], [0.0, np.sin(b), np.cos(b)], atol=1e-12)  # 21 deg down
+    for name, pl in cal.lasers.items():
+        e = em[name]
+        assert abs(pl.distance(e["origin"][None])[0]) < 1e-9
+        assert abs(e["direction"] @ pl.normal) < 1e-12 and abs(e["fan_axis"] @ pl.normal) < 1e-12
+    # the two horizontal sheets: the second one stays below the top one everywhere ahead of the camera
+    # (camera y points down), 39 / 48 / 66 mm apart at 150 / 254 / 450 mm; they would meet only behind it
+    y = [[-(pl.d + pl.normal[2] * z) / pl.normal[1] for z in (150.0, 254.0, 450.0)] for pl in (h, h2)]
+    assert np.allclose(np.subtract(y[1], y[0]), [39.1, 48.4, 66.0], atol=0.1)
+    zz = np.linspace(0.0, 2000.0, 201)
+    assert np.all((-(h2.d + h2.normal[2] * zz) / h2.normal[1]) - (-(h.d + h.normal[2] * zz) / h.normal[1]) > 25.0)
+    z_meet = (h2.d * h.normal[1] - h.d * h2.normal[1]) / (h.normal[2] * h2.normal[1] - h2.normal[2] * h.normal[1])
+    assert z_meet < 0.0
+    # each plane is measured from the camera farther from it, as with the wide head
+    B = cal.stereo.baseline
+    assert {n: measuring_camera(pl, B) for n, pl in cal.lasers.items()} == {
+        "vertical": "left", "horizontal": "left", "vertical_2": "right", "horizontal_2": "left"}
+    # the calibration's naming rule (where each sheet starts) gives each plane its own name: the
+    # vertical family largest x first, the horizontal family smallest (highest) y first
+    for fam, names in (("vertical", ["vertical", "vertical_2"]), ("horizontal", ["horizontal", "horizontal_2"])):
+        order = sorted(names, key=lambda n: plane_intercept(cal.lasers[n], fam), reverse=(fam == "vertical"))
+        assert order == names
+        gap = abs(plane_intercept(cal.lasers[names[0]], fam) - plane_intercept(cal.lasers[names[1]], fam))
+        assert gap > 15.0, (fam, gap)
+    # the renderer draws the compact sheets for a compact calibration, and the wide ones for the wide
+    assert _nominal_layout(cal) == "4-compact" and _nominal_layout(wide) == "4"
+    assert np.array_equal(em["vertical"]["normal"], v.normal) and nominal_emitters(lasers=4, layout="4-compact")["horizontal_2"]["d"] == h2.d
+
+
+def test_every_existing_layout_is_unchanged():
+    """The planes of the layouts that were there before the compact head, to the last bit (the
+    values are those of the code before it, printed with ``repr``)."""
+    from ohs.sim.nominal import LASER_LAYOUTS, LASER_MODULES, layout_planes
+
+    assert LASER_MODULES == {"vertical": (92.0, 0.0), "horizontal": (0.0, 80.0), "vertical_2": (-92.0, 0.0), "horizontal_2": (58.0, -56.0)}
+    assert "4-compact" not in LASER_LAYOUTS
+    four = layout_planes("4")
+    assert four["vertical"][1] == -109.80101615049364 and four["horizontal"][1] == -71.67024629385375
+    assert four["vertical_2"][1] == -52.964154199971674 and four["horizontal_2"][1] == -57.3557064625956
+    assert np.array_equal(four["vertical"][0], nominal_calibration().lasers["vertical"].normal)
+    two = nominal_calibration(lasers=2).lasers
+    for name in ("vertical", "horizontal"):
+        assert np.array_equal(two[name].normal, four[name][0]) and two[name].d == four[name][1]
+
+
 def test_ideal_calibration_is_parallel_and_scales():
     cal = nominal_calibration()
     st = cal.stereo

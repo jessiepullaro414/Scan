@@ -24,6 +24,15 @@ in one table, :data:`LASER_MODULES`, their aims in another, :data:`LASER_LAYOUTS
 built (``"2"``, ``"4"``) and the other aims compared for the second pair (``layout=`` of
 :func:`nominal_calibration`; ``lasers=4`` is the layout as built).
 
+The 4-laser head can also be built smaller (``layout4 = "compact"`` in the CAD): layout
+``"4-compact"`` (:data:`LASER_HEADS`, modules :data:`COMPACT_LASER_MODULES`). Both vertical lasers
+sit 72 mm beside the camera centre instead of 92 mm, each crossing the centre line at the working
+distance; the top horizontal laser is unchanged; the second horizontal laser sits above the cameras
+too, beside the LED projector (34 mm left, 56 mm up), turned 21 degrees down, more steeply than
+the top one (16.4 degrees): its sheet stays below the top one's everywhere ahead of the scanner
+(39 / 48 / 66 mm apart at 150 / 254 / 450 mm) and its line falls in the lower half of the picture.
+The plane names are the same, and the calibration names them as for ``"4"``.
+
 Choices made where the contract is open (documented for the integrator):
 
 * ``fx=None`` (default) means 720 px at 1280 px width, scaled with the image width so that e.g.
@@ -55,6 +64,8 @@ __all__ = [
     "LASER_MODULES",
     "LASER_SETS",
     "LASER_LAYOUTS",
+    "COMPACT_LASER_MODULES",
+    "LASER_HEADS",
     "layout_planes",
     "nominal_calibration",
     "nominal_emitters",
@@ -74,6 +85,8 @@ _FP_T = 4.0  # faceplate thickness
 _HEAD_D = 36.0  # head depth; laser blocks are centred head_d/2 behind the front face
 _BASE_V = 92.0  # camera-block centre -> vertical-line laser (x)
 _BASE_H = 80.0  # camera-block centre -> horizontal-line laser (up)
+_BASE_V_COMPACT = 72.0  # compact 4-laser head (layout4 = "compact"): camera-block centre -> each vertical laser (x)
+_H2_COMPACT = (-34.0, 56.0)  # compact head: second horizontal laser beside the LED projector (x, z)
 _LASER_LEN = 35.0  # 12 x 35 mm laser modules, emission at the front end
 _PROJ_UP = 42.0  # dot projector height above the camera centre
 _PROJ_Z = -2.0  # DOE plane, mm along the optical axis (section 7)
@@ -142,6 +155,29 @@ for _v, _h in [(v, h) for v in ("250", "350", "450") for h in ("apart", "straigh
     LASER_LAYOUTS[f"4-v{_v}-h{_h}"] = {"vertical": _WORK_DIST, "horizontal": _WORK_DIST,
                                        "vertical_2": _AIMS_V2[_v], "horizontal_2": _AIMS_H2[_h]}
 
+#: The module centres of the compact 4-laser head (``lasers = 4``, ``layout4 = "compact"`` in
+#: ``hardware/scanner.scad``), as :data:`LASER_MODULES`: both vertical lasers closer to the cameras
+#: (``base_v4c`` = 72 mm), the second horizontal laser above the cameras beside the LED projector.
+COMPACT_LASER_MODULES: dict[str, tuple[float, float]] = {
+    "vertical": (_BASE_V_COMPACT, 0.0),
+    "horizontal": (0.0, _BASE_H),
+    "vertical_2": (-_BASE_V_COMPACT, 0.0),
+    "horizontal_2": _H2_COMPACT,
+}
+#: Layouts on another head than the one of :data:`LASER_MODULES`: ``{layout: (modules, aims)}``,
+#: aims as in :data:`LASER_LAYOUTS`. They are kept apart from :data:`LASER_LAYOUTS`, whose layouts
+#: all share the modules of :data:`LASER_MODULES` (only the aims of the second pair differ there).
+#: ``"4-compact"``: the compact head as built; the vertical sheets cross the centre line at the working
+#: distance like those of ``"4"``, and the second horizontal laser is turned 21 degrees toward the
+#: centre line (down), more steeply than the top one, so that the two never meet ahead. Its aim was
+#: chosen on the simulator: 5 degrees up put its line high in the picture, on far surfaces (a quarter
+#: of the points at twice the error); 15 down left the sheets 12-20 mm apart; 25 and 28 down gave
+#: more points but more error.
+LASER_HEADS: dict[str, tuple[dict[str, tuple[float, float]], dict[str, float | tuple[str, float]]]] = {
+    "4-compact": (COMPACT_LASER_MODULES,
+                  {"vertical": _WORK_DIST, "horizontal": _WORK_DIST, "vertical_2": _WORK_DIST, "horizontal_2": ("deg", 21.0)}),
+}
+
 
 def _laser_names(lasers: int) -> tuple[str, ...]:
     if int(lasers) not in LASER_SETS:
@@ -150,14 +186,24 @@ def _laser_names(lasers: int) -> tuple[str, ...]:
 
 
 def _layout_aims(lasers: int = 2, layout: str | dict | None = None) -> dict[str, float | tuple[str, float]]:
-    """The aims of a layout (a name of :data:`LASER_LAYOUTS` or such a dict); ``None``: as built for ``lasers``."""
+    """The aims of a layout (a name of :data:`LASER_LAYOUTS` or :data:`LASER_HEADS`, or such a dict);
+    ``None``: as built for ``lasers``."""
     if layout is None:
         return LASER_LAYOUTS[str(len(_laser_names(lasers)))]
     if isinstance(layout, str):
+        if layout in LASER_HEADS:
+            return LASER_HEADS[layout][1]
         if layout not in LASER_LAYOUTS:
-            raise ValueError(f"unknown laser layout {layout!r}; layouts: {sorted(LASER_LAYOUTS)}")
+            raise ValueError(f"unknown laser layout {layout!r}; layouts: {sorted(LASER_LAYOUTS) + sorted(LASER_HEADS)}")
         return LASER_LAYOUTS[layout]
     return dict(layout)
+
+
+def _layout_modules(layout: str | dict | None) -> dict[str, tuple[float, float]]:
+    """The module centres a layout is built with: those of its head (:data:`LASER_HEADS`), else :data:`LASER_MODULES`."""
+    if isinstance(layout, str) and layout in LASER_HEADS:
+        return LASER_HEADS[layout][0]
+    return LASER_MODULES
 
 
 def _aim_angle(offset: float, aim: float | tuple[str, float]) -> float:
@@ -172,8 +218,9 @@ def _laser_layout(baseline: float, lasers: int = 2, layout: str | dict | None = 
     half = 0.5 * float(baseline)
     front = _LASER_LEN / 2.0  # emission point ahead of the module centre
     out = {}
+    modules = _layout_modules(layout)
     for name, aim in _layout_aims(lasers, layout).items():
-        x, z = LASER_MODULES[name]
+        x, z = modules[name]
         if name.startswith("vertical"):
             # rotated about the up axis, aims back toward the centre line; the fan spreads along
             # the camera y axis -> vertical line
@@ -231,7 +278,8 @@ def nominal_calibration(
     ``realistic=False`` the cameras are ideal, parallel and undistorted, so raw == rectified.
     ``lasers`` is 2 (``"vertical"``, ``"horizontal"``) or 4 (also ``"vertical_2"`` and
     ``"horizontal_2"``, see :data:`LASER_MODULES`), aimed as built; ``layout`` (a name of
-    :data:`LASER_LAYOUTS`) picks other aims and then decides the lasers.
+    :data:`LASER_LAYOUTS`) picks other aims and then decides the lasers, or (a name of
+    :data:`LASER_HEADS`, e.g. ``"4-compact"``) another head with its own module places.
     """
     w, h = int(image_size[0]), int(image_size[1])
     s = w / NOMINAL_WIDTH

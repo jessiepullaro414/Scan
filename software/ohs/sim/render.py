@@ -58,7 +58,7 @@ from dataclasses import dataclass, replace
 import cv2
 import numpy as np
 
-from ohs.sim.nominal import LASER_LAYOUTS, layout_planes, nominal_emitters
+from ohs.sim.nominal import LASER_HEADS, LASER_LAYOUTS, layout_planes, nominal_emitters
 from ohs.sim.scene import Scene, _sample
 from ohs.types import ScannerCalibration, StereoCalibration
 from ohs.vision.laser import LINE_NAMES, is_line_name, line_family
@@ -237,11 +237,13 @@ def project_to_raw(P_c: np.ndarray, stereo: StereoCalibration, side: str = "left
 
 
 def _nominal_layout(calib: ScannerCalibration | StereoCalibration) -> str:
-    """The nominal layout (:data:`~ohs.sim.nominal.LASER_LAYOUTS`) a calibration's planes are: the
-    largest one whose sheets it holds (by name and plane); else the largest one it holds by name
-    ("2" for a stereo calibration alone)."""
+    """The nominal layout (:data:`~ohs.sim.nominal.LASER_LAYOUTS`, then the other heads'
+    :data:`~ohs.sim.nominal.LASER_HEADS`) a calibration's planes are: the largest one whose sheets it
+    holds (by name and plane); else the largest one it holds by name ("2" for a stereo calibration
+    alone; of layouts as large, the first)."""
     have = dict(calib.lasers or {}) if isinstance(calib, ScannerCalibration) else {}
-    by_name = [k for k, aims in LASER_LAYOUTS.items() if set(aims) <= set(have)]
+    layouts = {**LASER_LAYOUTS, **{k: aims for k, (_, aims) in LASER_HEADS.items()}}
+    by_name = [k for k, aims in layouts.items() if set(aims) <= set(have)]
     if not by_name:
         return "2"
     B = float(calib.stereo.baseline)
@@ -251,7 +253,7 @@ def _nominal_layout(calib: ScannerCalibration | StereoCalibration) -> str:
                    for name, (n, d) in layout_planes(k, B).items())
 
     exact = [k for k in by_name if same(k)]
-    return max(exact or by_name, key=lambda k: len(LASER_LAYOUTS[k]))
+    return max(exact or by_name, key=lambda k: len(layouts[k]))
 
 
 # --------------------------------------------------------------------------- renderer
