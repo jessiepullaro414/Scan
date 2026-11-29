@@ -71,6 +71,8 @@ at home, with the proof run at home too. What follows from the study:
 
 1. **Every step is proven by measurement.** The verification kit (option D) and a tool that turns its scans
    into the standards' numbers come first, on rev1, because without them no later step can be shown to help.
+   The tool is built (2026-11-28: `tools/verify_scan.py`, how to use it in `VERIFY.md`); the kit is not bought
+   and nothing is measured.
 2. **A traceable scale.** The calibration board measured, then scale bars seen by the scanner itself.
 3. **Positioning by targets** (option A's dots and LED rings, a solved target map), as every accurate laser
    scanner read here does. Stickers on or around the part are therefore part of the accurate mode (read

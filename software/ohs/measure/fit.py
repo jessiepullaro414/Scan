@@ -1,4 +1,4 @@
-"""Shapes fitted to measured points, with honest ± values: planes, cylinders and circles.
+"""Shapes fitted to measured points, with honest ± values: planes, cylinders, circles and spheres.
 
 The first step of reverse engineering (M5, ``RESEARCH_PLAN.md`` 4.8.3): a fit turns a patch of
 the scan into numbers a part can be made from, "hole Ø 8.02 ± 0.03 mm" instead of "8.02 mm".
@@ -13,7 +13,14 @@ dataclass whose ``to_dict()`` gives plain JSON-able numbers:
   It works on a partial arc (a scan often sees only 90-180° of a boss or a bore) and on a short
   cylinder;
 * :func:`fit_circle`: a circle in 3D (the edge of a hole): its plane (given or fitted), then the
-  same geometric fit in that plane.
+  same geometric fit in that plane;
+* :func:`fit_sphere`: an algebraic start, then Levenberg-Marquardt on ``|P - centre| - r``, with
+  the form (the points' spread about the sphere). It works on a partial cap (a scan sees at most
+  about half a ball); what a cap does to the ± values is in its docstring. The sphere is the
+  artefact of the accuracy tests (``ohs.inspect.verify``).
+
+:func:`form_band` gives the narrowest band of residuals holding a share of the points (the
+standards' "band holding 95 %").
 
 **The ± values.** At the solution the parameter covariance is the inverse of the weighted normal
 matrix ``(J^T W J)^-1`` (``J``: the derivatives of the residuals by the parameters, ``W``: the
@@ -46,7 +53,8 @@ from typing import Callable
 
 import numpy as np
 
-__all__ = ["PlaneFit", "CylinderFit", "CircleFit", "fit_plane", "fit_cylinder", "fit_circle"]
+__all__ = ["PlaneFit", "CylinderFit", "CircleFit", "SphereFit", "fit_plane", "fit_cylinder", "fit_circle",
+           "fit_sphere", "form_band"]
 
 MIN_ROUNDNESS = 3.0  # a fitted radius must be at least this many sigma: its curvature told from a straight line
 NORMAL_NEIGHBOURS = 12  # points per local plane when fit_cylinder estimates normals itself
@@ -55,6 +63,8 @@ SCREEN_ITERATIONS = 6  # fit_cylinder tries each start axis this long before the
 _NO_CYLINDER = ("the points do not fix a cylinder: they are nearly flat, or too little of its round or "
                 "its length was scanned")
 _NO_CIRCLE = "the points do not fix a circle: the arc is too short or too straight for its noise"
+_NO_SPHERE = ("the points do not fix a sphere: they are nearly flat, or too small a cap of the ball was scanned for "
+              "its noise")
 
 
 # --------------------------------------------------------------------------- results
@@ -63,7 +73,9 @@ def _plain(fit) -> dict:
     out = {}
     for f in fields(fit):
         v = getattr(fit, f.name)
-        if isinstance(v, np.ndarray):
+        if isinstance(v, np.ndarray) and v.ndim > 1:
+            out[f.name] = [[float(x) for x in row] for row in v]
+        elif isinstance(v, np.ndarray):
             out[f.name] = [float(x) for x in v]
         elif isinstance(v, (int, np.integer)):
             out[f.name] = int(v)
@@ -137,6 +149,37 @@ class CircleFit:
 
     def to_dict(self) -> dict:
         return {"kind": "circle", **_plain(self), "diameter_mm": float(self.diameter_mm),
+                "diameter_sigma_mm": float(self.diameter_sigma_mm)}
+
+
+@dataclass
+class SphereFit:
+    """A sphere of radius ``radius_mm`` around ``center`` (mm); see :func:`fit_sphere`."""
+
+    center: np.ndarray  # (3,)
+    radius_mm: float
+    rms_mm: float  # weighted RMS of the distances to the surface
+    n: int  # points used
+    radius_sigma_mm: float  # 1σ
+    center_sigma_mm: float  # 1σ of the centre (RMS of its 3D error: the square root of the covariance's trace)
+    view: np.ndarray  # (3,) unit: from the centre towards the middle of the points (the cap's pole)
+    center_view_sigma_mm: float  # 1σ of the centre along ``view`` (the largest part of its error on a cap)
+    radius_center_correlation: float  # correlation of the radius's error and the centre's along ``view``
+    cap_deg: float  # the cap the points cover, seen from the centre (180 = a half ball; fit_sphere says how)
+    form_mm: float  # the band holding all the points: largest minus smallest distance to the surface
+    form95_mm: float  # the narrowest band of those distances holding 95 % of the points
+    covariance: np.ndarray  # (4, 4) of (centre x, y, z, radius), mm²: what the ± values come from
+
+    @property
+    def diameter_mm(self) -> float:
+        return 2.0 * self.radius_mm
+
+    @property
+    def diameter_sigma_mm(self) -> float:
+        return 2.0 * self.radius_sigma_mm
+
+    def to_dict(self) -> dict:
+        return {"kind": "sphere", **_plain(self), "diameter_mm": float(self.diameter_mm),
                 "diameter_sigma_mm": float(self.diameter_sigma_mm)}
 
 
@@ -520,3 +563,115 @@ def fit_circle(P, sigma=None, normal=None) -> CircleFit:
     _check_round(float(sol[2]), radius_sigma, _NO_CIRCLE)
     return CircleFit(center=c + sol[0] * u + sol[1] * v, normal=n, radius_mm=float(sol[2]), rms_mm=_wrms(f, w),
                      n=len(P), radius_sigma_mm=radius_sigma, center_sigma_mm=math.sqrt(C[0, 0] + C[1, 1]))
+
+
+# --------------------------------------------------------------------------- the form
+def form_band(r, share: float = 1.0) -> float:
+    """The narrowest band of the residuals ``r`` (mm) that holds ``share`` of them (0 < share <= 1):
+    with 1 the largest minus the smallest, with 0.95 the standards' "band holding 95 %" (the
+    shortest interval holding ``ceil(0.95 n)`` of the ``n`` values; each point counts once,
+    whatever its weight)."""
+    r = np.sort(np.asarray(r, dtype=np.float64).reshape(-1))
+    if len(r) == 0:
+        raise ValueError("no residuals for a band")
+    if not np.all(np.isfinite(r)):
+        raise ValueError("the residuals contain NaN or infinite values")
+    if not 0.0 < share <= 1.0:
+        raise ValueError(f"share must be more than 0 and at most 1, got {share}")
+    k = max(1, min(len(r), math.ceil(share * len(r) - 1e-9)))
+    return float(np.min(r[k - 1:] - r[:len(r) - k + 1]))
+
+
+# --------------------------------------------------------------------------- sphere
+def _algebraic_sphere(P: np.ndarray, w: np.ndarray) -> tuple[np.ndarray, float] | None:
+    """Algebraic sphere ``|X|^2 + D . X + E = 0``, weighted, about the weighted centroid: ``(centre,
+    r)``, or None. Biased towards a small radius on a small cap, but a good start for the geometric fit."""
+    m = w @ P / w.sum()
+    Q = P - m
+    sw = np.sqrt(w)
+    A = np.column_stack([Q, np.ones(len(Q))]) * sw[:, None]
+    sol, *_ = np.linalg.lstsq(A, -np.einsum("ij,ij->i", Q, Q) * sw, rcond=None)
+    c = -0.5 * sol[:3]
+    r2 = float(c @ c - sol[3])
+    if not (np.all(np.isfinite(c)) and np.isfinite(r2) and r2 > 0):
+        return None
+    return c + m, math.sqrt(r2)
+
+
+def _sphere_residuals(P: np.ndarray, x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Distances to the surface ``|P - c| - r`` of ``x = (cx, cy, cz, r)`` and their derivatives."""
+    d = P - x[:3]
+    rho = np.linalg.norm(d, axis=1)
+    e = d / np.maximum(rho, 1e-300)[:, None]
+    return rho - x[3], np.column_stack([-e, -np.ones(len(P))])
+
+
+def fit_sphere(P, sigma=None) -> SphereFit:
+    """Sphere through points ``P`` (N,3) in mm, by the true geometric distance.
+
+    An algebraic fit (``|X|^2 + D . X + E = 0``, linear) gives the start, then Levenberg-Marquardt
+    minimises ``sum(w * (|P - centre| - r)^2)`` over the centre and the radius. ``sigma`` (N,):
+    each point's standard deviation in mm (weight ``1 / sigma^2``); None = all weigh the same, the
+    noise then estimated from the residuals. The ± values (1σ, see the module docstring):
+    ``radius_sigma_mm``, ``center_sigma_mm`` (the RMS of the centre's 3D error), and the full 4 x 4
+    ``covariance`` of (centre, radius), from which a distance between two centres takes its ±
+    along its own direction (``ohs.inspect.verify``). They are statistical errors only:
+    calibration and scale errors come on top.
+
+    **A partial cap.** A scan sees at most about half a ball, often a third. Seen over a cap, the
+    centre's error along the view (``view``: from the centre to the middle of the points) and the
+    radius's error are strongly coupled: moving the centre towards the cap and shrinking the
+    radius by the same amount moves the points near the pole hardly at all, and only the cap's
+    rim tells them apart. So the smaller the cap, the larger both ± values and the nearer
+    ``radius_center_correlation`` comes to -1 (the centre comes out nearer the cap when the
+    radius comes out smaller); across the view the centre is held much better. For 0.05 mm noise
+    on 2,000 points of a 12.7 mm ball (``tests/test_measure_sphere.py``) the radius's ± is about
+    0.002 mm on a half ball (``cap_deg`` 180), 0.006 mm at 120°, 0.011 mm at 90° and 0.027 mm at
+    60°, twelve times the half ball's; the centre's along the view is 0.004, 0.008, 0.013 and
+    0.029 mm, and the correlation -0.87, -0.98, -1.00 and -1.00. A radius from a small cap is
+    worth little, and a probing size error must be read with the cap beside it. A distance between two
+    centres measured across the view (a ball bar seen from the side) is hardly touched by it.
+    The ± values stay honest on caps (the same Monte Carlo test as the other fits), as long as
+    the noise is small against the cap's depth; ``cap_deg`` is reported so that it can be judged.
+    It is the cap (the full angle of its cone, 180 for a half ball, 360 for a whole one) that points
+    spread evenly over it would give: from the length ``m`` of the mean of the directions from the
+    centre to the points, ``m = (1 + cos(cap / 2)) / 2`` (noise and a few stray points hardly move it;
+    on a scan, whose points are spread about evenly by area, it is the cap that was seen).
+
+    **The form.** ``form_mm`` is the band about the fitted sphere that holds all the points (largest
+    minus smallest distance to the surface; the standards' probing form error PForm), ``form95_mm``
+    the narrowest band holding 95 % of them (:func:`form_band`). No point is left out: an outlier
+    widens ``form_mm``, biases the fit and shows in ``rms_mm``; leaving points out is the caller's
+    choice, and it must say how many (``ohs.inspect.verify`` does).
+
+    Raises ValueError for fewer than 5 points, points all at one place or on a straight line, and
+    points that do not fix a sphere (nearly flat, or too small a cap for its noise: the radius
+    must be at least :data:`MIN_ROUNDNESS` sigma).
+    """
+    P, w = _points_and_weights(P, sigma, 5, "sphere")
+    _spread(P, w)
+    start = _algebraic_sphere(P, w)
+    if start is None:
+        raise ValueError(_NO_SPHERE)
+    x0 = np.array([*start[0], start[1]])
+    x, f, J = _levenberg_marquardt(lambda s: _sphere_residuals(P, s), lambda s, dx: s + dx, x0, w)
+    if not (np.all(np.isfinite(x)) and x[3] > 0):
+        raise ValueError(_NO_SPHERE)
+    C = _covariance(J, w, f, sigma is not None, np.ones(4), _NO_SPHERE)
+    radius_sigma = math.sqrt(C[3, 3])
+    _check_round(float(x[3]), radius_sigma, _NO_SPHERE)
+    c = x[:3].copy()
+    D = P - c
+    rho = np.maximum(np.linalg.norm(D, axis=1), 1e-300)
+    E = D / rho[:, None]
+    mean_dir = w @ E / float(w.sum())
+    m = float(np.linalg.norm(mean_dir))
+    view = mean_dir / m if m > 1e-12 else np.array([0.0, 0.0, 1.0])
+    cap = 2.0 * math.degrees(math.acos(float(np.clip(2.0 * m - 1.0, -1.0, 1.0))))
+    var_v = float(view @ C[:3, :3] @ view)
+    cov_vr = float(view @ C[:3, 3])
+    corr = cov_vr / math.sqrt(var_v * C[3, 3]) if var_v > 0 and C[3, 3] > 0 else 0.0
+    return SphereFit(center=c, radius_mm=float(x[3]), rms_mm=_wrms(f, w), n=len(P), radius_sigma_mm=radius_sigma,
+                     center_sigma_mm=math.sqrt(max(float(np.trace(C[:3, :3])), 0.0)), view=view,
+                     center_view_sigma_mm=math.sqrt(max(var_v, 0.0)), radius_center_correlation=float(corr),
+                     cap_deg=cap, form_mm=float(f.max() - f.min()), form95_mm=form_band(f, 0.95), covariance=C)

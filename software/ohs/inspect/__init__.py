@@ -4,6 +4,9 @@
   part: reading it, aligning the scan to it, the deviation, and the answer for a tolerance.
 * :mod:`ohs.inspect.gapflush`: the flush between two panels along a seam (and the gap, which is
   worked out but not offered: the scan closes narrow gaps; see ``GAP_NOTE``).
+* :mod:`ohs.inspect.verify`: the scanner itself held against reference artefacts (a ball, a ball
+  bar, a flat plate, a gauge block, a pin gauge): the accuracy standards' quantities with the
+  reference's uncertainty; imported on its own (``tools/verify_scan.py``).
 """
 from ohs.inspect.gapflush import (DEFAULT_RULE, EDGE_RULES, GAP_NOTE, GAP_OFFERED, GapFlush, GapFlushStation,
                                   SeamStats, measure_gap_flush)

@@ -7852,6 +7852,52 @@ way, on the wide head as it is today: the wall at the outer side of the vertical
 0.19 mm inside the back chamfer; to be looked at on the printed part. Work files:
 `D:\OpenHandScan-work\scratch\lay4` (the study) and `lay4b` (the build).
 
+## The artefact check: the standards' numbers from scans of reference artefacts (REV2_STUDY option D, 2026-11-28)
+
+**Built, tested on synthetic and simulated scans; no real artefact scanned yet.** The first piece of the owner's
+"accuracy first" path for rev2: a way to measure the real scanner honestly, so that every later step can be shown
+to help or not. How to use it: `docs/VERIFY.md`.
+
+- `fit_sphere` in `ohs/measure/fit.py`, in the style of the other fits (weights, the same ± rules), with the
+  form (the band holding all and 95 % of the points) and the cap of the ball that was seen.
+- `ohs/inspect/verify.py`: probing form and size error on a sphere, sphere spacing error and the length over a
+  long bar, flatness, step height, pin and hole diameters. Each with the reference, the reference's uncertainty
+  (taken at 95 %), the fit's ± (1 sigma, widened for points that err together as the Fit tool does) and a verdict.
+- **A difference the reference does not resolve five times over is reported as "within X"** (X = |difference| +
+  U), never as a bare number. With a limit given, the answer is "passes", "fails" or "cannot tell".
+- A bar is corrected to the scan's temperature by L = L0 (1 + alpha (T - T0)); the formula and coefficient are
+  printed with the result. Several positions are summarised by the largest error and the spread.
+- Points set aside (off the shape, not measured, outliers within an allowed share) are always counted in the
+  report; nothing is dropped silently.
+- `tools/verify_scan.py` turns a description file and the app's result files into a report in this document's
+  style, plus JSON. It does not need the app running.
+
+**The sphere fit's ± on partial caps** (0.05 mm noise, 2,000 points, a 12.7 mm ball, 200 trials each): honest at
+every cap, and it shows how much a small cap costs.
+
+| cap seen | radius, 1 sigma | centre along the view, 1 sigma | ±2 sigma covers (radius, centre) |
+|---|---|---|---|
+| 180 degrees (half a ball) | 0.0022 mm | 0.0039 mm | 97.0 %, 99.5 % |
+| 120 | 0.0059 | 0.0078 | 95.0 %, 98.5 % |
+| 90 | 0.0113 | 0.0134 | 93.5 %, 96.5 % |
+| 60 | 0.0270 | 0.0294 | 95.0 %, 95.5 % |
+
+**On a simulated scan** (`sphere_on_plane`, true radius 40 mm, 24 frames at 640 x 400, processor path, default
+settings, the mesh as the app writes it): radius 39.88 ± 0.18 mm (diameter error -0.23 mm), form 2.20 mm for all
+points and 0.97 mm for 95 %, RMS 0.23 mm, 119 degrees of the ball seen, 4 of 1,766 points set aside. The tool
+warned that the form band came near its own outlier shell. On synthetic points each quantity recovers the error
+built in within its ±.
+
+**Tests.** `tests/test_measure_sphere.py` (24), `tests/test_inspect_verify.py` (15),
+`tests/test_tools_verify_scan.py` (8), `tests/test_inspect_verify_sim.py` (1, slow). With the other fitting, inspection, shape-export and report tests (22 files): 526 passed on the processor and 526 on the graphics card; no driver timeout. The existing tests of `ohs/measure` pass unchanged.
+
+**Limits.** No real artefact yet. References measured with calipers resolve only errors above about 0.15 mm. A
+shell set from the points' own spread can cut the tails of a very uneven form (the report warns). A table near a
+ball's contact biases the fit (+0.05 mm in radius in the synthetic test): keep regions off contacts. The
+thresholds (the shell, the 120 degree cap warning) are choices not yet tried on real scans. The expansion
+coefficients are rounded handbook values. No page in the app yet: it would need an artefact library, picking
+shapes by a click, a temperature field and a history.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with
