@@ -278,6 +278,20 @@ def test_process_calls_process_recording(tmp_path, capsys):
     cap = capsys.readouterr()
     assert "mesh.stl" in cap.out and "frames: 4 processed, 3 tracked (75%)" in cap.out and "laser points: 99" in cap.out
     assert "4/4 100%" in cap.err and "lost: jump" in cap.err  # progress bar, zero-based k shown as k + 1
+    assert "cleaning:" not in cap.out  # a report without a cleaning block says nothing of it
+
+
+def test_process_summary_says_what_the_cleaning_did():
+    """``ohs process`` prints the cleaning's sentence when it removed a loose bit or kept one for its size, and
+    nothing of it when it did neither."""
+    base = {"mesh": {"n_vertices": 10, "n_faces": 12, "method": "tsdf", "voxel_mm": 1.0}}
+    said = "3 small loose bits (4 mm²) were left out as too small (under 1 % of the triangles and under 50 mm² each)."
+    for removed, kept, shown in ((3, 0, True), (0, 2, True), (0, 0, False)):
+        rep = {"mesh": {**base["mesh"], "cleaning": {"pieces_removed": removed, "pieces_kept_by_area": kept,
+                                                     "summary": said}}}
+        lines = cli._summary_lines(rep)
+        assert (f"cleaning: {said}" in lines) is shown, (removed, kept, lines)
+    assert not any(x.startswith("cleaning:") for x in cli._summary_lines(base))
 
 
 def test_process_with_damaged_metadata_needs_the_mode(tmp_path, capsys):

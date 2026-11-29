@@ -1695,7 +1695,7 @@ only when it is really hard.
    or flag such a layout, and let the second pass add nothing there; start from the reviewer's probes
    (`x23e_review\p1_grid.py`, `p1b_worlds.py`, `p3_layout.py`). Before task 5.
    (b) the artefact check on the simulated ball bar at 60 and 150 mm camera spacing (script written,
-   one slice run; needs X24, or the cleaning off, for the mesh);
+   one slice run; X24 keeps the balls in the mesh since 2026-11-29);
    (c) a merge of two scans that share targets; (d) the panel's three-pass sweep; (e) Straighten's
    anchors from targets (justify or drop); (f) map segments, validated or removed.
 5. *The app, the guide, the firmware's third light* (Sonnet, later, and only after task 4 shows the
@@ -1711,6 +1711,27 @@ it before going on. Centres worse than 0.1 px in ordinary frames: frames of thei
 the raw reading, the mesh and the frames lost, and equal to true poses: go on. No inward pull with
 dots. What is left on the walls (+0.2 to +0.8 mm at true poses) is the mesh model's and is not X23's
 to mend. On the processor at 640 x 400 the mesh showed no gain; that size cannot judge it.
+
+### [ ] X24. Cleaning that removes small objects without a word (S): a single scan mended 2026-11-29; the merge and the Make mesh recipes open
+Found 2026-11-29 on the simulated ball bar (X23): both balls were missing from a scan's mesh, removed as
+"small disconnected pieces" (under 1 % of the triangles), with nothing said. It breaks the thin-parts rule
+(nothing may silently remove a part).
+- **Done, a single scan** (`VALIDATION.md`, "A scan's cleaning removed small objects"): a loose piece of
+  50 mm2 or more is kept whatever its share (`ohs.track.export.clean_scan_mesh`, `KEEP_AREA_MM2`), the
+  report says what was removed and kept, a warning names a removed piece of 50 mm2 or more. On by
+  default: the scorecard's part scores are identical on all 72 runs (its recipe removes the kept pieces
+  again); `loops` rises where open pieces are kept, as it must.
+- **Open, next: the merge.** `ohs.align.merge.clean_merged` uses the same share and loses the balls of a
+  merged ball bar. The same rule there, in both branches, with the count in the merge's summary;
+  `tests/test_merge_table.py` pins today's behaviour.
+- **Open, the owner's choice: the Make mesh recipes.** All four built-in recipes' Remove loose bits
+  (under 5 mm across or under 1 % of the triangles) removes the balls in the app. A mesh-edit default.
+- **Open, small:** `process.py`, `bench.py` and `merge.py` drop a per-vertex attribute of the wrong length
+  silently (`quality=S if len(S) == len(V) else None`): say it or raise. `tools/merge_combine_study.py`
+  still calls the old cleaning.
+- **Seen on the way, not looked into:** the scorecard's replay check failed on 22 of 36 recordings in the
+  fitted readings only (a hole's diameter 0.7 mm apart between two runs of one recording, every general
+  score equal). Find out why before the hole work (X15) leans on those numbers again.
 
 ### An outside review (2026-11-23)
 The owner asked another AI for a second opinion on the four results of E-D3, from a written

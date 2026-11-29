@@ -8364,6 +8364,82 @@ timeout.
 Work files: `D:\OpenHandScan-work\scratch\x23e` (the agent's), `x23e_review` (the reviewer's), `x23e_gpu`
 (`root\results.json`; the table from `measure.py table`).
 
+## A scan's cleaning removed small objects without a word (ENGINE_PLAN X24, 2026-11-29): mended for a single scan
+
+**Found** while measuring the simulated ball bar for X23: both 25.4 mm balls were missing from `mesh.ply`, at true
+poses too. The images, the depth and the fused model all held them. `process_recording` then removed "small
+disconnected pieces" (`ProcessParams.clean_min_component`, 1 % of the triangles): a ball on a post whose underside
+was not seen is a piece of its own, about 1,100 mm2 and far under 1 % of a scan with a table in it. Nothing in the
+report said so. The laser points kept the balls.
+
+**What the removed pieces are.** The share rule's removals were measured on the 72 uncleaned meshes of the
+scorecard's core recordings (1280 x 800, graphics card, true and tracked poses) and three ball-bar meshes:
+
+| area of the piece | pieces | what they are |
+|---|---|---|
+| under 25 mm2 | 24,205 (99 %) | specks, nearly all on the table at the edge of the view |
+| 25 to 100 mm2 | 164 | 149 table; but also four pieces of a dark part's own surface (46 to 71 mm2), flakes of a fin and of a speckled bracket (26, 29 mm2), ghosts of a slipped scan (26 to 55 mm2) |
+| 100 to 1,000 mm2 | 47 | table and part surface |
+| the balls | 6 | 1,090 to 1,180 mm2 each |
+
+There is no gap in area between clutter and real surface. Keeping clutter costs little (Remove loose bits is an
+edit the user sees and can undo); losing a real piece without a word costs much. So the limit is set low.
+
+**The rule now** (`ohs.track.export.clean_scan_mesh`, used by `process_recording` and the bench): a piece under the
+share is still removed, unless its triangles' area is 50 mm2 or more (`KEEP_AREA_MM2`); the largest piece is
+always kept, so a scan never comes out empty. `report["mesh"]["cleaning"]` says what went and what was kept for
+its size (pieces, area, the largest removed piece with its place), `ohs process` prints the sentence, and a
+warning names any removed piece of 50 mm2 or more (`WARN_AREA_MM2`; with the default limits nothing that large is
+removed, so the warning speaks only when the limit is set higher or off). With `KEEP_AREA_MM2 = None` the result
+is `clean_mesh`'s exactly (3,000 random meshes in the review).
+
+**Before and after on the 75 meshes** (offline, the same uncleaned mesh cleaned both ways):
+- 38 of 75 change; 37 are identical. 104 pieces are kept for their size (25,175 mm2): the six balls, and on the
+  scorecard's meshes 98 pieces, of which 83 are table, 13 the part's own surface and 2 ghosts.
+- By scene, area no longer removed: the ball bar 6,731 mm2 (the balls), the seam scenes 1,196 to 6,176, holes-low
+  4,061, panel200 1,592, the dark brackets 939 and 1,225, the speckled ones 1,051 and 112, the others under 200.
+  Plate05, hard-plate and the sphere do not change.
+- **Still removed:** eight pieces of real part surface of 12 to 46 mm2 (a 46 mm2 piece of the dark bracket, a
+  26 mm2 flake at the top of a fin). They were lost before as well; now they are counted in the report.
+
+**The scorecard, paired** (`scorecard.py replay --set core`, graphics card, 36 recordings at true and at tracked
+poses; A the new rule, B the old one, the same poses and the same depth):
+- **Every score of the part is identical:** deviation, coverage, the thin walls, the plate, the holes, the bosses,
+  the sphere, on all 72 runs. The scorecard judges the mesh after its Default recipe, whose Remove loose bits
+  takes the kept pieces away again, so it can show no harm and no gain. The gain is the ball bar's.
+- **`loops` rises,** as it must: it is counted before the recipe, and each kept open piece has an edge. By 1 to 16
+  on 33 of the 72 runs, by 43 and 52 on one seam recording; beyond the seeds' spread on the dark bracket at true poses
+  (+4, +7). This is the change itself, not a regression.
+- The laser lines' distance to the mesh moves by at most 0.004 mm on eight runs, both ways.
+- Not from this change, seen in the same run: on 22 of the 36 recordings the replay's own check ("the cached depth
+  gives the capture run again") failed, and only in the fitted readings (hole diameters by up to 0.7 mm, a boss,
+  the seams' gap and flush); every general score was equal to the last digit. A and B agree with each other on
+  all of them. Two runs of one recording reading a hole 0.7 mm apart is a fault of its own, not looked into yet.
+
+**Tests.** `tests/test_mesh_cleaning.py` 17 (a ball on a post, thin parts, the limits, the wording, the
+attributes carried through, the bench, a slow scan of the ball bar that fails with the rule off);
+`tests/test_app_cli.py` one more. 27 deliberate faults were each caught by a test. The report digests of
+`test_app_process_unchanged.py` are re-pinned (the report has the new block; the mesh, laser points and camera path
+are byte for byte as before, shown with the rule off first). Found on the way: the report's sums differed in the
+last bit from run to run because the mesh's triangles come in another order; they are rounded to 1e-6 now.
+Graphics card 225 passed, 3 skipped (thirteen files); processor 222 passed, 6 skipped; ruff clean; no driver
+timeout.
+
+**Review** (a second agent). The rule and the index were right. It showed that "25 to 100 mm2 is only table" was
+wrong (the pieces above), so the limit went from 100 to 50 mm2 and the routine warning (28 of 75 meshes at the
+first limits) was dropped; and it found untested lines, an area printed as "100 mm2 ... under 100 mm2", and the
+case where the share would take everything. All mended.
+
+**Not mended.**
+- **A merge loses small objects the same way** (`ohs.align.merge.clean_merged`, 1 % of the triangles): both balls
+  gone from a merge of two ball-bar scans. The next task.
+- **The app's Make mesh loses them too:** the app's stages never ran this cleaning, but all four built-in recipes
+  have Remove loose bits (under 5 mm across or under 1 % of the triangles), which removes the balls. A mesh-edit
+  default: the owner's choice, asked.
+- The simulator makes no real noise specks; 50 mm2 rests on its meshes.
+
+Work files: `D:\OpenHandScan-work\scratch\x24a` (the agent's; `apply50.jsonl`), `x24a_review`, `x24_gpu\replay.md`.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

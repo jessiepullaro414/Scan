@@ -641,6 +641,9 @@ def _summary_lines(report: dict) -> list[str]:
     if isinstance(mesh, dict) and "n_faces" in mesh:
         out.append(f"mesh: {mesh.get('n_vertices')} vertices, {mesh.get('n_faces')} faces "
                    f"({mesh.get('method', '?')}, voxel {mesh.get('voxel_mm', '?')} mm)")
+        cl = mesh.get("cleaning")  # what the small-piece cleaning removed or kept for size, when it did either
+        if isinstance(cl, dict) and cl.get("summary") and (cl.get("pieces_removed") or cl.get("pieces_kept_by_area")):
+            out.append(f"cleaning: {cl['summary']}")
         if mesh.get("empty"):
             out.append("warning: the mesh is empty (no frame was tracked?)")
     las = report.get("lasers")

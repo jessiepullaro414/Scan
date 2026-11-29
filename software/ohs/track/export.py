@@ -6,7 +6,9 @@
   :func:`load_mesh` reads back anything :func:`save_mesh` writes; both exist for tests and the app.
 * :func:`poisson_mesh` runs screened Poisson reconstruction (Open3D, imported lazily so the rest
   of this module works without it) and trims low-density vertices.
-* :func:`clean_mesh` removes small disconnected components (scipy ``csgraph``).
+* :func:`clean_mesh` removes small disconnected components (scipy ``csgraph``); :func:`clean_scan_mesh`, a
+  single scan's cleaning, keeps a piece of :data:`KEEP_AREA_MM2` or more whatever its share and says what it
+  removed (:func:`cleaning_summary`, :func:`cleaning_warning`).
 
 Units are millimetres throughout (written as-is; PLY/OBJ/STL carry no unit, a header comment
 says "mm"). Faces are (M,3) vertex-index triangles, counter-clockwise when seen from outside, so
@@ -15,7 +17,9 @@ the right-hand-rule face normal points outward.
 from __future__ import annotations
 
 import logging
+import math
 import re
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +33,11 @@ __all__ = [
     "load_mesh",
     "poisson_mesh",
     "clean_mesh",
+    "clean_scan_mesh",
+    "cleaning_summary",
+    "cleaning_warning",
+    "KEEP_AREA_MM2",
+    "WARN_AREA_MM2",
     "face_normals",
 ]
 
@@ -514,6 +523,168 @@ def poisson_mesh(
     return V, F, Nv
 
 
+#: A loose piece of a scan's mesh at least this large (mm², its triangles' area; about 7 x 7 mm) is kept by the
+#: single scan's cleaning (:func:`clean_scan_mesh`) whatever its share of the triangles. Measured 2026-11-29 on the
+#: pieces the share rule removed from the uncleaned meshes of the scorecard's core recordings (1280 x 800, graphics
+#: card, true and tracked poses) and of the ball bar (640 x 400): on the simulator nearly every one is real surface;
+#: the ball bar's balls are 1,090-1,180 mm² each, pieces of the part itself 46-430 mm² (dark and speckled brackets),
+#: most pieces of 25-100 mm² are table at the edge of the view. Keeping such clutter costs little (Remove loose bits
+#: is an edit the user sees); losing a real piece costs much, so the limit is set low.
+KEEP_AREA_MM2 = 50.0
+#: A removed piece at least this large (mm²) is named in a warning. With the default limits nothing that large is
+#: removed; the warning is for a keep limit set higher (or off).
+WARN_AREA_MM2 = 50.0
+
+
+def _mm2(a: float, limits: Sequence[float | None]) -> str:
+    """An area for a sentence that also names ``limits``: whole mm², or one decimal (rounded down) where the whole
+    number would cross a limit ("100 mm² ... under 100 mm²" for 99.7 mm²)."""
+    lim = [float(x) for x in limits if x is not None]
+    for dec in (0, 1):
+        s = round(float(a), dec)
+        if all((s < L) == (a < L) for L in lim):
+            return f"{s:,.{dec}f}"
+    return f"{math.floor(float(a) * 10) / 10:,.1f}"
+
+
+def _r6(x: float) -> float:
+    """A sum or mean for the report, to 1e-6: a mesh whose faces come in another order (Open3D's marching cubes
+    lists them differently from run to run) gives another last bit, and the same report."""
+    return round(float(x), 6)
+
+
+def _pieces(V: np.ndarray, F: np.ndarray) -> tuple[np.ndarray, np.ndarray, int, np.ndarray]:
+    """``(face labels, faces per piece, number of pieces, vertex labels)``: pieces joined through shared vertices
+    (an unused vertex is a piece of its own, with no faces)."""
+    from scipy.sparse import coo_matrix  # noqa: PLC0415
+    from scipy.sparse.csgraph import connected_components  # noqa: PLC0415
+
+    rows = np.concatenate([F[:, 0], F[:, 1], F[:, 2]])
+    cols = np.concatenate([F[:, 1], F[:, 2], F[:, 0]])
+    A = coo_matrix((np.ones(len(rows), dtype=np.int8), (rows, cols)), shape=(len(V), len(V)))
+    n_comp, labels = connected_components(A, directed=False)
+    face_comp = labels[F[:, 0]]
+    return face_comp, np.bincount(face_comp, minlength=n_comp), int(n_comp), labels
+
+
+def clean_scan_mesh(
+    V: np.ndarray, F: np.ndarray, min_component_fraction: float = 0.01, keep_area_mm2: float | None = KEEP_AREA_MM2,
+    warn_area_mm2: float = WARN_AREA_MM2,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
+    """A single scan's cleaning: :func:`clean_mesh` (degenerate faces, then pieces joined by their vertices with
+    fewer than ``min_component_fraction`` of the faces), except that a piece of at least ``keep_area_mm2`` mm² is
+    kept whatever its share (a small real object, a ball on a post whose underside was not seen, is a piece of its
+    own; its share depends on how much table was scanned with it), and the largest piece (the most triangles) is
+    always kept, so the scan never comes out empty (``largest_kept_anyway``: the share alone would have removed it,
+    as with more than 100 pieces of equal size at 1 %). ``None``: the share alone, exactly :func:`clean_mesh`, which
+    can remove everything (``nothing_left``). Returns ``(V, F, kept vertex indices, info)``; ``info`` says what was
+    removed and kept: ``pieces_removed``, ``faces_removed``, ``area_removed_mm2``, ``largest_removed`` (None, or the
+    largest removed piece's ``area_mm2``, ``faces``, ``size_mm`` (its box's diagonal), ``centre_mm`` and
+    ``from_scan_mm``, its distance to the nearest vertex of what is kept, None when nothing is),
+    ``pieces_removed_named``, the removed pieces of ``warn_area_mm2`` or more (:func:`cleaning_warning` names them),
+    and ``pieces_kept_by_area`` / ``area_kept_by_area_mm2``, the pieces under the share that were kept for their
+    area. Pieces are joined through shared vertices (one shared vertex makes one piece); degenerate faces and
+    unused vertices are no pieces."""
+    from ohs.mesh.topology import face_areas  # noqa: PLC0415
+
+    V = _as_vertices(V)
+    F = _as_faces(F, len(V))
+    F = F[(F[:, 0] != F[:, 1]) & (F[:, 1] != F[:, 2]) & (F[:, 0] != F[:, 2])]
+    info: dict[str, Any] = {"pieces_removed": 0, "faces_removed": 0, "area_removed_mm2": 0.0, "largest_removed": None,
+                            "pieces_removed_named": 0, "pieces_kept_by_area": 0, "area_kept_by_area_mm2": 0.0,
+                            "largest_kept_anyway": False, "nothing_left": False,
+                            "min_component_fraction": float(min_component_fraction),
+                            "keep_area_mm2": None if keep_area_mm2 is None else float(keep_area_mm2),
+                            "warn_area_mm2": float(warn_area_mm2)}
+    if len(F) == 0:
+        return V[:0], F[:0], np.zeros(0, dtype=np.int64), info
+    face_comp, counts, n_comp, vlab = _pieces(V, F)
+    big = counts >= min_component_fraction * len(F)
+    keep = big.copy()
+    small = ~big[face_comp]  # the areas of the pieces under the share only (the large ones are kept anyway)
+    parea = np.bincount(face_comp[small], weights=face_areas(V, F[small]), minlength=n_comp)
+    if keep_area_mm2 is not None:
+        by_area = ~big & (counts > 0) & (parea >= float(keep_area_mm2))
+        keep |= by_area
+        info["pieces_kept_by_area"] = int(by_area.sum())
+        info["area_kept_by_area_mm2"] = _r6(parea[by_area].sum())
+        main = int(np.argmax(counts))
+        if not keep[main]:  # the share would take the scan itself: it stays
+            keep[main] = True
+            info["largest_kept_anyway"] = True
+    gone = (counts > 0) & ~keep
+    if gone.any():
+        info["pieces_removed"] = int(gone.sum())
+        info["faces_removed"] = int(counts[gone].sum())
+        info["area_removed_mm2"] = _r6(parea[gone].sum())
+        info["pieces_removed_named"] = int((parea[gone] >= float(warn_area_mm2)).sum())
+        k = int(np.flatnonzero(gone)[np.argmax(parea[gone])])
+        P = V[vlab == k]
+        kept_v = keep[vlab] & (counts[vlab] > 0)  # the vertices of what is kept
+        info["nothing_left"] = not kept_v.any()
+        near = None
+        if kept_v.any():
+            from scipy.spatial import cKDTree  # noqa: PLC0415
+
+            # its distance to the rest of the scan: the small piece's tree, asked for each kept vertex
+            near = float(cKDTree(P).query(V[kept_v])[0].min())
+        info["largest_removed"] = {"area_mm2": _r6(parea[k]), "faces": int(counts[k]),
+                                   "size_mm": _r6(np.linalg.norm(P.max(axis=0) - P.min(axis=0))),
+                                   "centre_mm": [_r6(x) for x in P.mean(axis=0)], "from_scan_mm": near}
+    F = F[keep[face_comp]]
+    used = np.unique(F)
+    remap = np.full(len(V), -1, dtype=np.int64)
+    remap[used] = np.arange(len(used))
+    log.debug("clean_scan_mesh: %d components, kept %d faces / %d vertices", n_comp, len(F), len(used))
+    return V[used], remap[F], used, info
+
+
+def cleaning_summary(c: dict) -> str:
+    """One sentence on what a single scan's small-piece cleaning took (``c``: :func:`clean_scan_mesh`'s info)."""
+    n = int(c["pieces_removed"])
+    kept = int(c.get("pieces_kept_by_area", 0))
+    s = (f"{n:,} small loose bit{'' if n == 1 else 's'} ({_mm2(c['area_removed_mm2'], [])} mm²) "
+         f"{'was' if n == 1 else 'were'} left out as too small ({_rule(c)}{'' if n == 1 else ' each'})"
+         if n else "No loose bit was left out as too small")
+    if kept:
+        s += (f"; {kept:,} loose piece{'' if kept == 1 else 's'} of {c['keep_area_mm2']:g} mm² or more "
+              f"({_mm2(c['area_kept_by_area_mm2'], [c['keep_area_mm2']])} mm²{'' if kept == 1 else ' in all'}) "
+              f"{'was' if kept == 1 else 'were'} kept for {'its' if kept == 1 else 'their'} size")
+    if c.get("largest_kept_anyway"):
+        s += "; the largest piece, itself under the share, was kept as the scan"
+    if c.get("nothing_left"):
+        s += "; nothing of the scan was left"
+    return s + "."
+
+
+def _rule(c: dict) -> str:
+    """The cleaning's limits in words: "under 1 % of the triangles and under 50 mm²"."""
+    return (f"under {100 * float(c['min_component_fraction']):g} % of the triangles"
+            + (f" and under {c['keep_area_mm2']:g} mm²" if c.get("keep_area_mm2") is not None else ""))
+
+
+def cleaning_warning(c: dict) -> str | None:
+    """A warning when the cleaning removed a piece of ``c["warn_area_mm2"]`` or more (it may have been a small
+    part), naming the largest and where it was; None when it did not."""
+    big = c.get("largest_removed")
+    n = int(c.get("pieces_removed_named", 0))
+    if not big or n == 0:
+        return None
+    rule = _rule(c)
+    area = _mm2(big["area_mm2"], [c.get("keep_area_mm2"), c["warn_area_mm2"]])
+    where = "at ({:.0f}, {:.0f}, {:.0f}) mm".format(*(round(x) for x in big["centre_mm"]))  # whole mm: never "-0"
+    off = ("" if big.get("from_scan_mm") is None else f"{big['from_scan_mm']:.0f} mm from the rest of the scan, ")
+    piece = f"{area} mm² in area and {big['size_mm']:.0f} mm across, {off}{where}"
+    if n == 1:
+        s = f"A loose bit of the scan {piece}, was left out as too small ({rule})."
+    else:
+        s = (f"{n} loose bits of the scan of {c['warn_area_mm2']:g} mm² or more were left out as too small ({rule} "
+             f"each); the largest is {piece}.")
+    if c.get("nothing_left"):
+        s += " Nothing of the scan was left."
+    return s + " If it was a small part you wanted, scan it again closer or from more sides."
+
+
 def clean_mesh(
     V: np.ndarray, F: np.ndarray, min_component_fraction: float = 0.01, return_index: bool = False
 ) -> tuple[np.ndarray, np.ndarray] | tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -521,23 +692,16 @@ def clean_mesh(
     ``min_component_fraction * len(F)`` faces, then unreferenced vertices.
 
     Returns ``(V, F)``; with ``return_index=True`` also the indices of the kept vertices in the
-    input (use ``N[idx]`` to carry per-vertex attributes along).
+    input (use ``N[idx]`` to carry per-vertex attributes along). A single scan uses
+    :func:`clean_scan_mesh`, which keeps a large piece whatever its share.
     """
-    from scipy.sparse import coo_matrix  # noqa: PLC0415
-    from scipy.sparse.csgraph import connected_components  # noqa: PLC0415
-
     V = _as_vertices(V)
     F = _as_faces(F, len(V))
     F = F[(F[:, 0] != F[:, 1]) & (F[:, 1] != F[:, 2]) & (F[:, 0] != F[:, 2])]
     if len(F) == 0:
         empty = (V[:0], F[:0], np.zeros(0, dtype=np.int64))
         return empty if return_index else empty[:2]
-    rows = np.concatenate([F[:, 0], F[:, 1], F[:, 2]])
-    cols = np.concatenate([F[:, 1], F[:, 2], F[:, 0]])
-    A = coo_matrix((np.ones(len(rows), dtype=np.int8), (rows, cols)), shape=(len(V), len(V)))
-    n_comp, labels = connected_components(A, directed=False)
-    face_comp = labels[F[:, 0]]
-    counts = np.bincount(face_comp, minlength=n_comp)
+    face_comp, counts, n_comp, _ = _pieces(V, F)
     F = F[(counts >= min_component_fraction * len(F))[face_comp]]
     used = np.unique(F)
     remap = np.full(len(V), -1, dtype=np.int64)

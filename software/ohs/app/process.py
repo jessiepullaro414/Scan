@@ -5,7 +5,8 @@ resolution, 1 mm voxels) over the raw frames of a recording folder and writes in
 
 * ``mesh.ply`` (and ``mesh.stl`` / ``mesh.obj`` per ``ProcessParams.export``): marching cubes
   of the TSDF (or screened Poisson with ``poisson=True``), small disconnected pieces removed
-  (``clean_min_component`` of the faces), world frame, mm;
+  (under ``clean_min_component`` of the faces and under ``ohs.track.export.KEEP_AREA_MM2`` in area;
+  ``report["mesh"]["cleaning"]`` says what went, and a warning names a removed piece of some size), world frame, mm;
 * ``laser_points.ply``: the laser cloud, voxel-averaged at ``laser_voxel_mm`` (0.2 mm);
 * ``trajectory.csv``: ``index,t,ok,T00..T33`` (``T_wc`` row-major) per processed frame;
 * ``marker_map.json`` (marker mode): the refined tag map (world corners, mm);
@@ -848,10 +849,15 @@ def process_recording(
             else:
                 log.warning("too few TSDF points for Poisson meshing; keeping the marching-cubes mesh")
         n_faces_raw = int(len(F))
+        cleaning = None
         if p.clean_min_component > 0 and len(F):
-            from ohs.track.export import clean_mesh  # noqa: PLC0415
+            from ohs.track import export as _export  # noqa: PLC0415
 
-            V, F, idx = clean_mesh(V, F, min_component_fraction=float(p.clean_min_component), return_index=True)
+            # a loose piece of KEEP_AREA_MM2 or more is real surface (a ball on a post): kept whatever its share; the
+            # constants are read here, so that a study can set them (None: the share alone, as before 2026-11-29)
+            V, F, idx, cleaning = _export.clean_scan_mesh(V, F, min_component_fraction=float(p.clean_min_component),
+                                                          keep_area_mm2=_export.KEEP_AREA_MM2,
+                                                          warn_area_mm2=_export.WARN_AREA_MM2)
             N = N[idx] if N is not None and len(N) else N
             S = S[idx] if S is not None and len(S) else S
             L = L[idx] if L is not None and len(L) else L
@@ -875,6 +881,10 @@ def process_recording(
             "reconstruction": pipe.recon_status,
             "sigma_mm": sigma_stats(S, V, F),
         }
+        if cleaning is not None:  # what the small-piece cleaning removed and kept: nothing goes unsaid
+            from ohs.track.export import cleaning_summary  # noqa: PLC0415
+
+            report["mesh"]["cleaning"] = {**cleaning, "summary": cleaning_summary(cleaning)}
         if len(F) == 0:
             log.warning("the fused mesh is empty (no frame was tracked/fused?)")
 
@@ -915,6 +925,12 @@ def process_recording(
 
         # the path's check for a slide (module docstring): it reads the tracked path only, and warns
         report["warnings"] = list(dot_part[1]) if dots else []
+        if cleaning is not None:  # a piece of some size was cleaned away: it may have been a small part
+            from ohs.track.export import cleaning_warning  # noqa: PLC0415
+
+            cw = cleaning_warning(cleaning)
+            if cw:
+                report["warnings"].append(cw)
         for w in report["warnings"]:
             log.warning("%s", w)
         report["path_check"] = None

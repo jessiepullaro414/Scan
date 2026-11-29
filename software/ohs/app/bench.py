@@ -403,7 +403,8 @@ def _tail(pipe: Any, params: Any) -> dict:
 
     try:
         from ohs.mesh.confidence import SIGMA_NONE_MM
-        from ohs.track.export import clean_mesh, poisson_mesh, save_mesh
+        from ohs.track import export as _export
+        from ohs.track.export import poisson_mesh, save_mesh
 
         V, F, N, S = timed("mesh", pipe.mesh_with_sigma)
         if params.poisson:
@@ -418,7 +419,9 @@ def _tail(pipe: Any, params: Any) -> dict:
         def clean() -> tuple:
             v, f, n, s = V, F, N, S
             if params.clean_min_component > 0 and len(f):
-                v, f, idx = clean_mesh(v, f, min_component_fraction=float(params.clean_min_component), return_index=True)
+                v, f, idx, _ = _export.clean_scan_mesh(v, f, min_component_fraction=float(params.clean_min_component),
+                                                       keep_area_mm2=_export.KEEP_AREA_MM2,  # as process_recording
+                                                       warn_area_mm2=_export.WARN_AREA_MM2)
                 n = n[idx] if n is not None and len(n) else n
                 s = s[idx] if s is not None and len(s) else s
             if s is not None:
