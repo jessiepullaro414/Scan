@@ -8255,6 +8255,115 @@ it placed each frame). With the frame pass's in-turn, digest, pipeline, placing,
 Work files: `D:\OpenHandScan-work\scratch\x23d` (`gpu\results.json`, `measure.py table`), the reviewer's in
 `x23d_review`.
 
+### Task 4b, the tracker: false alarms, frames found again, poses too uncertain to use (2026-11-29)
+
+Three things task 4a left open, mended in the tracker (`ohs/track/dot_targets.py`) and the frame pass
+(`ohs/app/dot_pass.py`). The mode is still off by default and results without it are unchanged.
+
+**The false "moved" alarms had two causes.** Both are a target's centre read wrongly, not a target that moved.
+- *A wall's edge cuts the target in one camera only* (four of the eight). That eye's centre is off, the other's is
+  right. Each eye is now tested by itself: one eye agreeing with the map and the other far off is "cut in one
+  eye". The view is left out and counted (`targets.one_eye_off_events`); it is not a move.
+- *A laser line lies on the disc near its edge, in both eyes* (the other four). Detections with laser points in a
+  ring around the target were more than 0.1 px off in 18.8 % of 2,989 cases, against 0.7 % of 47,597 others. Such
+  a detection is now trusted less (`DotParams.distrust_ring_ratio`; 0.05 px added to its sigma, a chosen value,
+  not a calibrated one).
+- A place that was first taken from such views is put right: when a target is seen off its place and the views
+  that place was made from disagree with each other, three sightings place it again (`replaced`, with a
+  warning). Otherwise six sightings mark it `moved`, as before.
+
+**A second pass for the frames the first could not position.** After the joint solve the tracker walks from each
+positioned frame to its unpositioned neighbours, every frame from the nearer side, with the solved map and the
+first pass's own rule for accepting a pose. What it positions goes into a final joint solve. An error anywhere in
+the second pass gives back the first pass's result, with a warning.
+
+**Two new refusals,** each counted with its reason and said in a warning:
+- `pose_too_uncertain`: the pose's own uncertainty, carried 250 mm ahead to where the work is, is over 0.1 mm
+  (`DotParams.max_view_sigma_mm`; the larger of the tracker's figure and the joint solve's).
+- `on_three_targets`: the pose rests on exactly three targets. On three nothing is left over to check the pose
+  with; the review found such frames 1.1 to 1.6 mm off and given as good, in the first pass too.
+
+**Measured at 1280 x 800 on the graphics card:** task 4a's thirteen recordings again, the same images and depth,
+only the positioning redone. Laser frames; errors against the truth in mm, median / largest:
+
+| recording | in view, median (least) | positioned, before | now | error before | now | "moved" before | now |
+|---|---|---|---|---|---|---|---|
+| walls seed 0, 50 mm | 15 (11) | 120 of 120 | 120 | 0.008 / 0.031 | 0.007 / 0.024 | 1 | 0 |
+| walls seed 0, 65 mm | 10 (4) | 120 | 120 | 0.011 / 0.135 | 0.010 / 0.053 | 0 | 0 |
+| walls seed 0, 85 mm | 5 (4) | 64 | 114 | 0.025 / 0.052 | 0.019 / 0.072 | 0 | 0 |
+| walls seed 1, 50 mm | 16 (11) | 120 | 120 | 0.009 / 0.052 | 0.009 / 0.045 | 2 | 0 |
+| walls seed 1, 65 mm | 10 (7) | 120 | 120 | 0.012 / 0.075 | 0.011 / 0.045 | 0 | 0 |
+| walls seed 1, 85 mm | 6 (4) | 120 | 120 | 0.018 / 0.216 | 0.016 / 0.143 | 0 | 0 |
+| walls seed 2, 50 mm | 18 (10) | 120 | 120 | 0.007 / 0.025 | 0.007 / 0.025 | 2 | 0 (1 replaced) |
+| walls seed 2, 65 mm | 12 (5) | 116 | 116 | 0.013 / 0.119 | 0.011 / 0.066 | 0 | 0 |
+| walls seed 2, 85 mm | 8 (4) | 81 | 86 | 0.019 / 0.151 | 0.016 / 0.092 | 0 | 0 |
+| panel, 50 mm | 34 (26) | 188 of 188 | 188 | 0.009 / 0.019 | 0.010 / 0.022 | 3 | 0 |
+| panel, 80 mm | 16 (9) | 188 | 188 | 0.009 / 0.035 | 0.010 / 0.023 | 0 | 0 |
+| panel, 105 mm | 9 (5) | 188 | 188 | 0.013 / 0.057 | 0.013 / 0.062 | 0 | 0 |
+| panel, 150 mm | 4 (4) | 66 | 63 | 0.020 / 0.061 | 0.018 / 0.055 | 0 | 0 |
+| all | | 1611 of 1673 | 1663 | | | 8 | 0 |
+
+- **No false alarm is left** on the thirteen runs. One target is placed again, with a warning (its first place came
+  from views cut in one eye), and 14 views on four runs are left out as cut in one eye.
+- **The walls at 85 mm, seed 0, are a whole scan now:** 114 of 120 laser frames against 64, 113 dot frames against
+  64. All three walls read, where the 0.5 and the 1 mm wall could not be read before: raw -0.034 / 0.000 /
+  -0.043 mm (at true poses -0.032 / +0.006 / -0.035). The mesh reads +0.89 / +0.46 / +0.37 mm against +0.78 /
+  +0.47 / +0.33 at true poses: on the 0.5 mm wall 0.11 mm thicker than true poses give, more than the 0.06 mm of
+  the recordings with 10 or more in view. The 52 frames of the second pass are 0.020 / 0.072 mm off, the 62 of
+  the first 0.018 / 0.045.
+- **Seed 2 at 85 mm is still a partial scan:** 86 of 120 against 81. Its first 34 laser frames see too few targets
+  to begin a map, and the walk back from the first positioned frame gains five before only three are in view;
+  the walls cannot be read, and the scan says so. The panel at 150 mm stays lost (63 of 188; three frames now refused as too uncertain).
+- **With 10 or more in view nothing changes that matters:** the walls' raw reading and mesh are within 0.01 mm of
+  task 4a's table on every recording, every frame is positioned, and the largest error falls on each recording
+  at 65 and 85 mm.
+- **The panel's length** along the path and in the target map is as before on seed 0 (within 0.001 %). A second
+  seed, new here (36 and 16 in view): path -0.002 %, map -0.001 %, today's way +0.019 and +0.010 %. Over both
+  seeds: within 0.0025 % (0.03 mm in 1.3 m).
+
+**Why the bound is 0.1 mm and not lower.** On the thirteen recordings' 1,673 laser frames a bound of 0.05 mm
+refuses 207 and the worst frame kept is 0.083 mm off; 0.075 refuses 42 (worst kept 0.143); 0.1 refuses 3 (worst
+kept 0.143). At 640 x 400, 0.05 would refuse 18 of the test recording's 20 frames. The bound stops the gross
+cases (targets nearly in a line, too few); it does not promise 0.1 mm.
+
+**Review** (a second agent, its own probes, on the first hand-in). Right: the counts add up on all thirteen
+recordings and results with the mode off are unchanged. Found, and mended before these runs:
+- frames on three targets up to 1.6 mm off given as good: the two refusals above;
+- the second pass had no guard against its own errors: it now gives back the first pass's result;
+- the walk accepted every pose over a gap by a waiver the first pass does not have (62 of 62): it now predicts
+  one step on and accepts by the first pass's rule;
+- joining a stretch that begins its own map could not see errors under a millimetre (four shared targets, one
+  9 mm off the plane: 0.32 mm and 0.08 degrees wrong, accepted): map segments are written but off
+  (`position_laser_frames(..., segments=False)`), and need five shared targets;
+- a singular matrix in a view's test raised an error: such a view now cannot be judged and is left out.
+The reviewer's probes were run again on the mended code.
+
+**Tests.** `tests/test_app_process_dots.py` 40 (23 before); `tests/test_track_dot_targets.py` 34 (25 before); the
+agent's named mutants all killed. On a frozen copy of the commit: graphics card 132 passed, 3 skipped (nine
+files); processor 234 passed, 4 skipped (eleven files, deprecation warnings as errors); ruff clean; no driver
+timeout.
+
+**Not safe yet.**
+- **A target layout that repeats exactly.** Found in the review, older than this task, not mended: on targets
+  placed to better than 0.1 mm on a regular pattern (a perfect or printed grid, a ring) the first pass gives
+  frames from several worlds that do not agree as good, 100 to 386 mm off (a perfect 50 mm grid: six worlds).
+  With 0.2 mm or more of scatter in where the targets sit it finds one world. Stickers put on by hand scatter
+  by millimetres; a printed sheet of targets would not. The second pass adds frames to such a scan. Its own
+  task, before the app.
+- A target that moved out of the plane of three cannot be seen on three targets; the scan is safe there only
+  because such poses are refused.
+- A target moved along one eye's line of sight is caught at the sixth sighting, not the third; one moved 0.2 mm
+  that way never is (its effect on the pose: 0.04 mm).
+- A scan that starts over too few targets still starts late, and one that is lost with no positioned frame near
+  is not found again. Map segments, which would mend both, are not validated and are off.
+- The 0.05 px of the ring's distrust and the 0.1 mm bound are chosen from these recordings.
+- Still open in task 4b: the ball bar at 60 and 150 mm camera spacing (the script is written, one slice is run),
+  a merge of two scans that share targets, Straighten's anchors from targets, the panel's three-pass sweep.
+- Simulation only.
+
+Work files: `D:\OpenHandScan-work\scratch\x23e` (the agent's), `x23e_review` (the reviewer's), `x23e_gpu`
+(`root\results.json`; the table from `measure.py table`).
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

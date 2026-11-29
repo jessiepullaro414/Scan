@@ -63,8 +63,9 @@ a line): fewer, or three in a line, give ``ok=False`` with the reason ``not_enou
 
 **3. The pose** (:func:`refine_pose`). Kabsch on the 3D matches (weighted by the inverse of each point's
 covariance's trace) starts it; Gauss-Newton on the reprojection errors in both images refines it, each detection
-weighed by its ``sigma_px`` (raised for detections that :func:`distrust` names: a laser line along the edge, a tilt
-beyond ``distrust_tilt_deg``, a saturated dot under ``distrust_sat_diameter_px``; never below ``SIGMA_MIN_PX``), the
+weighed by its ``sigma_px`` (raised for detections that :func:`distrust` names: a laser line along the edge or across
+the target, a tilt beyond ``distrust_tilt_deg``, a saturated dot under ``distrust_sat_diameter_px``; never below
+``SIGMA_MIN_PX``), the
 map target's own covariance folded into the observation's, map targets seen in one image only included (found by
 projecting the map with the Kabsch pose). Huber weights, targets beyond ``outlier_k`` robust sigmas dropped and
 counted. Out: the 6 x 6 covariance of ``delta`` in ``T_wc_true = T_wc @ Exp(delta)`` (rotation first, in the
@@ -90,6 +91,22 @@ target out (no frame more than 0.1 mm off, none lost) and nothing is merged into
 was marked moved in 30 sweeps of 40 frames (0.015 to 0.05 px). While tracking, a target's place is the
 information-weighted mean of its views in the world, and its covariance is that of one view (the frames' errors
 share the chain of poses: averaging them would claim too much); the joint solve replaces both.
+
+*A view cut in one eye is not a move* (x23e). On the walls and panel recordings at 50 mm spacing (1280 x 800) the eight
+targets marked moved had not moved: a wall's edge cut the target in one eye only (its centre 0.2 to 1.1 px off there, the other eye's
+within 0.04 px: the detector's ``hidden`` gate saw arcs of 4 to 9.4 px, under its 10), or a laser line lay on the disc
+near its edge in both eyes (0.05 to 0.19 px; the line's points end at the ring, so ``near_edge`` did not see it: now
+:func:`distrust`), or the place had been made from views cut in one eye (0.27 mm off). So a target seen off its place
+is tested eye by eye against the map's place (:meth:`DotTracker._eye_m2`: the detection's sigma, the place's and the
+pose's covariances): one eye within ``eye_fit_chi2`` and the other beyond ``eye_off_chi2`` is a view cut in one eye
+(``info["one_eye_off"]``, :attr:`DotTracker.one_eye_off`): left out of the pose, the map and the new targets, and its
+run of frames off its place neither grows nor ends. A moved target is off in both images, except when it moved
+along one eye's line of sight: then the frames off its place agree on one other place, and after twice
+``moved_frames`` of them (or ``moved_frames`` when the views its place was made from disagree with each other) every
+one counts as off its place. Measured: moves of 0.5 to 2 mm straight along the left line of sight are marked by the
+sixth frame (an ordinary move by the third). A target marked so whose own views disagree is *replaced* instead
+(:attr:`DotTracker.replaced`, state ``replaced``): it leaves the map as a moved one does, but its place, not the
+target, was wrong.
 
 **5. The joint solve** (:func:`bundle_adjust`). All keyframe poses and all target positions on the reprojection
 errors of every detection, one sparse least-squares problem solved by Levenberg-Marquardt with the targets
@@ -118,6 +135,19 @@ targets enter only from whole-image frames). Measured on 1280 x 800 laser frames
 targets in view, this PC's processor, busy): the detector on both whole images 200-215 ms a frame, in the windows
 123-142 ms (about a third less; the detector's cost is mostly per target, the fitting, not per pixel); the rest of
 the tracker (stereo, matching, pose, map) 8-12 ms.
+
+For a second pass over a finished recording (:mod:`ohs.app.dot_pass`): :attr:`DotTracker.last_detections`,
+:meth:`DotTracker.track_detections_from` (a frame tracked with the prediction of given neighbouring poses, in either
+direction of time: the same matching, evidence and pose), :meth:`DotTracker.join_match` (another tracker's map
+segment matched to this map by the search with its evidence, no prediction; refused on a regular layout, where a
+grid lays onto itself turned or shifted with more shared targets than the true placing) and :meth:`DotTracker.absorb`
+(a joined segment's targets, frames, and moved / replaced targets and views cut in one eye brought into this map).
+The last two serve the map segments, which are off by default and not validated (``ohs/app/dot_pass.py``, 1b).
+:func:`view_sigma_mm` says how sure a pose is where the work is (points 250 mm in front of the camera across the
+view, from the pose's covariance); each stored frame keeps the tracker's covariance (``cov_track``) and its number of
+targets. Measured on the review's cases (frames on 3 targets): the tracker's and the joint solve's covariances are
+honest (error within about two sigmas) when the targets are where the map says, the joint solve's not when one of the
+three moved 0.3 mm (0.5 to 0.7 mm off at 0.02 to 0.03 mm sigma; the tracker's 0.12 to 7 mm).
 
 :func:`simulate_detections` projects true targets through the rectified pair as the detector would see them
 (the exact ellipse of each circle, its centre with or without the perspective bias, Gaussian noise of ``sigma_px``).
@@ -168,6 +198,7 @@ __all__ = [
     "detect_near",
     "simulate_detections",
     "pose_delta",
+    "view_sigma_mm",
 ]
 
 log = logging.getLogger(__name__)
@@ -193,6 +224,9 @@ class DotParams:
     distrust_tilt_deg: float = 60.0
     distrust_sat_diameter_px: float = 6.0
     near_edge_margin_px: float = 3.0
+    distrust_ring_ratio: float = 5.0 / 3.0  # a laser point within this times the major half axis (plus the margin
+    # above) of the centre: a line across the target, whose points the extractor loses on the film and the ring
+    # (the ring's outer diameter over the dot's: 10 / 6 and 5 / 3 mm). 0: off
     # 2. matching
     min_targets: int = 3
     min_triangle_height_mm: float = 8.0
@@ -228,6 +262,15 @@ class DotParams:
     tentative_expire_frames: int = 30
     merge_mm: float = 3.0
     moved_frames: int = 3
+    max_view_sigma_mm: float = 0.1  # a pose less sure than this at view_depth_mm across the view gives no pose
+    # (ohs.app.dot_pass: view_sigma_mm, after the joint solve; math.inf: off). Thin walls need about 0.05; at 0.05 the
+    # 640 x 400 recordings lose most frames (their sigma 0.047 to 0.072): x23e NOTES, the coordinator to decide
+    view_depth_mm: float = 250.0
+    view_share: float = 0.8  # ... at the centre and the corners of this share of the view
+    refuse_three_targets: bool = True  # a pose on exactly three targets gives no pose (it cannot check itself: a target
+    # among them moved out of their plane tilts it unseen, 0.2 to 0.35 mm for 0.3 mm; ohs.app.dot_pass, 1c)
+    eye_fit_chi2: float = 9.0  # a target seen off its place whose one eye fits the map's place within this (2 dof) ...
+    eye_off_chi2: float = 25.0  # ... and the other is off by more than this: a view cut in one eye, not a move
     keyframe_mm: float = 15.0
     keyframe_deg: float = 5.0
     # 5. joint solve
@@ -255,6 +298,30 @@ def _skew_batch(P: np.ndarray) -> np.ndarray:
 
 def _exp6(xi: np.ndarray) -> np.ndarray:
     return make_se3(so3_exp(xi[:3]), xi[3:])
+
+
+def view_sigma_mm(cov6: np.ndarray | None, K: np.ndarray, image_size: tuple[int, int], depth_mm: float = 250.0,
+                  share: float = 0.8) -> float:
+    """How sure a pose is where the work is: the largest 1 sigma (mm, the covariance's largest axis) of the place of a
+    point ``depth_mm`` in front of the camera, at the image's centre and at its four corners shrunk to ``share`` of the
+    view, from the pose's covariance ``cov6`` (of :func:`pose_delta`: rotation first, camera frame). A rotation about
+    a line through the view (three targets nearly in a line) moves the corners: the centre alone would not see it.
+    ``inf`` for no covariance or one not finite."""
+    if cov6 is None:
+        return math.inf
+    cov6 = np.asarray(cov6, np.float64)
+    if cov6.shape != (6, 6) or not np.isfinite(cov6).all():
+        return math.inf
+    K = np.asarray(K, np.float64)
+    w, h = image_size
+    hx, hy = share * (w / 2.0) / K[0, 0], share * (h / 2.0) / K[1, 1]
+    out = 0.0
+    for u, v in ((0.0, 0.0), (-hx, -hy), (hx, -hy), (-hx, hy), (hx, hy)):
+        p = depth_mm * np.array([u, v, 1.0])
+        J = np.concatenate([-_skew_batch(p[None])[0], np.eye(3)], axis=1)
+        lam = np.linalg.eigvalsh(J @ cov6 @ J.T)
+        out = max(out, math.sqrt(max(float(lam[-1]), 0.0)))
+    return out
 
 
 def pose_delta(T_est: np.ndarray, T_true: np.ndarray) -> np.ndarray:
@@ -330,7 +397,13 @@ def distrust(det: TargetDetections, K: np.ndarray, params: DotParams | None = No
              laser_uv: np.ndarray | None = None) -> np.ndarray:
     """(N,) bool: detections whose centre is worse than their ``sigma_px`` says (the detector's own advice,
     ``ohs/vision/targets.py``): a laser line along the edge (``near_edge``, given the frame's laser points),
-    a tilt beyond ``distrust_tilt_deg`` (axis ratio), a saturated dot under ``distrust_sat_diameter_px`` across."""
+    a tilt beyond ``distrust_tilt_deg`` (axis ratio), a saturated dot under ``distrust_sat_diameter_px`` across.
+
+    And a laser line across the target: the extractor finds no line on the film or on the black ring, so such a
+    line shows only as two pieces ending at the ring; a laser point within ``distrust_ring_ratio`` times the major
+    half axis plus ``near_edge_margin_px`` of the centre names it. Measured on the walls and panel recordings at
+    1280 x 800 (x23e): of 2989 such detections 18.8 % lay more than 0.1 px from the truth (95th percentile 0.17
+    px), against 0.7 % of 47597 with no laser point that near (0.059 px); ``near_edge`` alone found 8."""
     p = params or DotParams()
     n = len(det)
     out = np.zeros(n, bool)
@@ -341,6 +414,9 @@ def distrust(det: TargetDetections, K: np.ndarray, params: DotParams | None = No
     out |= np.asarray(det.saturated, bool) & (2 * det.axes[:, 0] < p.distrust_sat_diameter_px)
     if laser_uv is not None and len(laser_uv):
         out |= near_edge(det, laser_uv, p.near_edge_margin_px)
+        if p.distrust_ring_ratio > 0:
+            d, _ = cKDTree(np.asarray(laser_uv, np.float64).reshape(-1, 2)).query(det.uv, k=1)
+            out |= d < p.distrust_ring_ratio * det.axes[:, 0] + p.near_edge_margin_px
     return out
 
 
@@ -509,6 +585,18 @@ class MapMatch:
     n_rivals: int = 0
     resolved_by_prediction: bool = False
     n_missing: int = 0
+
+
+def _agree(views: Sequence[tuple], chi2: float) -> bool:
+    """Whether world points with covariances ``(X, C, ...)`` are one point: each within ``chi2`` (3 dof) of their
+    information-weighted mean. Views that cannot be judged (a singular or not finite covariance) do not agree."""
+    try:
+        L = [np.linalg.inv(v[1]) for v in views]
+        Xm = np.linalg.solve(sum(L), sum(Li @ v[0] for Li, v in zip(L, views)))
+        m2 = [float((v[0] - Xm) @ Li @ (v[0] - Xm)) for Li, v in zip(L, views)]
+    except (np.linalg.LinAlgError, ValueError):
+        return False
+    return bool(np.all(np.isfinite(m2))) and all(x <= chi2 for x in m2)
 
 
 def _min_height(A: np.ndarray) -> float:
@@ -727,9 +815,17 @@ def _regular(P, M, tree: cKDTree, kept, T_pred, p: DotParams) -> bool:
     d, _ = tree.query(Q, k=2)
     if np.mean(d[:, 1] < p.predict_gate_mm) > 1.0 / 3.0:
         return True
-    nn, _ = tree.query(M[kept[:, 1]], k=3)
+    return _alike(M, kept[:, 1], p.regular_tol_mm)
+
+
+def _alike(M: np.ndarray, idx: np.ndarray, tol: float) -> bool:
+    """Whether the targets ``M[idx]`` look alike (as :func:`_regular`'s second test): more than a third of them have
+    their two nearest neighbours in ``M`` at the same distances within ``tol`` as another of them (a grid, a ring)."""
+    if len(M) < 3 or len(idx) < 2:
+        return False
+    nn, _ = cKDTree(M).query(M[idx], k=3)
     a = nn[:, 1:3]
-    same = (np.abs(a[:, None, 0] - a[None, :, 0]) < p.regular_tol_mm) & (np.abs(a[:, None, 1] - a[None, :, 1]) < p.regular_tol_mm)
+    same = (np.abs(a[:, None, 0] - a[None, :, 0]) < tol) & (np.abs(a[:, None, 1] - a[None, :, 1]) < tol)
     np.fill_diagonal(same, False)
     return bool(np.mean(same.any(axis=1)) > 1.0 / 3.0)
 
@@ -1541,7 +1637,8 @@ class DotTracker:
         self._diam: list[float] = []
         self._seen: list[int] = []
         self._outrun: list[int] = []  # frames in a row the pose left the target out
-        self._state: list[str] = []  # "active" | "moved" | "merged"
+        self._state: list[str] = []  # "active" | "moved" | "replaced" | "merged"
+        self._views: list[list] = []  # per target the views its place was made from (world point, covariance)
         self._tent: list[dict] = []
         self._frames: list[dict] = []
         self.baseline = self.baseline_calibration
@@ -1551,8 +1648,12 @@ class DotTracker:
         self._initialized = False
         self._since_full = 10 ** 9
         self.last_result: TrackResult | None = None
+        self.last_detections: tuple[TargetDetections, TargetDetections] | None = None
         self.moved: list[int] = []
         self.merged: list[tuple[int, int]] = []
+        self.one_eye_off: list[tuple[int, int, int]] = []  # (frame in frames, target, eye 0/1): views cut in one eye
+        self.replaced: list[int] = []  # left the map like a moved target, but its place was wrong (module docstring, 4)
+        self._suspect: dict[int, list] = {}  # target -> its last views off its place (world point, covariance, one eye)
 
     @property
     def initialized(self) -> bool:
@@ -1602,9 +1703,11 @@ class DotTracker:
         self._seen.append(1)
         self._outrun.append(0)
         self._state.append("active")
+        self._views.append([(np.asarray(X_w, np.float64).copy(), np.asarray(cov_w, np.float64).copy())])
         return len(self._X) - 1
 
     def _add_view(self, i: int, X_w, cov_w, n_w) -> None:
+        self._views[i].append((np.asarray(X_w, np.float64).copy(), np.asarray(cov_w, np.float64).copy()))
         L = np.linalg.inv(cov_w)
         self._info[i] = self._info[i] + L
         self._infox[i] = self._infox[i] + L @ X_w
@@ -1690,6 +1793,7 @@ class DotTracker:
         t0 = time.perf_counter()
         T_pred = self._predict()
         dl, dr, how = self.detect(left_r, right_r, T_pred)
+        self.last_detections = (dl, dr)  # for a second pass over a finished recording (ohs.app.dot_pass)
         t_det = time.perf_counter() - t0
         res = self.track_detections(dl, dr, t, laser_left, laser_right)
         res.info["detect"] = how
@@ -1757,11 +1861,14 @@ class DotTracker:
         # after moved_frames frames in a row the target is marked moved (its new place enters as a new target; the
         # old one is never averaged with it: tentatives next to a target under suspicion wait)
         Xw, cw, nw = self._world_views(T, fit.cov, st)
-        off = set(rejected_ids) | (out_set & set(int(i) for i in mids))
+        off_k: dict[int, set] = {}  # target seen off its place -> the frame's stereo points that saw it so
+        for k, j in mm.rejected:
+            off_k.setdefault(int(ids[j]), set()).add(int(k))
         matched_frame = set()
         for (k, _), i in zip(pairs, mids):
             i = int(i)
             if i in out_set:
+                off_k.setdefault(i, set()).add(int(k))
                 continue
             matched_frame.add(int(k))
             self._add_view(i, Xw[k], cw[k], nw[k])
@@ -1775,15 +1882,65 @@ class DotTracker:
                 d = np.linalg.norm(A - Xw[k], axis=1)
                 j = int(np.argmin(d))
                 if d[j] < p.merge_mm and int(act[j]) not in mset:
-                    off.add(int(act[j]))
+                    off_k.setdefault(int(act[j]), set()).add(int(k))
+        # a view cut in one eye (a wall or an edge in front of the target in that eye only, a line on its disc there)
+        # is not a move: a moved target is off its place in both images (module docstring, 4). Such a target is
+        # left out of this frame's pose, map and new targets, counted, and its run of frames off its place neither
+        # grows nor ends; unless the frames in a row that saw it off its place agree on one other place and its place
+        # is unsound (the views it was made from disagree) or the run is twice moved_frames long: then the place is
+        # what is wrong (a place first taken from views cut in that eye, or a target moved along that eye's line of
+        # sight) and every frame of the run counts as off its place
+        one_eye: list[tuple[int, int]] = []
+        bad_k: set = set()
+        frame_no = len(self._frames)
+        for i, ks in sorted(off_k.items()):
+            if len(ks) != 1:
+                continue
+            k = next(iter(ks))
+            m2 = self._eye_m2(i, T, fit.cov, (det_l.uv[st.il[k]], det_r.uv[st.ir[k]]),
+                              (float(sl_all[st.il[k]]), float(sr_all[st.ir[k]])))
+            e_bad = int(np.argmax(m2))
+            one = bool(m2[1 - e_bad] <= p.eye_fit_chi2 and m2[e_bad] > p.eye_off_chi2)
+            buf = self._suspect.setdefault(i, [])
+            buf.append((Xw[k].copy(), cw[k].copy(), one))
+            del buf[:-2 * p.moved_frames]
+            run = buf[-p.moved_frames:]
+            if any(b[2] for b in run) and len(run) >= p.moved_frames and _agree(run, p.match_chi2) and (
+                    not _agree(self._views[i], p.match_chi2)
+                    or (len(buf) >= 2 * p.moved_frames and _agree(buf, p.match_chi2))):
+                # frames in a row that agree on one other place, against a place whose own views disagree (or for
+                # twice as many frames): the place is what is wrong, or the target moved along this eye's line of
+                # sight; every frame of the run counts as off its place
+                self._outrun[i] = max(self._outrun[i], p.moved_frames - 1)
+                continue
+            if one:
+                one_eye.append((i, e_bad))
+                bad_k.add(k)
+        for i, e in one_eye:
+            del off_k[i]
+            self.one_eye_off.append((frame_no, i, e))
+        if one_eye:
+            info["one_eye_off"] = [[int(i), int(e)] for i, e in one_eye]
+        off = set(off_k)
+        matched_frame |= bad_k
         for i in set(int(i) for i in mids) - out_set:
             self._outrun[i] = 0
+            self._suspect.pop(i, None)
         for i in off:
             self._outrun[i] += 1
             if self._outrun[i] >= p.moved_frames and self._state[i] == "active":
-                self._state[i] = "moved"
-                self.moved.append(i)
-                log.info("dot target %d moved (seen off its place in %d frames in a row)", i, self._outrun[i])
+                if not _agree(self._views[i], p.match_chi2):
+                    # the place, not the target, was wrong: the views it was made from disagree with each other
+                    # (taken from views cut in one eye, say)
+                    self._state[i] = "replaced"
+                    self.replaced.append(i)
+                    log.info("dot target %d replaced (seen off its place in %d frames in a row, and the views its place "
+                             "was made from disagree with each other)", i, self._outrun[i])
+                else:
+                    self._state[i] = "moved"
+                    self.moved.append(i)
+                    log.info("dot target %d moved (seen off its place in %d frames in a row)", i, self._outrun[i])
+                self._suspect.pop(i, None)
         info["off_place"] = sorted(off)
         rows = {k: [(0, det_l.uv[st.il[k]].copy(), float(sl_all[st.il[k]])),
                     (1, det_r.uv[st.ir[k]].copy(), float(sr_all[st.ir[k]]))] for k in range(len(st)) if k not in matched_frame}
@@ -1793,6 +1950,81 @@ class DotTracker:
         obs = [o for o in obs if int(o[0]) not in out_set] + now
         self._store(t, T, True, obs, info)
         return self._finish(True, T, info, t)
+
+    def track_detections_from(self, det_l: TargetDetections, det_r: TargetDetections, T_last: np.ndarray,
+                              T_prev: np.ndarray | None = None, t: float | None = None,
+                              laser_left: np.ndarray | None = None, laser_right: np.ndarray | None = None) -> TrackResult:
+        """:meth:`track_detections` with the prediction taken from given poses instead of the last tracked frames:
+        ``T_last`` the neighbouring positioned frame's, ``T_prev`` the one beyond it (moved on at the same rate), in
+        either direction of time. For a second pass over a finished recording (:mod:`ohs.app.dot_pass`): the same
+        matching, evidence, pose and map as a frame tracked in order."""
+        if not self._initialized:
+            raise ValueError("the tracker has no map yet")
+        self._T_last = np.asarray(T_last, np.float64).copy()
+        self._T_prev = None if T_prev is None else np.asarray(T_prev, np.float64).copy()
+        return self.track_detections(det_l, det_r, t, laser_left, laser_right)
+
+    def join_match(self, other: "DotTracker") -> tuple[MapMatch, dict[int, int]]:
+        """Match another tracker's map (a segment of the scan tracked on its own) to this one by the distances
+        between the targets, with the evidence of a search without a prediction (module docstring, 2: chance and
+        rivals; no view to count missing targets in). Returns the match (its ``T_wc`` takes the other's world into
+        this one) and the shared targets, the other's ids -> this map's ids (empty unless ``ok``)."""
+        a, b = other._active_ids(), self._active_ids()
+        Xa = np.array([other._X[i] for i in a]).reshape(-1, 3)
+        Xb = np.array([self._X[i] for i in b]).reshape(-1, 3)
+        Ca = np.array([other._cov(i) for i in a]).reshape(-1, 3, 3)
+        Cb = np.array([self._cov(i) for i in b]).reshape(-1, 3, 3)
+        mm = match_to_map(Xa, Ca, Xb, None, self.params, cov_M=Cb)
+        if mm.ok and (_alike(Xb, mm.pairs[:, 1], self.params.regular_tol_mm)
+                      or _alike(Xa, mm.pairs[:, 0], self.params.regular_tol_mm)):
+            # a regular layout (a grid) lays onto itself turned or shifted, often with more shared targets than the
+            # true placing (measured: 75 mm and 180 degrees wrong with no rival): nothing in the targets can tell
+            mm = MapMatch(np.zeros((0, 2), int), np.eye(4), False, mm.method, "regular_layout", mm.n_hypotheses,
+                          chance=mm.chance)
+        shared = {int(a[i]): int(b[j]) for i, j in mm.pairs} if mm.ok else {}
+        return mm, shared
+
+    def absorb(self, other: "DotTracker", T: np.ndarray, shared: dict[int, int]) -> list[int | None]:
+        """Bring another tracker's map segment into this map after a verified join: ``T`` takes its world into this
+        one, ``shared`` its target ids -> this map's. Its other active targets enter as new targets (place,
+        covariance, normal and views moved by ``T``), its positioned frames are appended to :attr:`frames` (pose
+        ``T @ T_wc``, observations renamed, rows of targets not active there dropped, ``segment`` True). Returns
+        each of the other's frames' index in :attr:`frames` (None for one not ok there)."""
+        T = np.asarray(T, np.float64)
+        R, t = T[:3, :3], T[:3, 3]
+        idmap = {int(k): int(v) for k, v in shared.items()}
+        for s in other._active_ids():
+            s = int(s)
+            if s in idmap:
+                continue
+            i = self._new_target(R @ other._X[s] + t, R @ other._cov(s) @ R.T, R @ other._normal(s), other._diam[s])
+            self._seen[i] = other._seen[s]
+            self._views[i] = [(R @ v[0] + t, R @ v[1] @ R.T) for v in other._views[s]]
+            idmap[s] = i
+        # its moved and replaced targets enter as such (counted here, never active), its views cut in one eye too
+        for lst, state in ((other.moved, "moved"), (other.replaced, "replaced")):
+            for s in lst:
+                s = int(s)
+                i = self._new_target(R @ other._X[s] + t, R @ other._cov(s) @ R.T, R @ other._normal(s),
+                                     other._diam[s])
+                self._state[i] = state
+                (self.moved if state == "moved" else self.replaced).append(i)
+                idmap.setdefault(s, i)
+        n0 = len(self._frames)
+        out: list[int | None] = []
+        for f in other._frames:
+            if not f["ok"]:
+                out.append(None)
+                continue
+            obs = [(idmap[int(o[0])],) + tuple(o[1:]) for o in f["obs"] if int(o[0]) in idmap
+                   and self._state[idmap[int(o[0])]] == "active"]
+            self._frames.append({"t": f["t"], "T_wc": T @ f["T_wc"], "ok": True, "keyframe": f["keyframe"],
+                                 "obs": obs, "segment": True, "cov_track": f.get("cov_track")})
+            out.append(len(self._frames) - 1)
+        for fno, s, e in other.one_eye_off:
+            j = out[fno] if 0 <= fno < len(out) and out[fno] is not None else n0
+            self.one_eye_off.append((j, idmap.get(int(s), -1), e))
+        return out
 
     def _mono(self, T, ids, matched: set, det_l, det_r, used_l, used_r):
         """Map targets not matched in stereo whose projection has a detection within ``mono_gate_px`` (unused,
@@ -1825,6 +2057,36 @@ class DotTracker:
                 lst.append((i, j))
             out.append(lst)
         return out[0], out[1]
+
+    def _eye_m2(self, i: int, T_wc: np.ndarray, cov6: np.ndarray | None, uv: tuple, sigma: tuple) -> np.ndarray:
+        """(2,) the squared residuals, in sigmas (2 dof), of a frame's left and right detections ``uv`` (their
+        ``sigma``) against map target ``i``'s place seen from ``T_wc``: the projected centre plus its perspective
+        bias, the covariance holding the detection's sigma, the map place's covariance and the pose's ``cov6``."""
+        p = self.params
+        T_cw = invert_se3(np.asarray(T_wc, np.float64))
+        R, t = T_cw[:3, :3], T_cw[:3, 3]
+        Pc = R @ self._X[i] + t
+        C_X = self._cov(i)
+        out = np.full(2, np.inf)
+        for e in (0, 1):
+            Pe = Pc - e * np.array([self.baseline, 0.0, 0.0])
+            if Pe[2] <= 1.0:
+                continue
+            pred = _project(Pe[None], self.K)[0]
+            if p.bias_correction:
+                pred = pred + _bias_px(Pe[None], (R @ self._normal(i))[None], np.array([self._diam[i] / 2.0]), self.K)[0]
+            r = pred - np.asarray(uv[e], np.float64)
+            fx, fy, z = self.K[0, 0], self.K[1, 1], Pe[2]
+            Ju = np.array([[fx / z, 0.0, -fx * Pe[0] / z ** 2], [0.0, fy / z, -fy * Pe[1] / z ** 2]])
+            Cr = max(float(sigma[e]), SIGMA_MIN_PX) ** 2 * np.eye(2) + Ju @ R @ C_X @ R.T @ Ju.T
+            if cov6 is not None and np.isfinite(cov6).all():
+                Jp = np.concatenate([np.cross(Pc[None, :], Ju), Ju], axis=1)
+                Cr = Cr + Jp @ cov6 @ Jp.T
+            try:  # a view that cannot be judged says nothing (NaN): the target counts as off its place, as before
+                out[e] = float(r @ np.linalg.solve(Cr, r))
+            except (np.linalg.LinAlgError, ValueError):
+                out[e] = np.nan
+        return out
 
     def _obs_rows(self, ids, st: StereoDots, det_l, det_r, sl_all, sr_all, mono_l, mono_r, _):
         rows = []
@@ -1913,7 +2175,10 @@ class DotTracker:
             dr, dt = _pose_distance(last_kf["T_wc"], T)
             kf = dt >= p.keyframe_mm or dr >= p.keyframe_deg or bool(info.get("new_targets"))
         info["keyframe"] = kf
-        self._frames.append({"t": t, "T_wc": T.copy(), "ok": ok, "keyframe": kf, "obs": obs})
+        cov = info.get("cov")
+        self._frames.append({"t": t, "T_wc": T.copy(), "ok": ok, "keyframe": kf, "obs": obs,
+                             "cov_track": None if cov is None else np.asarray(cov, np.float64).copy(),
+                             "n_targets": int(info.get("n_targets", 0))})
 
     def _finish(self, ok: bool, T_wc: np.ndarray, info: dict, t: float | None, reason: str | None = None) -> TrackResult:
         if reason is not None:
@@ -1990,6 +2255,9 @@ class DotTracker:
             self._cov1[i] = res.cov_X[n].copy()
             self._info[i] = np.linalg.inv(res.cov_X[n] + 1e-12 * np.eye(3))
             self._infox[i] = self._info[i] @ self._X[i]
+            # its views were in the world before the solve; frames tracked after it add views in the solved one: the
+            # solved place stands for them (the agreement of views compares like with like)
+            self._views[i] = [(self._X[i].copy(), self._cov1[i].copy())]
         solved = set(fr)
         for k, f in enumerate(self._frames):  # how the solve placed each frame (``frames``): "solved", "refit" or None
             f["placed_by_solve"] = "solved" if k in solved else None

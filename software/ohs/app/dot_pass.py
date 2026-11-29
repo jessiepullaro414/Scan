@@ -21,6 +21,37 @@ today's pass are turned round:
    *An exception inside the tracker* on one frame leaves that frame out (``tracker_error``, its text in the log and
    the warnings); since the map may then hold part of that frame's update, the tracker is not trusted from there on:
    the laser frames after it carry no pose (``after_tracker_error``); the frames before it are solved and kept.
+1b. **The second pass over the refused laser frames** (:func:`_recover`; ``recover``, on): the tracker's map grows only
+   from positioned frames and in time order, so frames before it began (``not_initialized``) and a stretch it lost stay
+   refused although the finished map may hold their targets. When the first pass refused frames with a reason in
+   :data:`RETRY` (and the tracker did not fail and the joint solve ran): (a) *walks* into every stretch of refused
+   frames from the positioned frames on either side, each frame from the nearer side, by the same tracker (the same
+   matching, evidence, pose and map growth, :meth:`DotTracker.track_detections_from`) with the first pass's own
+   prediction: one step past the last frame positioned on that side, at the rate between it and the frame beside it
+   when that one is positioned too, never more (so the prediction waives the search's evidence only as in the first
+   pass); a side gives up after :data:`WALK_MAX_MISSES` frames in a row it cannot position. (b) *Map segments*, **off
+   by default** (``segments``): a stretch still refused (:data:`SEGMENT_MIN_FRAMES` or more) is tracked by a tracker of
+   its own; its map is matched to the scan's map by the search with its evidence and no prediction
+   (:meth:`DotTracker.join_match`; refused on a regular layout, and with fewer than :data:`SEGMENT_MIN_SHARED` shared
+   targets), and the join is verified on a copy by a joint solve with and without it (:data:`JOIN_CHI2_FACTOR`,
+   :data:`JOIN_CHI2_ADD`, :data:`JOIN_OUTLIER_ADD`, every frame of it placed). *Not validated*, hence off: no segment
+   was ever joined on a rendered recording; the verification does not see a join a fraction of a mm off (the review:
+   4 shared targets 9 mm from a line, the join 0.32 mm and 0.08 degree wrong, passed); its checks are not guarded by
+   tests that fail when they are removed. A segment not joined leaves its frames without a pose
+   (``segment_not_joined``, its cause in the warning). Walks (and segments) repeat while anything is positioned; then
+   one joint solve of all frames (the first one's result kept in ``solve_first``). *Any failure* in the second pass
+   gives the first pass's result back exactly (poses, reasons, map, solve: a copy is taken before it), said in a
+   warning and in ``second_pass["failed"]``. A frame the second pass positions is booked in ``recovered`` ("walk" or "segment") and counted in
+   ``report["dot_targets"]["laser_frames"]["second_pass"]``, with each segment (where, how many frames, joined or why
+   not); with ground truth its pose errors are given apart from the first pass's frames'. A recording whose first
+   pass refused nothing it may retry is not touched (its poses to the last digit as without the second pass).
+1c. **A pose too uncertain for the work carries no pose** (both passes, after the joint solve): how sure a frame's
+   pose is where the work is (:func:`ohs.track.dot_targets.view_sigma_mm`: the largest 1 sigma of points
+   ``view_depth_mm`` in front of the camera at the centre and the corners of the view), the larger of the tracker's
+   covariance and the joint solve's (the solve's alone is not honest when a target among few moved: the review's case,
+   0.5 mm off at 0.02 mm sigma), above ``DotParams.max_view_sigma_mm`` gives the reason ``pose_too_uncertain``
+   (counted, in the stretches and a warning). Frames on exactly three targets cannot check themselves (no redundancy
+   for a moved one among them): counted in ``laser_frames["on_three_targets"]``.
 2. **The dot frames are placed between the positioned laser frames** (:func:`place_dot_frames`) with the placing code
    of today's pass (:func:`ohs.track.pose_between.place_laser_frames`, the roles swapped: cubic through four where they
    follow one another evenly, else straight between two). Only positioned laser frames are given to it, so a refused
@@ -41,6 +72,7 @@ frames only.
 """
 from __future__ import annotations
 
+import copy
 import logging
 import math
 from collections import Counter
@@ -49,7 +81,7 @@ from typing import Any, Iterable, Sequence
 
 import numpy as np
 
-from ohs.track.dot_targets import DotParams, DotTracker
+from ohs.track.dot_targets import DotParams, DotTracker, view_sigma_mm
 from ohs.track.pose_between import PlacingParams, Placed, place_laser_frames
 from ohs.vision.targets import TargetParams
 
@@ -96,6 +128,11 @@ class DotPositions:
         self.solve_error: str | None = None
         self.tracker_error: str | None = None  # the laser frame (and exception) that stopped the tracker, if any
         self.ms: list[float] = []
+        self.recovered: dict[int, str] = {}  # row -> how the second pass positioned it ("walk" or "segment")
+        self.segments: list[dict] = []  # the second pass's map segments: where, how many frames, joined or why not
+        self.solve_first: Any = None  # the first joint solve's result, when the second pass solved again
+        self.second_pass_failed: str | None = None  # why the second pass failed (its result then dropped), if it did
+        self.view_sigma: dict[int, float] = {}  # row -> how sure its pose is where the work is (view_sigma_mm), mm
 
     def poses(self) -> dict[int, np.ndarray]:
         """Laser frame index -> ``T_wc`` of the frames that carry a pose."""
@@ -111,10 +148,12 @@ class DotPositions:
 
 
 def position_laser_frames(frames: Iterable[Any], pipe: Any, params: DotParams | None = None,
-                          target_params: TargetParams | None = None) -> DotPositions:
+                          target_params: TargetParams | None = None, recover: bool = True,
+                          segments: bool = False) -> DotPositions:
     """Position laser frames (raw :class:`ohs.types.StereoFrame`, in recording order) on the targets (module docstring,
     1). ``pipe``: the :class:`ohs.app.pipeline.FramePipeline` of the pass (its rectifier, ``K``, baseline and laser
-    lines: :meth:`FramePipeline.laser_frame` with ``keep_images``)."""
+    lines: :meth:`FramePipeline.laser_frame` with ``keep_images``). ``recover``: the second pass over the refused
+    frames (module docstring, 1b); ``segments``: its map segments (off: not validated, module docstring 1b)."""
     import time  # noqa: PLC0415
 
     out = DotPositions()
@@ -122,6 +161,7 @@ def position_laser_frames(frames: Iterable[Any], pipe: Any, params: DotParams | 
     out.tracker = trk
     stored: list[int] = []  # for each frame the tracker stored (in its frames list): our row
     dead: list[int] = []  # places in the tracker's frames list of a frame stored by a call that then failed
+    inputs: dict[int, tuple] = {}  # our row -> (left, right detections, laser points left, right, t): the second pass
     for frame in frames:
         k = len(out.index)
         if out.tracker_error is not None:  # the tracker failed on an earlier frame: no frame after it is positioned
@@ -138,7 +178,12 @@ def position_laser_frames(frames: Iterable[Any], pipe: Any, params: DotParams | 
         t0 = time.perf_counter()
         n_before = len(trk.frames)
         try:
-            res = trk.track(r.left_r, r.right_r, float(r.t), laser_uv(r.lines), laser_uv(r.lines_right))
+            lu_l, lu_r = laser_uv(r.lines), laser_uv(r.lines_right)
+            trk.last_detections = None
+            res = trk.track(r.left_r, r.right_r, float(r.t), lu_l, lu_r)
+            if (recover and trk.last_detections is not None and not res.ok
+                    and str(res.info.get("reason")) in RETRY):  # only what the second pass can use
+                inputs[k] = (*trk.last_detections, lu_l, lu_r, float(r.t))
         except Exception as exc:  # noqa: BLE001 - one frame's failure must not cost the scan (module docstring)
             # the map may hold part of this frame's update: the tracker is not trusted from here on
             out.tracker_error = f"{int(r.index)} ({type(exc).__name__}: {exc})"
@@ -166,32 +211,320 @@ def position_laser_frames(frames: Iterable[Any], pipe: Any, params: DotParams | 
             out.T_wc.append(None)
             out.reason.append(str(res.info.get("reason", "unknown")))
     gone = set(dead)
-    fr = [f for j, f in enumerate(trk.frames) if j not in gone]
-    if len(fr) != len(stored):  # the tracker stores exactly its accepted frames (dot_targets._store)
-        raise RuntimeError(f"dot targets: {len(fr)} stored frames for {len(stored)} accepted")
-    for j, k in enumerate(stored):  # a low-trust pose stays out of the joint solve
+    live = [j for j in range(len(trk.frames)) if j not in gone]
+    if len(live) != len(stored):  # the tracker stores exactly its accepted frames (dot_targets._store)
+        raise RuntimeError(f"dot targets: {len(live)} stored frames for {len(stored)} accepted")
+    slot = {k: live[j] for j, k in enumerate(stored)}  # our row -> its place in the tracker's frames list
+    for k, j in slot.items():  # a low-trust pose stays out of the joint solve
         if out.reason[k] == "ambiguous_resolved":
-            fr[j]["ok"] = False
+            trk.frames[j]["ok"] = False
     try:
         out.solve = trk.solve()
     except Exception as exc:  # noqa: BLE001 - the tracked poses stand, and the report says why
         out.solve_error = f"{type(exc).__name__}: {exc}"
+    inputs = {k: v for k, v in inputs.items() if out.reason[k] in RETRY}  # only what the second pass can use
+    retried = sum(1 for why in out.reason if why in RETRY)
+    if recover and out.solve is not None and out.tracker_error is None and inputs:
+        # the first pass's result as it is: any failure in the second pass gives it back exactly (module docstring, 1b)
+        snap = (copy.deepcopy(trk), list(out.reason), dict(slot), list(out.n_targets), out.solve)
+        try:
+            _recover(out, inputs, slot, params, target_params, segments)
+        except Exception as exc:  # noqa: BLE001 - the second pass must never cost the first pass's result
+            out.tracker, out.reason, out.n_targets, out.solve = snap[0], snap[1], snap[3], snap[4]
+            slot.clear()
+            slot.update(snap[2])
+            out.recovered, out.segments, out.solve_first = {}, [], None
+            out.second_pass_failed = f"{type(exc).__name__}: {exc}"
+            log.warning("positioning on targets: the second pass over the refused laser frames failed (%s); the first "
+                        "pass's result stands as it was", out.second_pass_failed)
+        trk = out.tracker
     if out.solve is None:
         log.warning("positioning on targets: the joint solve did not run (%s); the laser frames keep the tracker's "
                     "own poses, frame by frame", out.solve_error or "fewer than two positioned keyframes")
-    for j, k in enumerate(stored):
+    p = trk.params
+    size = trk.image_size if trk.image_size is not None else (int(2 * trk.K[0, 2] + 1), int(2 * trk.K[1, 2] + 1))
+    for k, j in sorted(slot.items()):
         if out.reason[k] is not None:
             continue
-        if out.solve is not None and fr[j].get("placed_by_solve") not in ("solved", "refit"):
+        f = trk.frames[j]
+        if out.solve is not None and f.get("placed_by_solve") not in ("solved", "refit"):
             # left at its pose from before the solve while the others moved to the solved map: not to the same trust
             out.reason[k] = "not_re_placed"
             continue
-        out.T_wc[k] = np.asarray(fr[j]["T_wc"], dtype=np.float64).copy()
+        # how sure the pose is where the work is, before and after the joint solve (the larger: module docstring, 1c)
+        s = view_sigma_mm(f.get("cov_track"), trk.K, size, p.view_depth_mm, p.view_share)
+        if out.solve is not None:
+            s = max(s, view_sigma_mm(f.get("cov"), trk.K, size, p.view_depth_mm, p.view_share))
+        out.view_sigma[k] = s
+        out.n_targets[k] = int(f.get("n_targets", out.n_targets[k]))
+        if not s <= p.max_view_sigma_mm:
+            out.reason[k] = "pose_too_uncertain"
+            continue
+        if p.refuse_three_targets and out.n_targets[k] <= 3 and f.get("cov_track") is not None and s > 0.0:
+            out.reason[k] = "on_three_targets"  # (not the map's first frame, the world: it has no covariance)
+            continue
+        out.T_wc[k] = np.asarray(f["T_wc"], dtype=np.float64).copy()
     n_left = sum(1 for why in out.reason if why == "not_re_placed")
     if n_left:
         log.warning("positioning on targets: %d laser frame(s) could not be placed again on the solved map and carry "
                     "no pose", n_left)
+    n_unsure = sum(1 for why in out.reason if why == "pose_too_uncertain")
+    if n_unsure:
+        log.warning("positioning on targets: %d laser frame(s) are placed less surely than %.3f mm where the work is "
+                    "and carry no pose", n_unsure, p.max_view_sigma_mm)
+    if out.recovered:
+        n_now = sum(1 for k in out.recovered if out.T_wc[k] is not None)
+        log.info("positioning on targets: the second pass positioned %d of the %d laser frames the first pass refused "
+                 "with a reason it tries again (%d by walking, %d in joined map segments)", n_now, retried,
+                 sum(1 for k, v in out.recovered.items() if v == "walk" and out.T_wc[k] is not None),
+                 sum(1 for k, v in out.recovered.items() if v == "segment" and out.T_wc[k] is not None))
     return out
+
+
+#: the tracker's refusals the second pass tries again (module docstring, 1b): not a low-trust pose, a frame without
+#: targets, or a frame after the tracker failed
+RETRY = frozenset({"not_initialized", "no_match", "not_enough_evidence", "not_enough_targets", "targets_in_a_line",
+                   "ambiguous", "high_reprojection", "behind_camera"})
+#: the reason of a laser frame positioned in a map segment of its own that could not be joined to the scan's map
+SEGMENT_NOT_JOINED = "segment_not_joined"
+#: a segment needs this many laser frames positioned in it before a join is tried
+SEGMENT_MIN_FRAMES = 3
+#: ... and a join this many targets shared by the segment and the scan's map
+SEGMENT_MIN_SHARED = 5
+#: a join is verified when the joint solve with the segment fits the observations about as well as without it:
+#: the reduced chi-square at most this factor (plus JOIN_CHI2_ADD) of the one without, the share of observations
+#: left out as outliers at most JOIN_OUTLIER_ADD more, and every frame of the segment placed by the solve
+JOIN_CHI2_FACTOR = 1.2
+JOIN_CHI2_ADD = 0.2
+JOIN_OUTLIER_ADD = 0.005
+
+
+def _recover(out: DotPositions, inputs: dict[int, tuple], slot: dict[int, int], params: DotParams | None,
+             target_params: TargetParams | None, segments: bool = False, max_rounds: int = 10) -> None:
+    """The second pass (module docstring, 1b): walks out from positioned frames (and, with ``segments``, map segments
+    of their own joined when verified), again while anything changes; then one joint solve of everything. Updates
+    ``out`` (reasons, ``recovered``, ``segments``, ``tracker``, ``solve``) and ``slot`` in place; may raise (the
+    caller then gives the first pass's result back)."""
+    tried: set[tuple[int, int]] = set()
+    changed = True
+    rounds = 0
+    while changed and rounds < max_rounds:
+        rounds += 1
+        changed = _walk_all(out, inputs, slot) > 0
+        if not segments:
+            continue
+        for run in _retry_runs(out, inputs):
+            key = (run[0], run[-1])
+            if key in tried or len(run) < SEGMENT_MIN_FRAMES:
+                continue
+            tried.add(key)
+            if _segment(out, inputs, slot, run, params, target_params):
+                changed = True
+                break  # the map grew: walk again before the next segment
+    if not out.recovered:
+        return
+    out.solve_first = out.solve
+    try:
+        out.solve = out.tracker.solve()
+        out.solve_error = None
+    except Exception as exc:  # noqa: BLE001 - as the first solve: the report says why
+        out.solve, out.solve_error = None, f"{type(exc).__name__}: {exc}"
+
+
+def _good(out: DotPositions, slot: dict[int, int], k: int) -> bool:
+    """A laser frame the second pass may walk from: positioned, and placed by the last joint solve (or after it)."""
+    if not (0 <= k < len(out.index) and k in slot and out.reason[k] is None):
+        return False
+    return out.tracker.frames[slot[k]].get("placed_by_solve", "after") in ("solved", "refit", "after")
+
+
+def _walkable(why: str | None) -> bool:
+    return why in RETRY or why == SEGMENT_NOT_JOINED
+
+
+def _accept(out: DotPositions, slot: dict[int, int], k: int, res: Any, j: int, how: str) -> bool:
+    """Book a frame the second pass's tracker accepted (stored at ``j`` in its frames). False for a low-trust pose."""
+    slot[k] = j
+    out.n_targets[k] = int(res.info.get("n_targets", 0))
+    if res.info.get("ambiguous_resolved"):
+        out.tracker.frames[j]["ok"] = False
+        out.reason[k] = "ambiguous_resolved"
+        return False
+    out.reason[k] = None
+    out.recovered[k] = how
+    return True
+
+
+#: a walk gives up after this many laser frames in a row it could not position. Meanwhile its prediction stays one step
+#: past the last frame it positioned, as the first pass's does past a refused frame (which never gives up)
+WALK_MAX_MISSES = 3
+
+
+def _walk_all(out: DotPositions, inputs: dict[int, tuple], slot: dict[int, int]) -> int:
+    """Walk into every stretch of refused laser frames from the positioned frames on either side of it, each frame from
+    the nearer side, with the first pass's prediction (:meth:`DotTracker.track_detections_from`): the last frame the
+    walk positioned on that side moved on one step at the rate between it and the frame beside it, when that frame is
+    positioned too (else the last frame's pose itself), never more than one step, whatever the time between; so the
+    prediction's waiver of the search's evidence (``match_to_map``: a pose within ``predict_gate_mm`` of the prediction)
+    is had under the first pass's conditions. A side gives up after :data:`WALK_MAX_MISSES` frames in a row it could not
+    position. Returns how many were positioned."""
+    trk = out.tracker
+    n = len(out.index)
+    got = 0
+    runs: list[list[int]] = []
+    cur: list[int] = []
+    for k in range(n):
+        if _walkable(out.reason[k]) and k in inputs:
+            cur.append(k)
+        elif cur:
+            runs.append(cur)
+            cur = []
+    if cur:
+        runs.append(cur)
+    for run in runs:
+        lo, hi = run[0] - 1, run[-1] + 1
+        front = {1: lo if _good(out, slot, lo) else None, -1: hi if _good(out, slot, hi) else None}
+        beside = {1: lo - 1 if front[1] is not None and _good(out, slot, lo - 1) else None,
+                  -1: hi + 1 if front[-1] is not None and _good(out, slot, hi + 1) else None}
+        misses = {1: 0, -1: 0}
+        todo = list(run)
+        while todo:
+            sides = [(todo[0] - front[1], 1)] if front[1] is not None and misses[1] < WALK_MAX_MISSES else []
+            if front[-1] is not None and misses[-1] < WALK_MAX_MISSES:
+                sides.append((front[-1] - todo[-1], -1))
+            if not sides:
+                break
+            _, step = min(sides)
+            k = todo.pop(0) if step == 1 else todo.pop()
+            dl, dr, ll, lr, t = inputs[k]
+            a1, a2 = front[step], beside[step]
+            T1 = trk.frames[slot[a1]]["T_wc"]
+            T2 = trk.frames[slot[a2]]["T_wc"] if a2 is not None else None
+            n0 = len(trk.frames)
+            res = trk.track_detections_from(dl, dr, T1, T2, t, ll, lr)
+            if res.ok and len(trk.frames) != n0 + 1:
+                raise RuntimeError("dot targets: an accepted frame was not stored")
+            if not res.ok or not _accept(out, slot, k, res, n0, "walk"):
+                if not res.ok:
+                    out.reason[k] = str(res.info.get("reason", "unknown"))
+                misses[step] += 1
+                continue
+            got += 1
+            misses[step] = 0
+            beside[step] = a1 if abs(k - a1) == 1 else None
+            front[step] = k
+    return got
+
+
+def _retry_runs(out: DotPositions, inputs: dict[int, tuple]) -> list[list[int]]:
+    """Stretches of laser frames in a row refused with a reason the second pass tries again."""
+    runs: list[list[int]] = []
+    cur: list[int] = []
+    for k in range(len(out.index)):
+        if out.reason[k] in RETRY and k in inputs:
+            cur.append(k)
+        elif cur:
+            runs.append(cur)
+            cur = []
+    if cur:
+        runs.append(cur)
+    return runs
+
+
+def _segment(out: DotPositions, inputs: dict[int, tuple], slot: dict[int, int], run: list[int],
+             params: DotParams | None, target_params: TargetParams | None) -> bool:
+    """A map segment of its own on a refused stretch (a tracker of its own: forward through the stretch, then back from
+    its first positioned frame), joined to the scan's map when the match of their targets is found with the evidence of
+    a search, unambiguous, and verified by a joint solve. True when joined (the scan's tracker then holds it)."""
+    main = out.tracker
+    seg = DotTracker(main.K, main.baseline, params, target_params, image_size=main.image_size)
+    sslot: dict[int, int] = {}
+    info: dict[str, Any] = {"from_index": int(out.index[run[0]]), "to_index": int(out.index[run[-1]]),
+                            "laser_frames": len(run)}
+    for k in run:
+        dl, dr, ll, lr, t = inputs[k]
+        n0 = len(seg.frames)
+        res = seg.track_detections(dl, dr, t, ll, lr)
+        if res.ok and len(seg.frames) == n0 + 1:
+            if res.info.get("ambiguous_resolved"):
+                seg.frames[n0]["ok"] = False
+            else:
+                sslot[k] = n0
+    if sslot:  # back from the segment's first positioned frame (frames before its map began)
+        k = min(sslot) - 1
+        while k >= run[0] and k + 1 in sslot:
+            dl, dr, ll, lr, t = inputs[k]
+            n0 = len(seg.frames)
+            T_prev = seg.frames[sslot[k + 2]]["T_wc"] if k + 2 in sslot else None
+            res = seg.track_detections_from(dl, dr, seg.frames[sslot[k + 1]]["T_wc"], T_prev, t, ll, lr)
+            if not res.ok or len(seg.frames) != n0 + 1 or res.info.get("ambiguous_resolved"):
+                if res.ok and len(seg.frames) == n0 + 1:
+                    seg.frames[n0]["ok"] = False
+                break
+            sslot[k] = n0
+            k -= 1
+    info["positioned_in_segment"] = len(sslot)
+    info["targets"] = len(seg.map)
+    joined = False
+    why = None
+    if len(sslot) < SEGMENT_MIN_FRAMES:
+        why = "too_few_frames"
+    else:
+        try:
+            seg.solve()
+            mm, shared = main.join_match(seg)
+        except Exception as exc:  # noqa: BLE001 - a segment that fails is left out, said why
+            mm, shared, why = None, {}, f"error ({type(exc).__name__}: {exc})"
+        if mm is not None:
+            info.update({"shared_targets": len(shared), "join": mm.reason or "found", "join_rms_mm": mm.rms_mm,
+                         "join_chance": mm.chance})
+            if not mm.ok:
+                why = f"no_join ({mm.reason})"
+            elif len(shared) < SEGMENT_MIN_SHARED:
+                why = f"no_join (too_few_shared_targets: {len(shared)} of {SEGMENT_MIN_SHARED})"
+            else:
+                why = _verify_join(main, seg, mm, shared, sslot, out, slot, info)
+                joined = why is None
+    info["joined"] = joined
+    info["why_not"] = why
+    out.segments.append(info)
+    if not joined:
+        for k in sslot:
+            out.reason[k] = SEGMENT_NOT_JOINED
+        log.info("positioning on targets: a map segment of %d laser frames (%d to %d) was not joined: %s", len(sslot),
+                 info["from_index"], info["to_index"], why)
+    return joined
+
+
+def _verify_join(main: DotTracker, seg: DotTracker, mm: Any, shared: dict[int, int], sslot: dict[int, int],
+                 out: DotPositions, slot: dict[int, int], info: dict) -> str | None:
+    """Join a segment on a copy of the scan's tracker and solve both with and without it; adopt the copy when the
+    join is verified (:data:`JOIN_CHI2_FACTOR` and the rest). Returns None when joined, else why not."""
+    base = copy.deepcopy(main)
+    r0 = base.solve()
+    trial = copy.deepcopy(main)
+    idx = trial.absorb(seg, mm.T_wc, shared)
+    r1 = trial.solve()
+    if r0 is None or r1 is None:
+        return "not_verified (no joint solve)"
+    sh0 = float(np.count_nonzero(r0.outliers)) / max(int(r0.n_obs), 1)
+    sh1 = float(np.count_nonzero(r1.outliers)) / max(int(r1.n_obs), 1)
+    info.update({"chi2_red_without": float(r0.chi2_red), "chi2_red_with": float(r1.chi2_red),
+                 "outlier_share_without": sh0, "outlier_share_with": sh1})
+    placed = all(trial.frames[idx[j]].get("placed_by_solve") in ("solved", "refit") for j in sslot.values())
+    if r1.chi2_red > JOIN_CHI2_FACTOR * r0.chi2_red + JOIN_CHI2_ADD:
+        return "not_verified (the joint solve fits worse with it)"
+    if sh1 > sh0 + JOIN_OUTLIER_ADD:
+        return "not_verified (more observations left out with it)"
+    if not placed:
+        return "not_verified (frames of it not placed by the joint solve)"
+    out.tracker = trial
+    for k, j in sslot.items():
+        slot[k] = idx[j]
+        out.reason[k] = None
+        out.recovered[k] = "segment"
+        out.n_targets[k] = len({o[0] for o in trial.frames[idx[j]]["obs"]})
+    return None
 
 
 def place_dot_frames(dots: Sequence[tuple[int, float]], pos: DotPositions, *, cuts: Sequence[tuple[float, float]] = (),
@@ -275,13 +608,32 @@ def dot_report(pos: DotPositions, placed: list[Placed], dots: Sequence[tuple[int
         "targets": {"in_map": len(trk.map) if trk is not None else 0,
                     "moved": len(trk.moved) if trk is not None else 0,
                     "moved_ids": sorted(int(i) for i in trk.moved) if trk is not None else [],
+                    "replaced": len(trk.replaced) if trk is not None else 0,
+                    "replaced_ids": sorted(int(i) for i in trk.replaced) if trk is not None else [],
+                    # views left out as cut in one eye: events (a target, a frame) and the targets they were of
+                    "one_eye_off_events": len(trk.one_eye_off) if trk is not None else 0,
+                    "one_eye_off_targets": len({int(e[1]) for e in trk.one_eye_off}) if trk is not None else 0,
                     "merged": len(trk.merged) if trk is not None else 0,
                     "in_view_per_positioned_frame": _stats(n_in_view)},
         "laser_frames": {"tracked": len(pos.index), "positioned": int(sum(ok)),
                          "refused": {k: int(v) for k, v in sorted(refused.items())},
                          "ambiguous_resolved": int(refused.get("ambiguous_resolved", 0)),
                          "stretches_without_pose": runs,
-                         "ms_per_frame": _stats(pos.ms)},
+                         "ms_per_frame": _stats(pos.ms),
+                         "second_pass": {
+                             "positioned": {"walk": sum(1 for k, v in pos.recovered.items() if v == "walk" and ok[k]),
+                                            "segment": sum(1 for k, v in pos.recovered.items()
+                                                           if v == "segment" and ok[k])},
+                             "positioned_index": sorted(int(pos.index[k]) for k in pos.recovered if ok[k]),
+                             "segments": list(pos.segments),
+                             "first_joint_solve_rms_px": (float(pos.solve_first.rms_px) if pos.solve_first is not None
+                                                          else None),
+                             "failed": pos.second_pass_failed},
+                         # how sure each positioned pose is where the work is (view_sigma_mm), against the bound;
+                         # frames on exactly three targets cannot check themselves (a moved one among them)
+                         "view_sigma_mm": {**_stats(s for k, s in pos.view_sigma.items() if ok[k]),
+                                           "bound": float((trk.params if trk is not None else DotParams()).max_view_sigma_mm)},
+                         "on_three_targets": sum(1 for k in range(len(ok)) if ok[k] and pos.n_targets[k] == 3)},
         "joint_solve": solve,
         "dot_frames": {"candidates": len(dots), "placed": int(sum(p.T_wc is not None for p in placed)),
                        "left_out": {k: int(v) for k, v in sorted(left.items())},
@@ -318,6 +670,19 @@ def dot_report(pos: DotPositions, placed: list[Placed], dots: Sequence[tuple[int
         n_after = sum(1 for r in pos.reason if r == "after_tracker_error")
         warnings.append(f"Positioning on targets: the target tracker failed on laser frame {pos.tracker_error}; that "
                         f"frame and the {n_after} laser frame(s) after it carry no pose.")
+    n_seg = refused.get(SEGMENT_NOT_JOINED, 0)
+    if n_seg:
+        why = "; ".join(sorted({str(s["why_not"]) for s in pos.segments if not s["joined"] and s.get("positioned_in_segment")}))
+        warnings.append(f"Positioning on targets: {n_seg} laser frame(s) were positioned on the targets among themselves "
+                        f"but could not be joined to the rest of the scan ({why}): they carry no pose.")
+    if pos.second_pass_failed:
+        warnings.append("Positioning on targets: the second pass over the refused laser frames failed "
+                        f"({pos.second_pass_failed}); the first pass's result stands as it was.")
+    n_unsure = refused.get("pose_too_uncertain", 0)
+    if n_unsure:
+        b = float((trk.params if trk is not None else DotParams()).max_view_sigma_mm)
+        warnings.append(f"Positioning on targets: {n_unsure} laser frame(s) were placed less surely than {b:g} mm where "
+                        "the work is (too few targets, or targets nearly in a line): they carry no pose.")
     n_nr = refused.get("not_re_placed", 0)
     if n_nr:
         warnings.append(f"Positioning on targets: {n_nr} laser frame(s) could not be placed again on the solved map "
@@ -325,6 +690,10 @@ def dot_report(pos: DotPositions, placed: list[Placed], dots: Sequence[tuple[int
     if trk is not None and trk.moved:
         warnings.append(f"Positioning on targets: {len(trk.moved)} target(s) moved during the scan and were left out "
                         "of the map from then on.")
+    if trk is not None and trk.replaced:
+        warnings.append(f"Positioning on targets: {len(trk.replaced)} target(s) were seen off their place, and the views "
+                        "their place was made from disagreed with each other: they were placed again (a place first "
+                        "taken from views partly hidden in one camera, or a target that moved).")
     return block, warnings
 
 
@@ -376,13 +745,18 @@ def _truth(pos: DotPositions, placed: list[Placed], gt: dict[int, np.ndarray]) -
     A_inv = invert_se3(A)
     el = [pose_error(A_inv @ gt[i], T) for i, T in las]
     ed = [pose_error(A_inv @ gt[p.index], p.T_wc) for p in placed if p.T_wc is not None and p.index in gt]
+    second = {int(pos.index[k]) for k in pos.recovered}
 
     def st(e):
         return {"n": len(e), "rot_deg": _stats(x[0] for x in e), "trans_mm": _stats(x[1] for x in e)}
 
-    return {"aligned_by": "rigid fit of the positioned laser frames (camera centres and points 250 mm ahead)",
-            "laser_frames": st(el),
-            "dot_frames": st(ed)}
+    out = {"aligned_by": "rigid fit of the positioned laser frames (camera centres and points 250 mm ahead)",
+           "laser_frames": st(el),
+           "dot_frames": st(ed)}
+    if second:
+        out["laser_frames_first_pass"] = st([e for (i, _), e in zip(las, el) if i not in second])
+        out["laser_frames_second_pass"] = st([e for (i, _), e in zip(las, el) if i in second])
+    return out
 
 
 def _rigid(A: np.ndarray, B: np.ndarray) -> np.ndarray:
@@ -415,4 +789,5 @@ def target_map_json(pos: DotPositions) -> dict:
             "solved": sol is not None, "camera_spacing_mm": float(trk.baseline),
             "camera_spacing_calibration_mm": float(trk.baseline_calibration),
             "targets": tg, "moved": sorted(int(i) for i in trk.moved),
+            "replaced": sorted(int(i) for i in trk.replaced),
             "merged": [[int(a), int(b)] for a, b in trk.merged]}

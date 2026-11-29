@@ -468,6 +468,419 @@ def test_no_targets_at_all_is_refused_and_leaves_no_folder(rec, tmp_path):
     assert (tmp_path / "mine").is_dir()
 
 
+# --------------------------------------------------------------------------- the second pass (x23e), synthetic
+def _sim_pass(monkeypatch, C, Nn, poses, edit=None, recover=True, seed=0, params=None, **kw):
+    """The laser frames' positioning (the real ``position_laser_frames``) on simulated detections of targets ``C``
+    (normals ``Nn``) seen from ``poses`` (``simulate_detections``: 1280 x 800, 0.015 px); ``edit(k, dl, dr, il, ir)``
+    may change frame ``k``'s detections. Returns the positions and the report's block (truth: ``poses``)."""
+    from types import SimpleNamespace  # noqa: PLC0415
+
+    from test_track_dot_targets import SIG, B as BS, K as KS  # noqa: PLC0415
+
+    from ohs.track import dot_targets as dt  # noqa: PLC0415
+
+    rng = np.random.default_rng(seed)
+    dets = {}
+    for k, T in enumerate(poses):
+        dl, dr, il, ir = dt.simulate_detections(C, Nn, 6.0, T, KS, BS, sigma_px=SIG, rng=rng)
+        if edit is not None:
+            dl, dr = edit(k, dl, dr, il, ir)
+        dets[2 * k + 1] = (dl, dr)
+    monkeypatch.setattr(dt.DotTracker, "detect", lambda self, left, right, T_pred=None: (*dets[int(left)], "full"))
+
+    def laser_frame(f, keep_images=False):
+        return SimpleNamespace(index=f.index, t=f.t_host, laser_points=None, left_r=f.index, right_r=f.index,
+                               lines=None, lines_right=None)
+
+    pipe = SimpleNamespace(K=KS, baseline=BS, image_size=(1280, 800), laser_frame=laser_frame)
+    frames = [SimpleNamespace(index=2 * k + 1, t_host=(2 * k + 1) / 60.0) for k in range(len(poses))]
+    pos = dot_pass.position_laser_frames(frames, pipe, params, recover=recover, **kw)
+    gt = {2 * k + 1: T for k, T in enumerate(poses)}
+    block, warns = dot_pass.dot_report(pos, [], [], float("inf"), params, None, gt)
+    lf = block["laser_frames"]
+    assert lf["tracked"] == lf["positioned"] + sum(lf["refused"].values())  # every frame counted once
+    assert sum(r["frames"] for r in lf["stretches_without_pose"]) == sum(lf["refused"].values())
+    return pos, block, warns
+
+
+def _only(det, ids, keep):
+    """The detections of the targets in ``keep`` (``ids``: each detection's target)."""
+    from ohs.vision.targets import TargetDetections  # noqa: PLC0415
+
+    m = np.isin(ids, list(keep))
+    return TargetDetections(det.uv[m], det.axes[m], det.angle[m], det.sigma_px[m], det.peak[m], det.saturated[m],
+                            det.ring[m], det.fit_rms_px[m])
+
+
+def _errors(pos, poses):
+    """Per positioned laser frame (row): the pose error (deg, mm) against the truth, the estimated world fitted to the
+    true one as ``dot_report`` does."""
+    from ohs.geometry import invert_se3, pose_error  # noqa: PLC0415
+
+    las = [(k, T) for k, T in enumerate(pos.T_wc) if T is not None]
+    A = dot_pass._rigid(np.array([T[:3, 3] + z * T[:3, 2] for _, T in las for z in (0.0, 250.0)]),
+                        np.array([poses[k][:3, 3] + z * poses[k][:3, 2] for k, _ in las for z in (0.0, 250.0)]))
+    return {k: pose_error(invert_se3(A) @ poses[k], T) for k, T in las}
+
+
+def _seen_in_both(C, Nn, poses):
+    from test_track_dot_targets import B as BS, K as KS  # noqa: PLC0415
+
+    from ohs.track.dot_targets import simulate_detections  # noqa: PLC0415
+
+    out = []
+    for T in poses:
+        _, _, il, ir = simulate_detections(C, Nn, 6.0, T, KS, BS, sigma_px=0.0)
+        out.append(set(np.intersect1d(il, ir).tolist()))
+    return out
+
+
+def _three_spread(C, ids):
+    """Three of ``ids`` far apart (the largest triangle)."""
+    import itertools  # noqa: PLC0415
+
+    ids = sorted(ids)
+    best = max(itertools.combinations(ids, 3),
+               key=lambda t: np.linalg.norm(np.cross(C[t[1]] - C[t[0]], C[t[2]] - C[t[0]])))
+    return set(best)
+
+
+def test_frames_before_the_map_began_are_positioned_afterwards(monkeypatch):
+    """The first 8 laser frames see 3 targets (the map begins at 4): refused as ``not_initialized`` in time order;
+    the second pass walks back from the first positioned frame and positions all 8 against the map (measured: 0.056 mm,
+    0.012 degree at most; the frames with 10 or more targets 0.016 mm: three targets fix a pose less well, task 3)."""
+    from test_track_dot_targets import sweep, table  # noqa: PLC0415
+
+    C, Nn = table(3)
+    poses = sweep(30, -150.0, 150.0)
+    seen = _seen_in_both(C, Nn, poses)
+    three = _three_spread(C, set.intersection(*seen[:9]))
+
+    def edit(k, dl, dr, il, ir):
+        return (_only(dl, il, three), _only(dr, ir, three)) if k < 8 else (dl, dr)
+
+    from ohs.track.dot_targets import DotParams  # noqa: PLC0415
+
+    pos0, b0, _ = _sim_pass(monkeypatch, C, Nn, poses, edit, recover=False)
+    assert b0["laser_frames"]["refused"] == {"not_initialized": 8}
+    # by default a pose on exactly three targets is refused (x23e review, M1): the 8 frames walked are, and counted
+    _, bd, _ = _sim_pass(monkeypatch, C, Nn, poses, edit)
+    assert bd["laser_frames"]["refused"] == {"on_three_targets": 8}, bd["laser_frames"]["refused"]
+    # the walk itself, with such poses allowed
+    pos, b, _ = _sim_pass(monkeypatch, C, Nn, poses, edit, params=DotParams(refuse_three_targets=False))
+    lf = b["laser_frames"]
+    assert lf["positioned"] == 30 and lf["refused"] == {}, lf
+    assert lf["on_three_targets"] == 8
+    assert lf["second_pass"]["positioned"] == {"walk": 8, "segment": 0}
+    assert lf["second_pass"]["positioned_index"] == [2 * k + 1 for k in range(8)]
+    e = _errors(pos, poses)
+    assert max(e[k][1] for k in range(8)) < 0.1 and max(e[k][0] for k in range(8)) < 0.02, e
+    assert max(e[k][1] for k in range(8, 30)) < 0.03 and max(e[k][0] for k in range(8, 30)) < 0.01, e
+    g = b["ground_truth"]
+    assert g["laser_frames_second_pass"]["n"] == 8 and g["laser_frames_first_pass"]["n"] == 22
+
+
+@pytest.mark.parametrize("case", ["regular_grid", "nearly_in_a_line", "moved_target"])
+def test_the_second_pass_never_places_a_frame_badly(monkeypatch, case):
+    """The nasty cases of the second pass: the first 8 laser frames see 3 targets (refused in time order) that are
+    corners of a regular grid (a shift by one pitch fits as well), or nearly in a line (a triangle 4 mm high), or one
+    of which was moved 1.5 mm after them (its map place is where later frames see it). Whatever the second pass
+    positions is within 0.1 mm and 0.02 degree of the truth (three targets: 0.057 mm is the pose's own spread, task 3);
+    what it cannot tell is refused and counted. (A regular grid over the whole table is not used: there the first
+    pass itself, unchanged, gives frames of two worlds a pose, x23e NOTES.)"""
+    from test_track_dot_targets import sweep, table  # noqa: PLC0415
+
+    poses = sweep(30, -150.0, 150.0)
+    C, Nn = table(3)
+    if case == "regular_grid":  # a regular grid where the scan begins, the scattered targets beyond it
+        gx, gy = np.meshgrid(np.arange(-400.0, -99.0, 50.0), np.arange(-300.0, 301.0, 50.0))
+        C = np.vstack([np.c_[gx.ravel(), gy.ravel(), np.zeros(gx.size)], C[C[:, 0] > -60.0]])
+        Nn = np.tile([0.0, 0.0, 1.0], (len(C), 1))
+    seen = _seen_in_both(C, Nn, poses)
+    common = set.intersection(*seen[:9])
+    if case == "regular_grid":  # an L of three grid neighbours
+        a = min(common, key=lambda i: np.linalg.norm(C[i, :2] - C[sorted(common)].mean(0)[:2]))
+        three = {a} | {j for j in common if np.isclose(np.linalg.norm(C[j] - C[a]), 50.0)
+                       and (np.isclose(C[j, 0], C[a, 0]) or np.isclose(C[j, 1], C[a, 1]))}
+        three = set(sorted(three)[:3])
+    elif case == "nearly_in_a_line":
+        a, b = sorted(common, key=lambda i: C[i, 0])[0], sorted(common, key=lambda i: C[i, 0])[-1]
+        mid = 0.5 * (C[a] + C[b]) + np.array([0.0, 4.0, 0.0])
+        C = np.vstack([C, mid])
+        Nn = np.vstack([Nn, [0.0, 0.0, 1.0]])
+        three = {a, b, len(C) - 1}
+        seen = _seen_in_both(C, Nn, poses)
+    else:
+        three = _three_spread(C, common)
+    assert len(three) == 3
+    C_early = C.copy()
+    if case == "moved_target":  # where the first frames saw it: 1.5 mm off the place every later frame sees
+        C_early[sorted(three)[0]] += [1.5, 0.0, 0.0]
+    from test_track_dot_targets import B as BS, K as KS  # noqa: PLC0415
+
+    from ohs.track.dot_targets import simulate_detections  # noqa: PLC0415
+
+    rng = np.random.default_rng(5)
+
+    def edit(k, dl, dr, il, ir):
+        if k >= 8:
+            return dl, dr
+        dl, dr, il, ir = simulate_detections(C_early, Nn, 6.0, poses[k], KS, BS, sigma_px=0.015, rng=rng)
+        return _only(dl, il, three), _only(dr, ir, three)
+
+    pos, b, _ = _sim_pass(monkeypatch, C, Nn, poses, edit)
+    lf = b["laser_frames"]
+    e = _errors(pos, poses)
+    assert all(err[1] < 0.1 and err[0] < 0.02 for err in e.values()), (case, e, lf)
+    assert lf["positioned"] >= 22, lf
+    if case == "nearly_in_a_line":
+        assert lf["second_pass"]["positioned"]["walk"] == 0 and set(lf["refused"]) <= {"targets_in_a_line",
+                                                                                        "not_initialized"}, lf
+    if case == "moved_target":  # two good targets left: never a pose
+        assert lf["second_pass"]["positioned"]["walk"] == 0, lf
+    if case == "regular_grid":
+        # the corners of a grid patch: the prediction chooses (low trust) or the search refuses. This covers the second
+        # pass beside a small grid patch whose first pass is right; it does NOT cover a scan over a grid accurate to
+        # under 0.1 mm, where the first pass itself gives frames of several worlds a pose (the coordinator plans
+        # that as its own task; x23e NOTES)
+        assert lf["second_pass"]["positioned"]["walk"] == 0, lf
+        assert set(lf["refused"]) <= {"ambiguous_resolved", "ambiguous", "not_initialized"}, lf
+
+
+def test_a_segment_that_shares_no_targets_is_refused_and_counted(monkeypatch):
+    """The scan leaves the targets' map for another part of the table and comes back: the frames in between see only
+    targets not in the map (``no_match`` in time order). The second pass builds them a map segment of their own, which
+    shares no target with the scan's map: the join is refused, its frames carry no pose (``segment_not_joined``,
+    counted, warned), every other frame keeps its pose."""
+    from test_track_dot_targets import look_at, table  # noqa: PLC0415
+
+    C, Nn = table(3, half=(900.0, 300.0))
+    poses = []
+    for k in range(30):
+        x = (-500.0 + 8.0 * k) if (k < 10 or k >= 20) else (400.0 + 8.0 * (k - 10))
+        poses.append(look_at([x, -60.0, 240.0], [0.8 * x, 0.0, 0.0]))
+    pos0, b0, _ = _sim_pass(monkeypatch, C, Nn, poses, recover=False)
+    r0 = b0["laser_frames"]["refused"]
+    assert sum(r0.values()) == 10 and set(r0) <= {"no_match", "not_enough_evidence"}, r0
+    pos_off, b_off, _ = _sim_pass(monkeypatch, C, Nn, poses)  # segments are off by default: first-pass reasons
+    ro = b_off["laser_frames"]["refused"]
+    assert sum(ro.values()) == 10 and dot_pass.SEGMENT_NOT_JOINED not in ro, ro
+    assert b_off["laser_frames"]["second_pass"]["segments"] == []
+    pos, b, warns = _sim_pass(monkeypatch, C, Nn, poses, segments=True)
+    lf = b["laser_frames"]
+    assert lf["refused"].get(dot_pass.SEGMENT_NOT_JOINED, 0) >= 3 and lf["positioned"] == 20, lf
+    (seg,) = [s for s in lf["second_pass"]["segments"] if s["positioned_in_segment"] >= 3]
+    assert seg["joined"] is False and seg["why_not"].startswith("no_join"), seg
+    assert any("could not be joined to the rest of the scan" in w and seg["why_not"] in w for w in warns), warns
+    e = _errors(pos, poses)
+    assert all(err[1] < 0.05 for err in e.values())
+
+
+def test_a_segment_is_joined_when_the_scan_comes_by_its_targets_later(monkeypatch):
+    """Frames 12 to 19 see a part of the table the map does not hold yet, with two frames on either side that see
+    two targets only. The scan comes by that part later (frames 22 to 29), so the map holds their targets in the end.
+    With the walks switched off (here they find these frames by the search, as the tracker would), the second pass
+    tracks them as a map segment of their own and joins it (the search's evidence, verified by a joint solve): all 8
+    positioned, within 0.05 mm and 0.01 degree."""
+    from test_track_dot_targets import look_at, table  # noqa: PLC0415
+
+    C, Nn = table(3, half=(800.0, 300.0))
+    xs = ([-300.0 + 8.0 * k for k in range(10)] + [-200.0, -100.0] + [300.0 + 8.0 * k for k in range(8)]
+          + [200.0, 100.0] + [-300.0 + 85.0 * k for k in range(8)])
+    poses = [look_at([x, -60.0, 240.0], [0.8 * x, 0.0, 0.0]) for x in xs]
+
+    def edit(k, dl, dr, il, ir):
+        if k in (10, 11, 20, 21):
+            two = set(np.intersect1d(il, ir)[:2].tolist())
+            return _only(dl, il, two), _only(dr, ir, two)
+        return dl, dr
+
+    pos0, b0, _ = _sim_pass(monkeypatch, C, Nn, poses, edit, recover=False)
+    assert b0["laser_frames"]["positioned"] == 18, b0["laser_frames"]["refused"]
+    monkeypatch.setattr(dot_pass, "_walk_all", lambda *a: 0)
+    pos, b, _ = _sim_pass(monkeypatch, C, Nn, poses, edit, segments=True)
+    lf = b["laser_frames"]
+    assert lf["positioned"] == 26 and lf["refused"] == {"not_enough_targets": 4}, lf
+    assert lf["second_pass"]["positioned"] == {"walk": 0, "segment": 8}, lf["second_pass"]
+    (seg,) = [s for s in lf["second_pass"]["segments"] if s["joined"]]
+    assert seg["positioned_in_segment"] == 8 and seg["shared_targets"] >= 4, seg
+    e = _errors(pos, poses)
+    assert all(err[1] < 0.05 and err[0] < 0.01 for err in e.values()), e
+
+
+# --------------------------------------------------------------------------- the review's mends (x23e, M1 to M5)
+def _three_ok():
+    from ohs.track.dot_targets import DotParams  # noqa: PLC0415
+
+    return DotParams(refuse_three_targets=False)
+
+
+#: the walk's own tests run on frames of three targets: with such poses allowed (by default they are refused)
+_THREE_OK = _three_ok()
+
+
+def _three_early(case, n_early=8, nf=30):
+    """The review's cases: the first ``n_early`` frames see 3 targets: nearly in a line (``line<h>``: the third ``h``
+    mm off the line between two 330 mm apart), or spread with one seen ``m`` mm off the place later frames see it
+    (``moved<m>``), or spread (``spread``). Returns (C, Nn, poses, edit)."""
+    from test_track_dot_targets import B as BS, K as KS, sweep, table  # noqa: PLC0415
+
+    from ohs.track.dot_targets import simulate_detections  # noqa: PLC0415
+
+    poses = sweep(nf, -150.0, 150.0)
+    C, Nn = table(3)
+    common = set.intersection(*_seen_in_both(C, Nn, poses)[:n_early + 1])
+    if case.startswith("line"):
+        a, b = sorted(common, key=lambda i: C[i, 0])[0], sorted(common, key=lambda i: C[i, 0])[-1]
+        C = np.vstack([C, 0.5 * (C[a] + C[b]) + [0.0, float(case[4:]), 0.0]])
+        Nn = np.vstack([Nn, [0.0, 0.0, 1.0]])
+        three = {a, b, len(C) - 1}
+    else:
+        three = _three_spread(C, common)
+    C_early = C.copy()
+    if case.startswith("movedz"):  # out of the targets' plane: the three stay congruent, nothing in the frame shows it
+        C_early[sorted(three)[0]] += [0.0, 0.0, float(case[6:])]
+    elif case.startswith("moved"):
+        C_early[sorted(three)[0]] += [float(case[5:]), 0.0, 0.0]
+    rng = np.random.default_rng(5)
+
+    def edit(k, dl, dr, il, ir):
+        if k >= n_early:
+            return dl, dr
+        dl, dr, il, ir = simulate_detections(C_early, Nn, 6.0, poses[k], KS, BS, sigma_px=0.015, rng=rng)
+        return _only(dl, il, three), _only(dr, ir, three)
+
+    return C, Nn, poses, edit
+
+
+@pytest.mark.parametrize("case", ["line9", "line12", "line20", "moved0.3"])
+def test_no_pose_too_uncertain_for_the_work_is_given(monkeypatch, case):
+    """The review's M1: frames on 3 targets nearly in a line (a triangle 9, 12 or 20 mm high, over the 8 mm gate) or
+    with one of them 0.3 mm off its place (inside the match's tolerance) were given poses 0.4 to 1.6 mm wrong. A frame
+    whose pose, mapped to points 250 mm in front of the camera across the view, is less sure than
+    ``DotParams.max_view_sigma_mm`` carries no pose (``pose_too_uncertain``, counted): no frame kept is more than 0.2 mm
+    or 0.05 degree off, and the frames on exactly three targets are counted."""
+    C, Nn, poses, edit = _three_early(case)
+    pos, b, warns = _sim_pass(monkeypatch, C, Nn, poses, edit)
+    lf = b["laser_frames"]
+    e = _errors(pos, poses)
+    assert all(err[1] < 0.2 and err[0] < 0.05 for err in e.values()), (case, {k: v for k, v in e.items() if k < 8})
+    assert lf["positioned"] >= 22 and lf["refused"].get("pose_too_uncertain", 0) >= 1, lf
+    assert "on_three_targets" in lf
+
+
+def test_the_gate_takes_the_trackers_covariance_too(monkeypatch):
+    """With poses on three targets allowed, one of them 0.3 mm off its place along their plane: after the joint solve
+    the frames' covariance is small (0.02 to 0.03 mm) though they are 0.5 to 0.7 mm off; the tracker's covariance
+    (0.12 to 7 mm) is what refuses them (x23e cov_honest.py). No frame kept more than 0.2 mm off."""
+    C, Nn, poses, edit = _three_early("moved0.3")
+    pos, b, _ = _sim_pass(monkeypatch, C, Nn, poses, edit, params=_THREE_OK)
+    e = _errors(pos, poses)
+    assert all(err[1] < 0.2 for err in e.values()), {k: v for k, v in e.items() if k < 8}
+    assert b["laser_frames"]["refused"].get("pose_too_uncertain", 0) >= 6, b["laser_frames"]
+
+
+def test_a_target_moved_out_of_the_plane_of_three_is_not_seen_by_the_gate(monkeypatch):
+    """What the gate cannot do (the review's M1, measured): one of the 3 targets 0.3 mm off its place across their plane
+    leaves them congruent, so the frame's pose tilts unseen and passes the gate (here 0.2 to 0.27 mm off; the bound
+    on such a frame is about the move itself). Such frames are counted (``on_three_targets``) when allowed
+    (``DotParams(refuse_three_targets=False)``); by default they carry no pose and no frame kept is more than 0.05 mm
+    off."""
+    C, Nn, poses, edit = _three_early("movedz0.3")
+    pos, b, _ = _sim_pass(monkeypatch, C, Nn, poses, edit, params=_THREE_OK)
+    lf = b["laser_frames"]
+    assert lf["on_three_targets"] >= 6, lf
+    e = _errors(pos, poses)
+    assert max(e[k][1] for k in range(8) if k in e) < 0.4  # the bound on a move of 0.3 mm, about the move itself
+    pos, b, _ = _sim_pass(monkeypatch, C, Nn, poses, edit)
+    lf = b["laser_frames"]
+    assert lf["refused"].get("on_three_targets", 0) >= 6 and lf["on_three_targets"] == 0, lf
+    e = _errors(pos, poses)
+    assert all(err[1] < 0.05 for err in e.values()), e
+
+
+def test_a_failing_second_pass_leaves_the_first_pass_as_it_was(monkeypatch):
+    """The review's M2: anything raised in the second pass (here a singular matrix in a walk) leaves the first pass's
+    result exactly (poses, reasons, map, solve), with a warning and the report saying why."""
+    from ohs.track import dot_targets as dt  # noqa: PLC0415
+
+    C, Nn, poses, edit = _three_early("spread")
+    pos0, b0, _ = _sim_pass(monkeypatch, C, Nn, poses, edit, recover=False)
+
+    def boom(self, *a, **k):
+        raise np.linalg.LinAlgError("singular matrix (injected)")
+
+    monkeypatch.setattr(dt.DotTracker, "track_detections_from", boom)
+    pos, b, warns = _sim_pass(monkeypatch, C, Nn, poses, edit)
+    assert pos.reason == pos0.reason
+    assert all((T is None and T0 is None) or np.array_equal(T, T0) for T, T0 in zip(pos.T_wc, pos0.T_wc))
+    js, js0 = dict(b["joint_solve"]), dict(b0["joint_solve"])
+    js.pop("seconds"), js0.pop("seconds")
+    assert b["targets"]["in_map"] == b0["targets"]["in_map"] and js == js0
+    sp = b["laser_frames"]["second_pass"]
+    assert "LinAlgError" in sp["failed"] and sp["positioned"] == {"walk": 0, "segment": 0}, sp
+    assert any("second pass" in w and "failed" in w for w in warns), warns
+
+
+def test_the_walk_predicts_one_step_on_as_the_first_pass_does(monkeypatch):
+    """The review's M3: the camera moves 19 mm between laser frames (more than the prediction's 15 mm reach): the first 6
+    frames on 3 targets are walked back to only with the prediction moved one step on at the rate of the two positioned
+    frames beside them (as the first pass predicts); every one of them positioned."""
+    from test_track_dot_targets import sweep  # noqa: PLC0415
+
+    C, Nn, _, edit = _three_early("spread", n_early=6, nf=17)
+    poses = sweep(17, -150.0, 150.0)
+    pos, b, _ = _sim_pass(monkeypatch, C, Nn, poses, edit, params=_THREE_OK)
+    lf = b["laser_frames"]
+    assert lf["second_pass"]["positioned"]["walk"] == 6, lf
+    e = _errors(pos, poses)
+    assert all(err[1] < 0.2 for err in e.values()), e
+
+
+def test_the_walk_goes_past_a_frame_it_cannot_position(monkeypatch):
+    """The review's M3: frame 4 of the first 8 (on 3 targets) sees 2 only. Walking back from frame 8, the walk goes on
+    past it (``WALK_MAX_MISSES``) with the prediction one step past the last frame it positioned, and positions 0 to 3."""
+    C, Nn, poses, edit3 = _three_early("spread")
+
+    def edit(k, dl, dr, il, ir):
+        dl, dr = edit3(k, dl, dr, il, ir)
+        if k == 4:
+            dl, dr = _only(dl, np.arange(len(dl)), {0, 1}), _only(dr, np.arange(len(dr)), {0, 1})
+        return dl, dr
+
+    pos, b, _ = _sim_pass(monkeypatch, C, Nn, poses, edit, params=_THREE_OK)
+    rec = b["laser_frames"]["second_pass"]["positioned_index"]
+    assert {1, 3, 5, 7} <= set(rec) and 9 not in rec, rec  # rows 0 to 3 (indices 1 to 7), not row 4 (index 9)
+
+
+def test_the_walk_starts_only_from_frames_the_solve_placed(monkeypatch):
+    """The review's M3: the frame next to the refused ones was not placed again by the joint solve (its pose is not in
+    the solved map to the same trust): no walk starts from it, so the frames before it stay refused."""
+    from ohs.track import dot_targets as dt  # noqa: PLC0415
+
+    C, Nn, poses, edit = _three_early("spread")
+    real = dt.DotTracker.solve
+    calls = {"n": 0}
+
+    def solve(self, *a, **k):
+        res = real(self, *a, **k)
+        calls["n"] += 1
+        if calls["n"] == 1:  # the first solve: frame 8 (the map's first, stored first) as if its refit had failed
+            j = next(j for j, f in enumerate(self.frames) if abs(f["t"] - 17 / 60.0) < 1e-9)
+            self.frames[j]["placed_by_solve"] = None
+        return res
+
+    monkeypatch.setattr(dt.DotTracker, "solve", solve)
+    pos, b, _ = _sim_pass(monkeypatch, C, Nn, poses, edit, params=_THREE_OK)
+    assert b["laser_frames"]["second_pass"]["positioned"]["walk"] == 0, b["laser_frames"]
+    assert all(pos.T_wc[k] is None for k in range(8))
+
+
+def test_segments_need_five_shared_targets(monkeypatch):
+    """The review's M4: a join needs at least five shared targets (else refused, the cause named)."""
+    assert dot_pass.SEGMENT_MIN_SHARED == 5
+
+
 @pytest.mark.parametrize("where", ["before_store", "after_store"])
 def test_a_tracker_exception_on_one_frame_is_survived(rec, tmp_path, monkeypatch, where):
     """The tracker raises on the 5th laser frame (before it stored the frame, or after): that frame is left out

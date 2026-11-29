@@ -627,6 +627,256 @@ def test_a_moved_target_is_noticed_and_never_averaged_in():
         assert len(new) == 1 and new[0] != 3
 
 
+def test_a_laser_line_across_the_target_is_distrusted():
+    """The laser extractor finds no line on the film or the black ring: a line across a target shows only as its two
+    pieces ending at the ring. Such a detection is distrusted (its centre was 0.1 to 0.2 px off in 19 % of 2989 such
+    cases on the walls and panel recordings, against 0.7 % elsewhere: x23e NOTES); a line well beyond the ring is not."""
+    from ohs.track.dot_targets import distrust
+
+    det = TargetDetections(np.array([[640.0, 400.0]]), np.array([[8.5, 7.5]]), np.zeros(1), np.full(1, 0.02),
+                           np.full(1, 150.0), np.zeros(1, bool), np.zeros(1), np.zeros(1))
+    u = np.r_[np.arange(560.0, 626.0), np.arange(655.0, 720.0)]  # the gap: the ring's 14.2 px radius and a little
+    across = np.c_[u, np.full(len(u), 406.0)]  # crosses the disc 6 px below its centre, near its edge
+    assert distrust(det, K, None, across)[0]
+    beyond = np.c_[np.arange(560.0, 720.0), np.full(160, 400.0 + 25.0)]  # 25 px away: beyond the ring
+    assert not distrust(det, K, None, beyond)[0]
+    assert not distrust(det, K, None, None)[0]
+
+
+def test_a_target_cut_in_one_eye_is_not_marked_moved():
+    """A wall cutting a target in the left eye only (its left centre 0.3 to 1.1 px off for six frames in a row, the
+    right one exact; walls recordings at 50 mm, x23e NOTES): the target did not move, so it is not marked moved and
+    its place is not changed; the views are left out and counted (``one_eye_off``); every pose within 0.1 mm."""
+    rng = np.random.default_rng(21)
+    C, N = table(3)
+    poses = sweep(30, -150.0, 150.0)
+    tr = DotTracker(K, B)
+    victim = None
+    n_one = 0
+    for k, T in enumerate(poses):
+        dl, dr, il, ir = simulate_detections(C, N, 6.0, T, K, B, sigma_px=SIG, rng=rng)
+        if k == 10:
+            Pc = in_cam(T, C)
+            victim = int(np.argmin(np.hypot(Pc[:, 0] / Pc[:, 2], Pc[:, 1] / Pc[:, 2])))
+        if victim is not None and 10 <= k < 16:
+            dl.uv[il == victim] += [0.3 + 0.15 * (k - 10), 0.05]
+        res = tr.track_detections(dl, dr, float(k))
+        assert res.ok
+        n_one += len(res.info.get("one_eye_off", []))
+        assert np.linalg.norm(pose_delta(res.T_wc, invert_se3(poses[0]) @ T)[3:]) < 0.1
+    assert tr.moved == [], tr.moved
+    assert n_one >= 3 and len(tr.one_eye_off) == n_one
+    Ct0 = (C - poses[0][:3, 3]) @ poses[0][:3, :3]
+    near = [i for i, X in tr.map.items() if np.linalg.norm(X - Ct0[victim]) < 3.0]
+    assert len(near) == 1 and np.linalg.norm(tr.map[near[0]] - Ct0[victim]) < 0.05
+
+
+def test_a_place_taken_from_views_cut_in_one_eye_is_replaced():
+    """A target first seen cut by a wall in the left eye (its left centre 0.55, 0.26, 0.18, 0.12 px off in its first
+    four frames, as on the walls recording s2 at 50 mm, x23e NOTES), then whole: it enters the map at the place those
+    views give (along the right eye's rays, so the later, good views look cut in the left eye). Three such frames in a
+    row that agree on one place show the place was wrong: it is replaced (``replaced``, not ``moved``), the good
+    views are called cut in one eye at most twice, and the new place is within 0.05 mm. Every pose within 0.1 mm."""
+    rng = np.random.default_rng(22)
+    C, N = table(3)
+    poses = sweep(30, -150.0, 150.0)
+    seen = np.zeros((len(poses), len(C)), bool)
+    for k, T in enumerate(poses):
+        _, _, il, ir = simulate_detections(C, N, 6.0, T, K, B, sigma_px=0.0)
+        seen[k, np.intersect1d(il, ir)] = True
+    first = np.where(seen.any(0), seen.argmax(0), 10 ** 6)
+    span = seen.sum(0)
+    victim = int(np.flatnonzero((first >= 8) & (first <= 14) & (span >= 12))[0])
+    shifts = [0.55, 0.26, 0.18, 0.12]
+    tr = DotTracker(K, B)
+    n_cut = 0
+    bad_calls = 0
+    for k, T in enumerate(poses):
+        dl, dr, il, ir = simulate_detections(C, N, 6.0, T, K, B, sigma_px=SIG, rng=rng)
+        cut = seen[k, victim] and n_cut < len(shifts)
+        if cut:
+            dl.uv[il == victim] += [shifts[n_cut], 0.0]
+            n_cut += 1
+        res = tr.track_detections(dl, dr, float(k))
+        assert res.ok
+        assert np.linalg.norm(pose_delta(res.T_wc, invert_se3(poses[0]) @ T)[3:]) < 0.1
+        if not cut and n_cut == len(shifts):  # a good view called cut in one eye: the map's place is wrong
+            Ct = (C - poses[0][:3, 3]) @ poses[0][:3, :3]
+            bad_calls += sum(1 for i, _ in res.info.get("one_eye_off", []) if np.linalg.norm(tr._X[i] - Ct[victim]) < 3)
+    assert tr.moved == [] and bad_calls <= 2, (tr.moved, bad_calls)
+    Ct0 = (C - poses[0][:3, 3]) @ poses[0][:3, :3]
+    assert any(np.linalg.norm(tr._X[i] - Ct0[victim]) < 3.0 for i in tr.replaced), tr.replaced
+    near = [i for i, X in tr.map.items() if np.linalg.norm(X - Ct0[victim]) < 3.0]
+    assert len(near) == 1 and np.linalg.norm(tr.map[near[0]] - Ct0[victim]) < 0.05, near
+
+
+def test_a_target_moved_along_one_eyes_line_of_sight_is_still_caught():
+    """A target knocked 0.5 to 2 mm straight along the left eye's line of sight, the camera moving 2 mm a frame: the
+    left image barely changes, so each frame looks like a view cut in the right eye. Six frames in a row (twice
+    ``moved_frames``) that agree on one new place show it is not: it is marked moved by the sixth frame after the
+    knock (an ordinary move: by the third), its new place enters within 0.05 mm, every pose within 0.1 mm (the
+    target is left out of the poses meanwhile)."""
+    rng0 = np.random.default_rng(3)
+    C = np.c_[rng0.uniform(-150, 150, 8), rng0.uniform(-90, 90, 8), rng0.uniform(-3, 3, 8)]
+    N = np.tile([0.0, 0.1, 1.0], (8, 1))
+    T1 = look_at([0.0, 0.0, 250.0], [0.0, 0.0, 0.0])
+
+    def pc(P):
+        return T1[:3, :3].T @ (P - T1[:3, 3])
+
+    for shift in (0.5, 1.0, 2.0):
+        rng = np.random.default_rng(1)
+        tr = DotTracker(K, B)
+        dl, dr, _, _ = ind_detect(C, N, 6.0, T1, rng, SIG)
+        tr.track_detections(dl, dr, 0.0)
+        T_first = look_at([2.0, 1.0, 249.0], [0.0, 0.0, 0.0])
+        ray = C[3] - T_first[:3, 3]
+        C2 = C.copy()
+        C2[3] += shift * ray / np.linalg.norm(ray)
+        for k in range(1, 16):
+            T = look_at([2.0 * k, 1.0 * k, 250.0 - k], [0.0, 0.0, 0.0])
+            dl, dr, _, _ = ind_detect(C2, N, 6.0, T, rng, SIG)
+            r = tr.track_detections(dl, dr, float(k))
+            assert r.ok and np.linalg.norm(pose_delta(r.T_wc, invert_se3(T1) @ T)[3:]) < 0.1
+            if k == 6:
+                assert tr.moved == [3] and tr.replaced == [], (shift, tr.moved, tr.replaced)
+        new = [i for i, X in tr.map.items() if np.linalg.norm(X - pc(C2[3])) < 0.05]
+        assert len(new) == 1 and new[0] != 3
+
+
+def test_two_map_segments_sharing_targets_are_joined():
+    """Two trackers on two stretches of one sweep that overlap by five frames (each its own world): the join finds the
+    shared targets by their distances with the search's evidence, the transform between the worlds within 0.02 mm and
+    0.005 degree; absorbed and solved, every frame of both within 0.05 mm of the truth in the first one's world. A
+    stretch over another part of the table shares no target: no join."""
+    rng = np.random.default_rng(23)
+    C, N = table(3)
+    poses = sweep(30, -150.0, 150.0)
+    a, b = DotTracker(K, B), DotTracker(K, B)
+    for k, T in enumerate(poses):
+        dl, dr, _, _ = simulate_detections(C, N, 6.0, T, K, B, sigma_px=SIG, rng=rng)
+        if k < 15:
+            assert a.track_detections(dl, dr, float(k)).ok
+        if k >= 10:
+            assert b.track_detections(dl, dr, float(k)).ok
+    a.solve()
+    b.solve()
+    mm, shared = a.join_match(b)
+    assert mm.ok and not mm.ambiguous and len(shared) >= 6, (mm.reason, len(shared))
+    d = pose_delta(mm.T_wc, invert_se3(poses[0]) @ poses[10])
+    assert np.linalg.norm(d[3:]) < 0.02 and np.degrees(np.linalg.norm(d[:3])) < 0.005, d
+    idx = a.absorb(b, mm.T_wc, shared)
+    assert len(idx) == 20 and all(i is not None for i in idx)
+    assert a.solve() is not None
+    W = invert_se3(poses[0])
+    for k in range(15):
+        assert np.linalg.norm(pose_delta(a.frames[k]["T_wc"], W @ poses[k])[3:]) < 0.05
+    for j, k in enumerate(range(10, 30)):
+        assert np.linalg.norm(pose_delta(a.frames[idx[j]]["T_wc"], W @ poses[k])[3:]) < 0.05
+    # another table (another layout): nothing shared
+    far = DotTracker(K, B)
+    Cf, Nf = table(7)
+    for k in range(5):
+        T = look_at([8.0 * k, -60.0, 240.0], [8.0 * k, 0.0, 0.0])
+        dl, dr, _, _ = simulate_detections(Cf, Nf, 6.0, T, K, B, sigma_px=SIG, rng=rng)
+        far.track_detections(dl, dr, float(k))
+    mm, shared = a.join_match(far)
+    assert not mm.ok and shared == {}, mm.reason
+
+
+def test_views_that_cannot_be_judged_are_not_fatal(monkeypatch):
+    """The review's M2: a singular covariance in the agreement of views (``_agree``) or in the eye-by-eye test
+    (``_eye_m2``) does not raise: the views cannot be judged, so they do not agree, and the eye test says nothing
+    (the target counts as off its place, as before the one-eye test)."""
+    from ohs.track.dot_targets import _agree
+
+    X = np.zeros(3)
+    assert _agree([(X, np.zeros((3, 3))), (X, np.zeros((3, 3)))], 16.0) is False
+    assert _agree([(X, np.full((3, 3), np.nan)), (X, np.eye(3))], 16.0) is False
+    tr = DotTracker(K, B)
+    i = tr._new_target(np.array([0.0, 0.0, 250.0]), 0.01 * np.eye(3), np.array([0.0, 0.0, -1.0]), 6.0)
+
+    def bad(*a, **k):
+        raise np.linalg.LinAlgError("singular (injected)")
+
+    monkeypatch.setattr(np.linalg, "solve", bad)
+    m2 = tr._eye_m2(i, np.eye(4), None, (np.array([640.0, 400.0]), np.array([467.0, 400.0])), (0.02, 0.02))
+    assert m2.shape == (2,) and not np.isfinite(m2).any()
+
+
+def test_a_slowly_seen_place_from_cut_views_is_replaced_within_three_frames():
+    """The review's M3 (a mutant survived): the camera moving 3.3 mm a frame, a target first seen cut in the left eye
+    (four frames, 0.55 to 0.12 px) enters the map along the right eye's rays, so its later good views can look cut in
+    the left eye. Its place's own views disagree, so frames in a row that agree on one other place replace it by the
+    third good frame (measured: the second or third on these four targets; without that rule the fourth, on the
+    second of them)."""
+    rng = np.random.default_rng(24)
+    C, N = table(3)
+    poses = sweep(90, -150.0, 150.0)
+    seen = np.zeros((len(poses), len(C)), bool)
+    for k, T in enumerate(poses):
+        _, _, il, ir = simulate_detections(C, N, 6.0, T, K, B, sigma_px=0.0)
+        seen[k, np.intersect1d(il, ir)] = True
+    first = np.where(seen.any(0), seen.argmax(0), 10 ** 6)
+    victims = np.flatnonzero((first >= 10) & (first <= 60) & (seen.sum(0) >= 15))[:4]
+    shifts = [0.55, 0.26, 0.18, 0.12]
+    Ct = (C - poses[0][:3, 3]) @ poses[0][:3, :3]
+    for victim in victims:
+        tr = DotTracker(K, B)
+        n_cut, first_good, when = 0, None, None
+        for k, T in enumerate(poses):
+            dl, dr, il, ir = simulate_detections(C, N, 6.0, T, K, B, sigma_px=SIG, rng=rng)
+            cut = seen[k, victim] and n_cut < len(shifts)
+            if cut:
+                dl.uv[il == victim] += [shifts[n_cut], 0.0]
+                n_cut += 1
+            elif n_cut == len(shifts) and first_good is None and seen[k, victim]:
+                first_good = k
+            n_rep = len(tr.replaced)
+            assert tr.track_detections(dl, dr, float(k)).ok
+            if len(tr.replaced) > n_rep and when is None:
+                when = k
+        assert tr.moved == [] and any(np.linalg.norm(tr._X[i] - Ct[victim]) < 3.0 for i in tr.replaced), victim
+        assert when is not None and when - first_good <= 2, (victim, first_good, when)
+
+def test_absorb_carries_the_segments_counts():
+    """The review's M4: a segment's moved and replaced targets and its views cut in one eye are carried into the map it
+    is joined to (counted there), not dropped."""
+    a, s = DotTracker(K, B), DotTracker(K, B)
+    for tr in (a, s):
+        for x in (0.0, 60.0, 0.0):
+            tr._new_target(np.array([x, 30.0 + x, 250.0]), 0.01 * np.eye(3), np.array([0.0, 0.0, -1.0]), 6.0)
+    s._state[1], s._state[2] = "moved", "replaced"
+    s.moved, s.replaced, s.one_eye_off = [1], [2], [(0, 0, 1)]
+    n_moved, n_repl, n_one = len(a.moved), len(a.replaced), len(a.one_eye_off)
+    a.absorb(s, np.eye(4), {0: 0})
+    assert len(a.moved) == n_moved + 1 and len(a.replaced) == n_repl + 1 and len(a.one_eye_off) == n_one + 1
+
+
+def test_a_join_on_a_regular_grid_is_refused():
+    """Two map segments of a regular grid (50 mm): a turn by half a circle or a shift by two pitches lays one on the
+    other with more shared targets than the true placing (measured before the mend: joined 75 mm and 180 degrees
+    wrong, or 100 mm wrong, with no rival). Nothing in the targets can tell: the join is refused."""
+    g = np.arange(-400.0, 401.0, 50.0)
+    gx, gy = np.meshgrid(g, np.arange(-300.0, 301.0, 50.0))
+    C = np.c_[gx.ravel(), gy.ravel(), np.zeros(gx.size)]
+    N = np.tile([0.0, 0.0, 1.0], (len(C), 1))
+    for ov in (5, 2, 1):
+        rng = np.random.default_rng(4)
+        poses = sweep(30, -150.0, 150.0)
+        a, b = DotTracker(K, B), DotTracker(K, B)
+        for k, T in enumerate(poses):
+            dl, dr, _, _ = simulate_detections(C, N, 6.0, T, K, B, sigma_px=SIG, rng=rng)
+            if k < 15:
+                a.track_detections(dl, dr, float(k))
+            if k >= 15 - ov:
+                b.track_detections(dl, dr, float(k))
+        a.solve()
+        b.solve()
+        mm, shared = a.join_match(b)
+        assert not mm.ok and shared == {}, (ov, mm.reason)
+
+
 def _cov(n, s):
     return np.repeat((np.diag([s, s, 2.5 * s]) ** 2)[None], n, 0)
 

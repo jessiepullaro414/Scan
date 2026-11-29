@@ -1594,7 +1594,7 @@ reference. Nothing here is built.
   cooled again. The calibration already records its temperature. If the board bends: one fixed
   screw and three that let it slide.
 
-### [ ] X23. Round reflective targets as the accurate positioning (rev2 path, step 3) (L): planned 2026-11-28; tasks 1 to 3 and 4a done; with dots the standing walls' frames and mesh equal those at true poses (the mesh 0.2 to 0.4 mm thinner than today), the stop rule not met; task 4b next
+### [ ] X23. Round reflective targets as the accurate positioning (rev2 path, step 3) (L): planned 2026-11-28; tasks 1 to 3, 4a and the tracker part of 4b done; with dots the standing walls' frames and mesh equal those at true poses (the mesh 0.2 to 0.4 mm thinner than today), the stop rule not met; no false "moved" alarm left; a layout that repeats exactly is not safe yet
 
 **Why.** The owner's goal for rev2: "the most accurate scanner that someone could make at their house"
 (`REV2_STUDY.md`, "The direction chosen"). Three of the four results of E-D3 are positioning errors
@@ -1681,9 +1681,23 @@ only when it is really hard.
    and 0.17 to 0.44 mm thinner than today's, no frame lost; the 1.3 m panel within 0.001 % in one pass
    with 9 or more in view. With about 4 in view a third to two thirds of the frames are refused, with a
    warning. Eight targets falsely marked "moved" in thirteen runs: to find.
-   *Task 4b, open:* Straighten's anchors from targets; a merge of two scans that share targets; the
-   artefact check on a simulated ball bar; 150 mm camera spacing; the panel's three-pass sweep; finding
-   the scan again once lost (a second map segment joined later); the false "moved" alarms.
+   *Task 4b, the tracker part, done 2026-11-29* (`VALIDATION.md`, "Task 4b, the tracker"): the eight
+   false "moved" alarms had two causes (a wall's edge cutting the target in one camera; a laser line on
+   the disc's edge) and none is left on the thirteen full-size runs; a second pass walks from positioned
+   frames to their neighbours (the walls at 85 mm, seed 0: 114 of 120 laser frames against 64, all three
+   walls read); poses on exactly three targets and poses less sure than 0.1 mm where the work is are
+   refused, with a warning. Map segments (a stretch that begins its own map, joined later) are written,
+   not validated, and off.
+   *Task 4b, open, in this order:*
+   (a) **a target layout that repeats exactly** (found in the review, older than task 4b): on a perfect
+   or printed grid, or a ring, the first pass gives frames from several worlds that do not agree as
+   good (100 to 386 mm off). With 0.2 mm or more of scatter in the placing it does not happen. Refuse
+   or flag such a layout, and let the second pass add nothing there; start from the reviewer's probes
+   (`x23e_review\p1_grid.py`, `p1b_worlds.py`, `p3_layout.py`). Before task 5.
+   (b) the artefact check on the simulated ball bar at 60 and 150 mm camera spacing (script written,
+   one slice run; needs X24, or the cleaning off, for the mesh);
+   (c) a merge of two scans that share targets; (d) the panel's three-pass sweep; (e) Straighten's
+   anchors from targets (justify or drop); (f) map segments, validated or removed.
 5. *The app, the guide, the firmware's third light* (Sonnet, later, and only after task 4 shows the
    gain and the owner has seen the numbers).
 
