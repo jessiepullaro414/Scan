@@ -8062,6 +8062,25 @@ buying stickers (2026-11-28).
 **Tests.** `tests/test_sim_targets.py`, 37 (8 new). With the simulator's, the two study tools', the in-turn frame pass's and the unchanged-results tests: all pass on the processor (188 with the detector's 50) and on the graphics card; in the graphics-card run the only failures were four tests of a detector change that another agent was in the middle of writing, which is not part of this. Not reviewed by a second agent (a small change
 with the digests unchanged). Work files: `D:\OpenHandScan-work\scratch\x23a` (`side8.md`).
 
+**Partly hidden targets, mended the same day** (`ohs/vision/targets.py`, a new reason `hidden`). Round each disc
+the detector now compares the ring with its opposite side (a long arc that is lit means a nearer edge cut the
+ring; what is the same on both sides, such as tilt, blur or a laser line through the centre, cancels) and looks
+for an arc where the disc's own edge is cut or moved inward. On the same laser frames:
+
+| | before | with the gate |
+|---|---|---|
+| found, of 674 in view | 610 | 603 |
+| false targets | 32 | 16 |
+| centre error after the correction, RMS / largest | 0.046 / 1.03 px | 0.026 / 0.20 px |
+| within twice its own sigma | 97 % | 98 % |
+
+The three targets a nearer edge had cut (0.4 to 1.0 px off) are rejected; 4 of 600 whole targets are lost to the
+gate. Kept, tested: targets tilted 65 degrees, 3 mm at 400 mm, a laser line across the ring or the dot, the
+projector's dots on the ring, a bright background, a close neighbour, an edge that touches only the ring's
+outside. Not removed: where a laser line lies on the dot the error stays 0.083 px (8 cases); taking the line out
+of the picture first, or weighing those targets down, would be needed. 66 tests in the file; with the laser and
+frame-kind tests 110 pass on the processor (warnings as errors) and on the graphics card.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

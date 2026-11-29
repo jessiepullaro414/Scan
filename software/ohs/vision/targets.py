@@ -127,7 +127,8 @@ __all__ = [
 ]
 
 #: the gates, in the order they are applied (a candidate counts under the first that rejects it)
-REJECT_REASONS = ("invalid", "fit", "border", "size", "axis_ratio", "contrast", "flat", "sharpness", "neighbour")
+REJECT_REASONS = ("invalid", "fit", "border", "size", "axis_ratio", "contrast", "hidden", "flat", "sharpness",
+                  "neighbour")
 
 
 @dataclass(frozen=True)
@@ -170,6 +171,11 @@ class TargetParams:
     min_contrast_dn: float = 20.0
     max_ring_frac: float = 0.1  # the ring at most this share of the disc's level ...
     ring_black_dn: float = 12.0  # ... or at most this (a black ring: 2.5 to 7.6 DN in the simulator's frames)
+    hidden_min_px: float = 10.0  # a disc whose ring is lit along an arc longer than this ...
+    hidden_frac: float = 0.15  # ... and than this share of its perimeter is partly hidden (0: no such gate) ...
+    hidden_moved_px: float = 3.0  # ... as is one whose edge is cut or out of place along an arc longer than this
+    hidden_lit_dn: float = 10.0  # the ring is lit along a ray where it stands this far over the opposite side
+    hidden_edge_px: float = 0.3  # ... or the edge is out of place along a ray by more than this
     min_flat: float = 0.85  # the disc at half its radius, (level - ring) / (peak - ring): a disc is flat
     early_slack: float = 0.75  # step 1: contrast, ring and flatness on the first ellipse, this much looser
     min_sharpness: float = 0.15
@@ -722,6 +728,10 @@ def _detect(image: np.ndarray, p: TargetParams, method: str) -> TargetDetections
     gate("fit", (res["share"] < p.min_edge_share) | (res["rms"] > p.max_fit_rms_px))
     con = peak - ring
     gate("contrast", (con < p.min_contrast_dn) | (ring > np.maximum(p.max_ring_frac * peak, p.ring_black_dn)))
+    if p.hidden_min_px > 0:
+        lit_arc, moved_arc = _cut_arc(f, c, a, b, th, ring, peak, p)
+        gate("hidden", (lit_arc > np.maximum(p.hidden_min_px, p.hidden_frac * _perimeter(a, b)))
+             | (moved_arc > p.hidden_moved_px))
     gate("flat", flat < p.min_flat)
     gate("sharpness", res["slope"] < p.min_sharpness * np.maximum(con, 1e-6))
     # neighbours: another bright solid thing too close: a kept target, or a candidate dropped for its size,
@@ -836,6 +846,81 @@ def _components(mask: np.ndarray, p: TargetParams, rej: dict[str, int]):
         pre[sel] = name
     return mx, my, a0, b0, th0, pre, lab
 
+
+def _cut_arc(f, c, a, b, th, ring, level, p: TargetParams, R: int = 96) -> tuple[np.ndarray, np.ndarray]:
+    """``(lit, moved)``, (M,) px each: the longest arcs of the disc's edge along which a nearer edge hides it (a
+    wall, a plate's edge in front of the sticker): ``lit`` where the ring next to the edge is lit, ``moved``
+    where the disc is cut or its edge out of place. Along each of ``R`` rays:
+
+    * the ring is lit: the mean of its samples 1.5 and 2 px outside the edge (the part the centre's
+      gradients can reach) stands more than ``hidden_lit_dn`` (or 5 % of the contrast) over the same on the
+      opposite side: something grey or lit covers the ring next to the edge there;
+    * the disc is cut: less than half lit at 0.55 to 0.75 of the radius (a dark edge across the disc);
+    * the edge is moved in: where the profile falls through half the contrast, more than
+      ``hidden_edge_px`` from the fitted ellipse (after taking off the median over the rays, which a clipped
+      disc's wider edge shifts alike all round): a dark edge cutting the disc near its rim.
+
+    Each arc is the longest run of such rays round the circle, measured along the edge. A laser line across
+    the ring lights a short arc (8 px on a 6 mm dot at 250 mm), a nearer edge a long one; a moved edge is
+    never seen on a whole target."""
+    M = len(c)
+    if M == 0:
+        return np.zeros(0)
+    phi = (np.arange(R) + 0.5) * (2 * np.pi / R)
+    re = _ellipse_radius(phi[None, :], a[:, None], b[:, None], th[:, None])
+    cp, sp = np.cos(phi)[None, :, None], np.sin(phi)[None, :, None]
+    cx, cy = c[:, 0, None, None], c[:, 1, None, None]
+    tr = re[:, :, None] + np.array([1.5, 2.0])[None, None, :]
+    rv = _sample(f, cx + tr * cp, cy + tr * sp).mean(axis=2)
+    ti = re[:, :, None] * np.array([0.55, 0.65, 0.75])[None, None, :]
+    iv = np.median(_sample(f, cx + ti * cp, cy + ti * sp), axis=2)
+    # the edge's place along each ray: the first fall through half the contrast, from 0.6 r to r + 2 px
+    S = 41
+    tt = re[:, :, None] * 0.6 + (0.4 * re[:, :, None] + 2.0) * np.linspace(0, 1, S)[None, None, :]
+    pv = _sample(f, cx + tt * cp, cy + tt * sp).astype(np.float64)
+    half = (ring + 0.5 * (level - ring))[:, None, None]
+    below = pv < half
+    k = np.argmax(below, axis=2)  # first sample under half (0 when none or the first)
+    has = below.any(axis=2) & (k > 0)
+    kk = np.clip(k, 1, S - 1)
+    ii, jj = np.meshgrid(np.arange(M), np.arange(R), indexing="ij")
+    v0, v1 = pv[ii, jj, kk - 1], pv[ii, jj, kk]
+    t0, t1 = tt[ii, jj, kk - 1], tt[ii, jj, kk]
+    w = np.clip((v0 - half[:, :, 0]) / np.maximum(v0 - v1, 1e-6), 0, 1)
+    dev = np.where(has, t0 + w * (t1 - t0) - re, np.nan)
+    with np.errstate(all="ignore"):
+        dev = dev - np.nanmedian(dev, axis=1, keepdims=True)
+    con = np.maximum(level - ring, 1e-6)[:, None]
+    # lit against the opposite side: the ellipse, its blur, a tilt and a lit surface beyond the ring are alike
+    # on both sides; a nearer edge is on one
+    # a ray along which the brightness never falls to half (a laser line across the ring, or something lit
+    # against the edge) counts as lit: a line is narrow, a nearer edge is long
+    # (and not where the opposite ray has none either: a line through the centre)
+    lit = (rv - np.roll(rv, R // 2, axis=1) > np.maximum(p.hidden_lit_dn, 0.05 * con)) | (~has & np.roll(has, R // 2, axis=1))
+    # moved inward only: a dark edge cuts the disc; light (a line, a lit edge) pushes the edge out, and counts as lit
+    moved = (iv < ring[:, None] + 0.5 * con) | (has & (np.nan_to_num(dev, nan=0.0) < -p.hidden_edge_px))
+    moved &= ~np.roll(moved, R // 2, axis=1)  # moved on both sides alike: a line through the centre, not an edge
+    step = 2 * np.pi * re / R  # arc length of one ray's share of the edge
+    return _longest_run(lit, step), _longest_run(moved, step)
+
+
+def _longest_run(bad: np.ndarray, step: np.ndarray) -> np.ndarray:
+    """(M,) the longest run of ``bad`` rays round the circle, as the sum of their ``step`` (px)."""
+    out = np.zeros(len(bad))
+    for i in range(len(bad)):
+        bi = bad[i]
+        if not bi.any():
+            continue
+        if bi.all():
+            out[i] = float(step[i].sum())
+            continue
+        k0 = int(np.argmin(bi))  # start the walk round at a good ray: runs do not wrap
+        best = run = 0.0
+        for kq in np.roll(np.arange(len(bi)), -k0):
+            run = run + step[i, kq] if bi[kq] else 0.0
+            best = max(best, run)
+        out[i] = best
+    return out
 
 def _levels(f, c, a, b, th, p: TargetParams) -> dict[str, np.ndarray]:
     """The ring level (the darkest of four radii just outside the edge, each its 25th percentile), the disc's

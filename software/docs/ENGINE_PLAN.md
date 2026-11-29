@@ -1655,7 +1655,8 @@ only when it is really hard.
    *Task 1b, done 2026-11-28:* the simulator's ring is on in the laser frames only of an in-turn
    recording. There the detector finds 91 % of the targets in view (77 % in ordinary frames) at
    0.046 px (0.109), 0.026 px without partly hidden targets, its sigma honest (97 % within two).
-   Open for the detector: a target whose ring is cut by a nearer edge is accepted, 0.3 to 1.0 px off.
+   Mended the same day: a target whose ring is cut by a nearer edge is rejected (reason `hidden`);
+   0.026 px, largest 0.20, on the laser frames.
 3. *The target map and the pose* (Opus; after 2). Stereo triangulation with covariances; matching plain
    dots to the map by the distances between them; a frame's pose from three or more (closed form, then
    refined on both images); the map grown as the scan goes; one joint least-squares solve of all poses

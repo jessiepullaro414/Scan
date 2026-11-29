@@ -98,7 +98,7 @@ def _supersample(t: Target, x0: int, y0: int, w: int, h: int, ss: int, Kc: np.nd
 
 def render(targets: list[Target], size=(W, H), surface: float | np.ndarray = 30.0, blur: float = 0.6,
            dots_dn: float = 0.0, dot_spacing: float = 10.0, lines: tuple = (), seed: int = 0,
-           ss: int = 10, noise: float = 1.0, float_out: bool = False, Kc: np.ndarray = K):
+           ss: int = 10, noise: float = 1.0, float_out: bool = False, Kc: np.ndarray = K, occluder=None):
     """A rendered grey image (uint8; float32 DN with ``float_out``) of ``targets`` on a flat ``surface``.
 
     ``dots_dn``: the projector's dots (Gaussian, 2.2 px FWHM, one per ``dot_spacing``^2 px, brightness
@@ -139,6 +139,15 @@ def render(targets: list[Target], size=(W, H), surface: float | np.ndarray = 30.
             a = np.radians(ang)
             d = -(xx - lu) * np.sin(a) + (yy - lv) * np.cos(a)
             light += pk * np.exp(-0.5 * (d / 1.2) ** 2)
+    if occluder is not None:  # a nearer surface in front: (covered(x, y) -> bool on pixel coordinates, its DN)
+        cover_fn, level = occluder
+        off = (np.arange(ss) + 0.5) / ss - 0.5
+        X = (np.arange(w)[:, None] + off[None, :]).ravel()
+        Y = (np.arange(h)[:, None] + off[None, :]).ravel()
+        XX, YY = np.meshgrid(X, Y)
+        cov = cover_fn(XX, YY).astype(np.float32).reshape(h, ss, w, ss).mean(axis=(1, 3))
+        img = img * (1 - cov) + level * cov
+        alb = alb * (1 - cov) + cov
     img = img + light * alb
     if blur > 0:
         img = cv2.GaussianBlur(img, (0, 0), blur)
@@ -601,3 +610,113 @@ def test_the_dual_conic_against_the_other_centres():
     assert dual < 0.012 and cen < 0.012 and edge > 2 * dual, (dual, cen, edge)
     line = dict(lines=((644.0, 400.0, 70.0, 300.0),))
     assert rms_of("dual", **line) < 0.04 < 0.1 < rms_of("centroid", **line)
+
+
+# --------------------------------------------------------------------------- partly hidden targets (round 3)
+def _occluded(share: float, level: float = 30.0, kind: str = "edge", **kw):
+    """A 6 mm dot at 250 mm (saturated) with a straight nearer edge hiding ``share`` of its ring's middle
+    circle (halfway between the dot's edge and the ring's outer edge), never its centre. ``kind="edge"``: one half-plane (10 and 25 %); ``"corner"``: the outside of a
+    right-angled corner whose apex lies off the centre (two straight edges; 50 %); ``"outside"``: a
+    half-plane just touching the ring's outside. Returns the image, the true centre and the dot's radius px."""
+    t = one_target(**dict(SAT, **kw))
+    half = 40
+    pc = project(t.C)
+    x0, y0 = int(pc[0]) - half, int(pc[1]) - half
+    Kc = K.copy()
+    Kc[0, 2] -= x0
+    Kc[1, 2] -= y0
+    cx, cy = project(t.C, Kc)
+    r_dot = F * t.R / t.C[2]
+    r_out = F * t.R_ring / t.C[2]
+    r_mid = 0.5 * (r_dot + r_out)
+    if kind == "edge":
+        d = r_mid * np.cos(np.pi * share)
+        fn = lambda x, y: (x - cx) * 0.8 + (y - cy) * 0.6 > d  # noqa: E731
+    elif kind == "outside":
+        fn = lambda x, y: (x - cx) * 0.8 + (y - cy) * 0.6 > r_out + 0.7  # noqa: E731
+    else:  # covered: everything but the quadrant below-left of an apex at (cx + e, cy + e)
+        phi = np.linspace(0, 2 * np.pi, 3600, endpoint=False)
+        es = np.linspace(0.05, 1.0, 400) * r_mid
+        hid = [np.mean((np.cos(phi) * r_mid > e) | (np.sin(phi) * r_mid > e)) for e in es]
+        e = float(es[int(np.argmin(np.abs(np.array(hid) - share)))])
+        fn = lambda x, y: (x - cx > e) | (y - cy > e)  # noqa: E731
+    img = render([t], size=(2 * half, 2 * half), Kc=Kc, seed=3, occluder=(fn, level))
+    return img, true_ellipse_centre(t, Kc), r_dot
+
+
+@pytest.mark.parametrize("share, level, kind", [(0.25, 30.0, "edge"), (0.50, 30.0, "corner"),
+                                                 (0.25, 150.0, "edge"), (0.50, 150.0, "corner")])
+def test_a_partly_hidden_target_is_rejected(share, level, kind):
+    """A nearer edge (grey, black or lit) hiding 10 to 50 % of the ring, but not the centre, is counted as hidden
+    (a lit one that joins the dot's component reaches the crop's border: rejected there, counted)."""
+    img, true, _ = _occluded(share, level, kind)
+    det = detect_targets(img)
+    near = [k for k in range(len(det)) if np.linalg.norm(det.uv[k] - true) < 3]
+    assert not near, (share, level, det.uv)
+    if level < 100:
+        assert det.rejected["hidden"] >= 1, det.rejected
+    else:
+        assert det.rejected["hidden"] + det.rejected["border"] >= 1, det.rejected
+
+
+def test_a_dark_edge_counts_only_where_it_cuts_the_dot():
+    """A black nearer edge over the black ring changes nothing the centre is read from: kept, and exact. Where it
+    cuts 1.5 px into the dot (a quarter of the ring hidden and more), the target is rejected as hidden."""
+    t = one_target(**SAT)
+    pc = project(t.C)
+    x0, y0 = int(pc[0]) - 40, int(pc[1]) - 40
+    Kc = K.copy()
+    Kc[0, 2] -= x0
+    Kc[1, 2] -= y0
+    cx, cy = project(t.C, Kc)
+    r_dot = F * t.R / t.C[2]
+    for d, kept in ((r_dot + 1.5, True), (r_dot - 1.5, False)):
+        fn = lambda x, y, d=d: (x - cx) * 0.6 - (y - cy) * 0.8 > d  # noqa: E731
+        img = render([t], size=(80, 80), Kc=Kc, seed=4, occluder=(fn, 3.0))
+        det = detect_targets(img)
+        true = true_ellipse_centre(t, Kc)
+        if kept:
+            assert len(det) == 1 and np.linalg.norm(det.uv[0] - true) < 0.05, det.rejected
+        else:
+            assert len(det) == 0 and det.rejected["hidden"] == 1, det.rejected
+
+
+def test_an_edge_touching_only_the_rings_outside_keeps_the_target():
+    img, true, _ = _occluded(0.0, 30.0, "outside")
+    det = detect_targets(img)
+    assert len(det) == 1 and det.rejected["hidden"] == 0
+    assert np.linalg.norm(det.uv[0] - true) < 0.05
+
+
+@pytest.mark.parametrize("name, tk, rk", [
+    ("tilt 65, saturated", dict(level=900.0, tilt=65.0, azimuth=30.0), {}),
+    ("tilt 65, unsaturated", dict(level=220.0, tilt=65.0, azimuth=30.0), {}),
+    ("3 mm at 400 mm", dict(level=900.0, R=1.5, z=400.0), {}),
+    ("a laser line across the ring", dict(level=900.0), dict(lines=((652.0, 400.0, 80.0, 400.0),))),
+    ("a laser line across the dot and ring", dict(level=220.0), dict(lines=((643.0, 400.0, 30.0, 300.0),))),
+    ("projector dots on the ring", dict(level=220.0), dict(dots_dn=130.0, dot_spacing=8.0)),
+    ("bright projector dots on the ring", dict(level=900.0), dict(dots_dn=250.0, dot_spacing=10.0)),
+    ("a bright background", dict(level=900.0), dict(surface=240.0)),
+    ("a dim dot on a grey surface", dict(level=60.0), dict(surface=30.0)),
+])
+def test_the_hidden_gate_keeps_healthy_targets(name, tk, rk):
+    for s in range(3):
+        img, true = crop_render(one_target(u=640.0 + 0.3 * s, v=400.4, **tk), seed=20 + s, **rk)
+        det = detect_targets(img)
+        k = int(np.argmin(np.linalg.norm(det.candidates_uv - true, axis=1)))
+        assert det.candidates_fate[k] == "", (name, s, det.candidates_fate[k])  # projector dots may be "hidden"
+        # (bright projector dots, 250 DN 10 px apart, can make one more, false, target beside it)
+        assert np.linalg.norm(det.uv - true, axis=1).min() < 0.1, (name, s, det.rejected)
+
+
+def test_the_hidden_gate_keeps_two_targets_close_together():
+    ring = 3.0 + 2.5 * 250.0 / F + 0.01
+    t1 = one_target(level=900.0, R_ring=ring)
+    u1, v1 = project(t1.C)
+    t2 = Target(C=at_pixel(u1 + 2 * 8.64 + 5.0, v1, 250.0), n=t1.n, R=3.0, R_ring=ring, level=900.0)
+    x0, y0 = int(u1) - 40, int(v1) - 40
+    Kc = K.copy()
+    Kc[0, 2] -= x0
+    Kc[1, 2] -= y0
+    det = detect_targets(render([t1, t2], size=(110, 80), Kc=Kc, seed=2))
+    assert len(det) == 2 and det.rejected["hidden"] == 0
