@@ -8152,6 +8152,109 @@ less when it searches only near predicted places), and a search in a map of 5000
 render used ideal cameras and sequences of 2 to 21 frames. Work files: `D:\OpenHandScan-work\scratch\x23c`,
 the reviewer's cases in `x23c_review`.
 
+### Task 4a: positioning on targets in the frame pass (2026-11-29)
+
+`PipelineParams(mode="dots")`, off by default (`ohs/app/dot_pass.py`, `process_recording`; the tracker's and the
+detector's settings are `ProcessParams.dot_params` and `dot_detector`).
+
+**How it works.**
+- The laser frames of a recording in turn are positioned on the targets and solved jointly. The dot frames are
+  placed between them with today's placing code, roles swapped, and the depth is fused there. Each laser frame's
+  points are fused at its own pose.
+- Every frame left out is counted with its reason (refused by the tracker, `ambiguous_resolved`, not placed again
+  by the solve, after a tracker failure), and each dot frame left out with its cause (a laser frame beside it has
+  no pose, the scan's first or last frame, a cut, a gap the recording itself has).
+- Stretches without a pose are listed. The scan warns when dot frames are lost because a laser frame beside them
+  has no pose, when the joint solve did not run or failed, when the tracker failed, and when a target moved. It
+  warns; it does not stop.
+- `dot_targets.json` holds the map. A recording without frames in turn is refused before anything is written, and
+  a refused scan leaves no new empty folder.
+- Results without the mode are unchanged (the digest tests of `test_app_process_unchanged.py`).
+
+**The measurement that decides: the standing walls at 1280 x 800 on the graphics card.** Seeds 0 to 2, 240 frames
+in turn at 60 a second (the scorecard's fins motion), targets 50 and 65 mm apart on the table and the base plate
+(10 to 18 in view in the median, 4 at the least). Each recording processed today's way, in the new mode, and at
+true poses given in the dots run's own world (so the mesh's grid lies against the part alike); the depth is
+computed once per recording. Thickness error in mm, the range over the six recordings:
+
+| | 0.5 mm wall | 1 mm wall | 2 mm wall | path, median / largest |
+|---|---|---|---|---|
+| raw reading from the frames, today | +0.32 to +0.71 | +0.29 to +0.70 | +0.15 to +0.66 | 0.64 to 5.6 / 1.1 to 9.3 |
+| raw, dots | -0.03 to -0.01 | -0.03 to +0.02 | -0.04 to -0.02 | 0.03 to 0.05 / 0.07 to 0.17 |
+| raw, true poses | -0.03 to -0.01 | -0.03 to +0.02 | -0.03 to -0.02 | |
+| mesh, today | +1.11 to +1.27 | +0.85 to +1.01 | +0.43 to +0.62 | |
+| mesh, dots | +0.76 to +0.84 | +0.44 to +0.74 | +0.22 to +0.33 | |
+| mesh, true poses | +0.76 to +0.83 | +0.44 to +0.75 | +0.23 to +0.34 | |
+
+- **With dots the frames are where true poses put them:** the raw reading is within 0.01 mm of the true poses' on
+  every wall and recording, with no inward pull, and the mesh within 0.06 mm of the mesh at true poses. Against
+  the truth in the recording, the laser frames are 0.007 to 0.013 mm off in the median (largest 0.14) and the dot
+  frames 0.021 to 0.027 (largest 0.15). No frame is lost at 50 mm; on one recording at 65 mm four laser frames
+  see too few targets and five dot frames are left out, with a warning.
+- **Against today on the same recording the mesh is thinner** by 0.28 to 0.43 mm on the 0.5 mm wall, 0.17 to
+  0.44 on the 1 mm wall and 0.19 to 0.29 on the 2 mm wall, on every recording.
+- **Against Markers mode with tags** (X17, above: other recordings of the same scene; raw -0.11 to -0.47 mm, mesh
+  +0.80 to +1.24, 4 to 29 frames lost): better on all three counts. **The plan's stop rule ("no better than
+  Markers mode with tags") is not met; the work goes on.**
+- **What is left is the mesh's own:** +0.2 to +0.8 mm at true poses, most on the thinnest wall. Positioning cannot
+  remove it; that is the mesh model's work (X16 reads the thickness from the frames for this reason).
+
+**With fewer targets** (85 mm apart; 4, 6 and 8 in view in the median, 3 or 4 at the least): one recording keeps
+every frame and reads as above; on the two others 39 and 56 of 120 laser frames are refused (too few targets at
+the start, or lost after a stretch with 3) and as many dot frames are left out, with a warning. The frames that
+are kept are placed as well as the others (0.04 to 0.05 mm), but a wall that lost its frames is incomplete in the
+mesh and its reading means nothing (one read -0.22 mm).
+
+**The 1.3 m panel at 1280 x 800 on the graphics card,** seed 0, one pass of 18.85 s over its whole length (the
+three-pass sweep of the earlier study, where today's way read 0.12 to 0.5 %, was not run):
+
+| targets in view, median (least) | today: path / mesh edges | dots: path / target map / mesh edges | mesh edges at true poses | laser frames positioned |
+|---|---|---|---|---|
+| 33 (26) | +0.004 / +0.067 % | +0.0005 / -0.0005 / +0.047 % | +0.045 to +0.052 % | 188 of 188 |
+| 16 (9) | +0.004 / +0.060 % | +0.0010 / +0.0001 / +0.046 % | +0.049 to +0.059 % | 188 |
+| 9 (5) | +0.012 / +0.065 % | +0.0007 / -0.0007 / +0.046 % | +0.049 to +0.058 % | 188 |
+| 4 (3) | +0.017 / +0.069 % | scan lost | | 66 |
+
+- With 9 or more in view the length along the path and in the target map is within 0.001 % (0.013 mm in 1.3 m);
+  the need is 0.05 %. The edges read from the mesh carry their own +0.05 % at true poses, and the dots run reads the same
+  within 0.013 %. Today's way in one pass at this size is itself within 0.02 % along the path.
+- With 4 in view two thirds of the frames are refused and 120 of 189 dot frames left out, with a warning.
+
+**False alarms to find:** 8 targets on four of the thirteen dots runs (those at 50 mm spacing) were marked "moved"
+and left out of the map, though nothing moves in the simulator. The poses did not suffer; the cause is not found
+(a target partly hidden from some views is the first suspect).
+
+**On the processor at 640 x 400** (the agent's runs, before the graphics card's): the frames are placed as well
+(with 6 or more in view the raw reading within 0.04 mm of true poses; the path 0.05 to 0.10 mm in the median; the panel within 0.006 %
+with 8 or more in view), but nothing can be said there about the mesh or about today's way: the matcher at half
+size reads +0.1 to +0.3 mm thick at true poses, the mesh loses the 0.5 mm wall in most runs, true poses included,
+and today's tracking slips (path 23 to 66 mm). There, with 4 to 5 in view, the tracker loses the scan and does
+not find it again (58 to 112 of 120 dot frames, 146 and 185 of 188 on the panel): its map grows only from
+positioned frames.
+
+**Review** (a second agent, with its own probes). No change with the mode off and no frame fused at a pose the
+tracker did not trust. Found and mended before the graphics card's runs: a joint solve that failed or did not run
+was silent; a tracker exception on one frame stopped the scan; a frame the solve could not place again kept its
+earlier pose (it now carries none); a refusal left an empty folder; the end-of-scan warning was not decided from
+its cause; the test bounds were loose (now about twice what is measured: laser frames 0.075 / 0.17 mm, dot
+frames 0.08 / 0.15 mm, median / largest) and nine edge cases had no test. The reviewer's cases were run again
+after the mends.
+
+**Tests.** `tests/test_app_process_dots.py` 23; `tests/test_track_dot_targets.py` 25 (one new: the solve says how
+it placed each frame). With the frame pass's in-turn, digest, pipeline, placing, motion and quality tests: 106 passed, 3 skipped on the graphics card (no driver timeout); with the detector's and the simulator targets' tests as well, 208 passed, 4 skipped on the processor (deprecation warnings as errors).
+
+**Not safe yet.**
+- A scan whose tracker is lost stays lost until it sees targets it knows; a scan that starts over too few
+  targets starts late. With about 4 in view expect a partial scan, said in a warning.
+- The false "moved" alarms above.
+- Finding the targets costs about 200 ms a stereo frame on the processor (task 3).
+- Not built in this task: Straighten's anchors from targets, a merge of two scans that share targets, the ball
+  bar, 150 mm camera spacing, the app. Never met in these runs: an `ambiguous_resolved` pose on rendered frames.
+- Simulation only: ideal cameras, the film's brightness an extrapolation (task 1b).
+
+Work files: `D:\OpenHandScan-work\scratch\x23d` (`gpu\results.json`, `measure.py table`), the reviewer's in
+`x23d_review`.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

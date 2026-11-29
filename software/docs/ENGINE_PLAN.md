@@ -1594,7 +1594,7 @@ reference. Nothing here is built.
   cooled again. The calibration already records its temperature. If the board bends: one fixed
   screw and three that let it slide.
 
-### [ ] X23. Round reflective targets as the accurate positioning (rev2 path, step 3) (L): planned 2026-11-28; tasks 1 to 3 done; two frames across a thin wall placed 0.007 to 0.013 mm apart (today 0.3 to 1.0); task 4 next
+### [ ] X23. Round reflective targets as the accurate positioning (rev2 path, step 3) (L): planned 2026-11-28; tasks 1 to 3 and 4a done; with dots the standing walls' frames and mesh equal those at true poses (the mesh 0.2 to 0.4 mm thinner than today), the stop rule not met; task 4b next
 
 **Why.** The owner's goal for rev2: "the most accurate scanner that someone could make at their house"
 (`REV2_STUDY.md`, "The direction chosen"). Three of the four results of E-D3 are positioning errors
@@ -1674,6 +1674,16 @@ only when it is really hard.
    1.3 m panel (length error against 0.12 to 0.5 % and the need of 0.05 %), a merge of two scans that
    share targets, and the artefact check of `tools/verify_scan.py` on a simulated ball bar. With eight,
    four and two dots in view, at 60 mm and at 150 mm camera spacing.
+   *Task 4a, done 2026-11-29* (`VALIDATION.md`, "Round reflective targets", task 4a): the mode in the
+   frame pass (`PipelineParams(mode="dots")`, off by default) and the walls and the panel. At 1280 x 800
+   on the graphics card, three seeds, 10 or more targets in view: the frames' raw wall reading within
+   0.01 mm of true poses (today +0.15 to +0.71 mm), the mesh within 0.06 mm of the mesh at true poses
+   and 0.17 to 0.44 mm thinner than today's, no frame lost; the 1.3 m panel within 0.001 % in one pass
+   with 9 or more in view. With about 4 in view a third to two thirds of the frames are refused, with a
+   warning. Eight targets falsely marked "moved" in thirteen runs: to find.
+   *Task 4b, open:* Straighten's anchors from targets; a merge of two scans that share targets; the
+   artefact check on a simulated ball bar; 150 mm camera spacing; the panel's three-pass sweep; finding
+   the scan again once lost (a second map segment joined later); the false "moved" alarms.
 5. *The app, the guide, the firmware's third light* (Sonnet, later, and only after task 4 shows the
    gain and the owner has seen the numbers).
 
@@ -1683,6 +1693,10 @@ commit. An independent review of each by a second agent before it is committed.
 **Stop rules.** Task 4's thin-wall result no better than Markers mode with tags (X17): stop and say
 so; the cause is then not the marker. A pose bias like X17's inward pull showing with dots too: find
 it before going on. Centres worse than 0.1 px in ordinary frames: frames of their own first.
+**Against them (2026-11-29, task 4a):** the thin-wall result is better than Markers mode with tags on
+the raw reading, the mesh and the frames lost, and equal to true poses: go on. No inward pull with
+dots. What is left on the walls (+0.2 to +0.8 mm at true poses) is the mesh model's and is not X23's
+to mend. On the processor at 640 x 400 the mesh showed no gain; that size cannot judge it.
 
 ### An outside review (2026-11-23)
 The owner asked another AI for a second opinion on the four results of E-D3, from a written

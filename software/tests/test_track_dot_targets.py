@@ -389,6 +389,25 @@ def test_the_joint_solve_recovers_a_perturbed_map_and_poses():
     assert 0.5 < res.chi2_red < 1.5 and res.outliers.sum() == 0
 
 
+def test_the_solve_says_how_it_placed_each_frame():
+    """``frames[k]["placed_by_solve"]``: "solved" for the solve's keyframes, "refit" for a frame placed again on the
+    solved map, None for one left at its pose from before (here: one whose views were taken away); nothing before a
+    solve, and a frame not tracked is never marked placed."""
+    rng = np.random.default_rng(14)
+    C, N = table(3)
+    tr = _scan(rng, C, N, sweep(30, -60.0, 60.0))  # 4 mm a step: frames between keyframes
+    assert all("placed_by_solve" not in f for f in tr.frames)
+    k_bare = next(k for k, f in enumerate(tr.frames) if not f["keyframe"])
+    tr.frames[k_bare]["obs"] = tr.frames[k_bare]["obs"][:1]  # too few views to be placed again
+    T_before = tr.frames[k_bare]["T_wc"].copy()
+    res = tr.solve()
+    how = [f["placed_by_solve"] for f in tr.frames]
+    assert {how[k] for k in res.frames} == {"solved"}
+    assert how[k_bare] is None and np.array_equal(tr.frames[k_bare]["T_wc"], T_before)
+    others = [k for k in range(len(how)) if k not in res.frames and k != k_bare]
+    assert others and all(how[k] == "refit" for k in others)
+
+
 def _far_pair(tr, Ct):
     """Map ids of the two map targets farthest apart, and their true distance."""
     ids = list(tr.map)

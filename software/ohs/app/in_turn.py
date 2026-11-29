@@ -30,7 +30,7 @@ from typing import Any
 import numpy as np
 
 from ohs.geometry import invert_se3, pose_error
-from ohs.track.pose_between import LEFT_OUT_REASONS, PlacingParams, place_laser_frames, pose_between
+from ohs.track.pose_between import LEFT_OUT_REASONS, Placed, PlacingParams, place_laser_frames, pose_between
 from ohs.vision.laser import depth_check, depth_gap
 
 __all__ = ["DOT_KINDS", "GAP_FACTOR", "LaserFrames"]
@@ -81,7 +81,12 @@ class LaserFrames:
         r = self.pipe.laser_frame(frame)
         for k, v in r.timings_ms.items():
             self._timings.setdefault(k, []).append(float(v))
-        e = _Pending(int(r.index), float(r.t), r.laser_points, before=self._last)
+        self.known_frame(int(r.index), float(r.t), r.laser_points)
+
+    def known_frame(self, index: int, t: float, pts: dict[str, np.ndarray]) -> None:
+        """A laser frame whose points were found already (positioning on targets, :mod:`ohs.app.dot_pass`, finds them
+        when it reads the frame): as :meth:`laser_frame`, without finding them again."""
+        e = _Pending(int(index), float(t), pts, before=self._last)
         self._pending.append(e)
         self._waiting.append(e)
 
@@ -119,10 +124,20 @@ class LaserFrames:
 
     # ------------------------------------------------------------------ at the end
     def finish(self, traj_rows: list, cuts: list[tuple[float, float]], max_gap_s: float,
-               gt: dict[int, np.ndarray] | None) -> tuple[list, dict]:
+               gt: dict[int, np.ndarray] | None, own: dict[int, tuple[np.ndarray | None, str | None]] | None = None
+               ) -> tuple[list, dict]:
         """Place the laser frames between the dot frames ``traj_rows`` (``(index, t, ok, T_wc)``, the final poses),
         add the points of those placed to the laser cloud. Returns ``(rows of the used laser frames, report
-        part)``."""
+        part)``. ``own`` (positioning on targets, :mod:`ohs.app.dot_pass`): laser frame index -> ``(T_wc, None)``, the
+        frame's own pose, or ``(None, reason)``, why it has none; nothing is placed between the dot frames then (a
+        frame not in ``own`` is left out as "not_positioned")."""
+        if own is not None:
+            placed = []
+            for e in self._pending:
+                T, why = own.get(e.index, (None, "not_positioned"))
+                placed.append(Placed(e.index, e.t, T, "dot_targets") if T is not None
+                              else Placed(e.index, e.t, None, None, why or "not_positioned"))
+            return self._use(placed, traj_rows, gt, max_gap_s, own=True)
         dots = sorted(traj_rows, key=lambda r: float(r[1]))
         keep, last_t = [], -math.inf
         for r in dots:  # strictly increasing times (two dot frames at the same time: the first)
@@ -134,6 +149,10 @@ class LaserFrames:
         breaks = {k for k in range(1, len(dots)) if any(a <= dt[k] and b >= dt[k - 1] for a, b in cuts)}
         placed = place_laser_frames([(e.index, e.t) for e in self._pending], dots, breaks=breaks,
                                     max_gap_s=max_gap_s, params=self.placing)
+        return self._use(placed, traj_rows, gt, max_gap_s)
+
+    def _use(self, placed: list, traj_rows: list, gt: dict[int, np.ndarray] | None, max_gap_s: float,
+             own: bool = False) -> tuple[list, dict]:
         rows: list = []
         methods: Counter = Counter()
         left: Counter = Counter()
@@ -156,13 +175,20 @@ class LaserFrames:
                     raw[name] += m
             methods[pl.method] += 1
             rows.append((pl.index, pl.t, True, pl.T_wc))
+        if own:
+            left_out = {r: left[r] for r in sorted(left)}
+            placing = {"rule": "each laser frame at its own pose on the targets (ohs.app.dot_pass)",
+                       "dot_targets": methods["dot_targets"]}
+        else:
+            left_out = {r: left[r] for r in LEFT_OUT_REASONS if left[r]}
+            placing = {"rule": "cubic through the four tracked dot frames around it when they follow one another "
+                               "and are evenly spaced, else straight between the two beside it",
+                       "cubic": methods["cubic"], "straight": methods["straight"], "max_gap_s": max_gap_s,
+                       "even_ratio": float(self.placing.even_ratio), "cubic_on": bool(self.placing.cubic)}
         part: dict[str, Any] = {
             "used": len(rows),
-            "left_out": {r: left[r] for r in LEFT_OUT_REASONS if left[r]},
-            "placing": {"rule": "cubic through the four tracked dot frames around it when they follow one another "
-                                "and are evenly spaced, else straight between the two beside it",
-                        "cubic": methods["cubic"], "straight": methods["straight"], "max_gap_s": max_gap_s,
-                        "even_ratio": float(self.placing.even_ratio), "cubic_on": bool(self.placing.cubic)},
+            "left_out": left_out,
+            "placing": placing,
             "lasers": {
                 "n_points_raw": {name: int(raw[name]) for name in sorted(raw)},
                 "frames_with_points": n_with,

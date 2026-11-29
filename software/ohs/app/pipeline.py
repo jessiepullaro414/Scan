@@ -251,7 +251,9 @@ __all__ = [
 
 log = logging.getLogger(__name__)
 
-MODES = ("markerless", "markers")
+#: "dots": positioning on round reflective targets in the laser frames of a recording in turn (ENGINE_PLAN X23); a
+#: whole-recording pass (ohs.app.process, ohs.app.dot_pass): FramePipeline itself refuses it
+MODES = ("markerless", "markers", "dots")
 RECON_MODELS = ("auto", "confidence", "open3d")
 THIN_WALLS = ("auto", "on", "off")  # PipelineParams.thin_walls
 START_PREDICT = ("pose", "fit")  # PipelineParams.start_predict (module docstring, "The scan's start")
@@ -425,7 +427,7 @@ def _tracking_depth_small(d: np.ndarray, gx: np.ndarray, gy: np.ndarray, slope: 
 class PipelineParams:
     """What :class:`FramePipeline` runs. ``None`` sub-parameters mean defaults for ``scale``."""
 
-    mode: str = "markerless"  # "markerless" | "markers"
+    mode: str = "markerless"  # "markerless" | "markers" | "dots" (process_recording only: ohs.app.dot_pass)
     scale: float = 1.0  # 1.0 offline, 0.5 live
     use_imu: bool = True
     use_lasers: bool = True
@@ -540,6 +542,10 @@ class LaserFrameResult:
     lines: LaserLines | None  # left rectified image
     lines_right: LaserLines | None
     timings_ms: dict[str, float]
+    # the rectified pair (pipeline scale), only with laser_frame(keep_images=True): positioning on targets
+    # (ohs.app.dot_pass) reads the targets in them
+    left_r: np.ndarray | None = None
+    right_r: np.ndarray | None = None
 
 
 @dataclass
@@ -615,6 +621,9 @@ class FramePipeline:
         self.params = p = params if params is not None else PipelineParams()
         if p.mode not in MODES:  # PipelineParams validates too, but fields may have been reassigned
             raise ValueError(f"mode must be one of {MODES}, got {p.mode!r}")
+        if p.mode == "dots":
+            raise ValueError("mode \"dots\" positions a whole recording at once (its laser frames on the targets, then "
+                             "the dot frames between them): use ohs.app.process.process_recording")
         if model is not None and p.tracking:
             raise ValueError("a model passed on from another pipeline only fuses: set PipelineParams.tracking=False")
         self.rectifier = Rectifier(calib.stereo, p.scale)
@@ -1028,12 +1037,13 @@ class FramePipeline:
             self.finish_start()
         return FrameResult(int(frame.index), t, left_r, right_r, depth, lines, pts, track, tim, lines_r, extra, sigma)
 
-    def laser_frame(self, frame: StereoFrame) -> LaserFrameResult:
+    def laser_frame(self, frame: StereoFrame, keep_images: bool = False) -> LaserFrameResult:
         """The laser points of a frame that holds the laser lines only (frames in turn; module docstring, "Frames
         in turn"): rectified, its lines found in both images and triangulated on the planes with the stereo check,
         as in :meth:`process`, but with no dense depth (the frame has none) and so without the depth check. Nothing
         is tracked, fused or added to the laser cloud, and the frame is not counted: the caller places the frame's
-        pose and adds its points with :meth:`add_laser_frame`. Without laser planes the points are empty."""
+        pose and adds its points with :meth:`add_laser_frame`. Without laser planes the points are empty.
+        ``keep_images``: the result also holds the rectified pair (positioning on targets, :mod:`ohs.app.dot_pass`)."""
         self._check_open()
         tim: dict[str, float] = {}
         t_start = time.perf_counter()
@@ -1051,6 +1061,8 @@ class FramePipeline:
             lines, lines_r, pts, tim["laser_extract_cpu"], tim["laser_triangulate_cpu"], _ = _lines_then_points(
                 futs, partial(laser_points, left_r, right_r, self.K, self.baseline, self.planes, self.laser_params))
         tim["total"] = _ms(t_start)
+        if keep_images:
+            return LaserFrameResult(int(frame.index), float(frame.t_host), pts, lines, lines_r, tim, left_r, right_r)
         return LaserFrameResult(int(frame.index), float(frame.t_host), pts, lines, lines_r, tim)
 
     def add_laser_frame(self, pts: dict[str, np.ndarray], T_wc: np.ndarray) -> int:

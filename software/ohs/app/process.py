@@ -100,6 +100,20 @@ the cuts) are processed, each fused at its pose with :meth:`FramePipeline.proces
 the pipeline runs with a single model and no gyro (nothing is tracked), and the marker map is
 not refined. ``trajectory.csv`` then holds the given poses, the report says
 ``"poses": "given"``, and the ground-truth errors (simulated data) measure those poses.
+
+**Positioning on targets** (``PipelineParams(mode="dots")``, ENGINE_PLAN X23; off: the default mode is
+"markerless"). For a recording whose frames come in turn, with round reflective targets lit in its laser frames
+(:mod:`ohs.app.dot_pass`): before the pass, the selected laser frames are positioned on the targets
+(``ProcessParams.dot_params`` / ``dot_detector``: the tracker's and the detector's settings) and solved jointly; the
+selected dot frames are placed between the positioned laser frames; the pass then fuses the dot frames at those poses
+as at given poses (a pipeline that tracks nothing) and each positioned laser frame's points at its own pose. Frames
+that cannot be positioned or placed are left out, counted with their reasons in ``report["dot_targets"]`` (and the
+laser frames' in ``report["frames_in_turn"]``), and a scan that loses dot frames that way says so in
+``report["warnings"]``; ``dot_targets.json`` holds the solved target map, ``report["poses"]`` is ``"dot_targets"``,
+the path's check runs on the placed path. A recording without frames in turn is refused (``ValueError``) before
+anything is written; a scan with no laser frame, or where no dot frame can be placed (no targets read), is refused
+after the laser frames are read, and its result folder is removed when this call made it and it is still empty. With
+``poses`` given the mode fuses them as any mode does.
 """
 from __future__ import annotations
 
@@ -114,15 +128,18 @@ from typing import Any, Callable
 
 import numpy as np
 
+from ohs.app import dot_pass
 from ohs.app.in_turn import DOT_KINDS, GAP_FACTOR, LaserFrames
 from ohs.app.pipeline import FrameResult, FramePipeline, PipelineParams
 from ohs.calib.scan_health import HEALTH_VERSION, ScanHealth
 from ohs.geometry import integrate_gyro, invert_se3, pose_error
 from ohs.io.recording import FRAME_KINDS, RecordingReader, effective_frame_step, recorded_frame_rate
 from ohs.mesh.confidence import SIGMA_NONE_MM, sigma_stats
+from ohs.track.dot_targets import DotParams
 from ohs.track.path_check import check_path
 from ohs.track.posegraph import write_trajectory
 from ohs.types import ScannerCalibration
+from ohs.vision.targets import TargetParams
 
 __all__ = ["ProcessParams", "process_recording", "trajectory_errors", "cut_intervals", "pick_frames_by_motion",
            "effective_frame_step", "recorded_frame_rate", "EXPORT_FORMATS"]
@@ -164,6 +181,10 @@ class ProcessParams:
     # frames beside it disagrees with (ohs.app.in_turn, "The depth check"). Off: they are only counted, since the
     # check could thin a thin part the neighbours' depth does not hold.
     laser_frame_depth_check: bool = False
+    # positioning on round reflective targets (PipelineParams(mode="dots"); module docstring, "Positioning on
+    # targets"): the target tracker's and the detector's settings (None: their defaults)
+    dot_params: DotParams | None = None
+    dot_detector: TargetParams | None = None
 
 
 # --------------------------------------------------------------------------- frame selection
@@ -463,10 +484,16 @@ def process_recording(
     rec_path = Path(rec_path)
     out = Path(out_dir)
     p = params if params is not None else ProcessParams()
+    mode_name = p.pipeline.mode
+    first_use_imu = bool(p.pipeline.use_imu)  # the first pass's setting, for its pick by motion (below)
+    # positioning on targets (module docstring): the frames are fused at poses found before the pass, by a pipeline
+    # that tracks nothing (with given poses those are fused, as in any mode)
+    dots = mode_name == "dots" and poses is None
+    if mode_name == "dots":
+        p = replace(p, pipeline=replace(p.pipeline, mode="markerless", tracking=False, use_imu=False))
     if poses is not None:
         poses = {int(k): np.asarray(T, dtype=np.float64).reshape(4, 4) for k, T in poses.items()}
         # nothing is tracked: no tracking model and no gyro prior, only the reconstruction
-        first_use_imu = bool(p.pipeline.use_imu)  # the first pass's setting, for its pick by motion (below)
         p = replace(p, pipeline=replace(p.pipeline, tracking=False, use_imu=False))
     export = _check_export(tuple(p.export))
     if int(p.frame_step) < 1:
@@ -499,6 +526,10 @@ def process_recording(
             f"the calibration is for {calib.stereo.image_size[0]}x{calib.stereo.image_size[1]} images but the recording "
             f"has {size[0]}x{size[1]}: use the calibration of this camera mode"
         )
+    # positioning on targets reads them in laser frames: refused before anything is written
+    if dots and not (reader.has_kinds and np.any(reader.kinds() != "both")):
+        raise ValueError(f"{rec_path}: {dot_pass.NEEDS_IN_TURN}")
+    out_created = not out.exists()  # a refusal found only later removes the folder if this call made it (and it is empty)
     out.mkdir(parents=True, exist_ok=True)
 
     pipe = FramePipeline(calib, p.pipeline)
@@ -583,7 +614,7 @@ def process_recording(
         after_cut = set()
     selection: dict[str, Any] = {"by": "step"}
     # why frames cannot be picked by motion (None: they can); also says whether the first pass of given poses could
-    use_imu = bool(p.pipeline.use_imu) if poses is None else first_use_imu
+    use_imu = first_use_imu
     why_not = (None if len(imu_t) >= 2 and calib.imu is not None and use_imu else
                "the recording has no IMU samples" if len(imu_t) < 2 else
                "there is no IMU calibration" if calib.imu is None else "the IMU is switched off (use_imu=False)")
@@ -608,6 +639,44 @@ def process_recording(
             if selection["picked_without_gyro"]:
                 log.warning("%d frames were picked because the IMU samples do not cover them (no gyro there)",
                             selection["picked_without_gyro"])
+    dot_part: tuple[dict, list[str]] | None = None
+    dot_pos = None
+
+    def refuse(msg: str) -> ValueError:
+        """Positioning on targets found nothing to fuse: the pass is let go and the result folder removed when this
+        call made it and it is still empty (a folder that was there before, or holds anything, is left as it is)."""
+        if health is not None:
+            health.close()
+        pipe.close()
+        if out_created and out.is_dir() and not any(out.iterdir()):
+            out.rmdir()
+        return ValueError(msg)
+
+    if dots:
+        # positioning on targets: the laser frames on the targets first, then the dot frames between them
+        if not laser_pos:
+            raise refuse(f"no selected frame of {rec_path} holds the lasers: no targets to position on")
+        t_all = reader.times()
+        index_of = reader.indices
+        log.info("positioning %d laser frames on the targets", len(laser_pos))
+        dot_pos = dot_pass.position_laser_frames(reader.iter_ahead(laser_pos, READ_AHEAD_FRAMES), pipe,
+                                                 p.dot_params, p.dot_detector)
+        # the usual gap between the selected laser frames: their recorded interval times the step
+        las_dt = np.diff(t_all[np.asarray(laser_pos, dtype=np.int64)])
+        gap_s = GAP_FACTOR * float(np.median(las_dt)) if len(las_dt) else math.inf
+        dot_list = [(int(index_of[q]), float(t_all[q])) for q in positions]
+        placed = dot_pass.place_dot_frames(dot_list, dot_pos, cuts=cuts, max_gap_s=gap_s)
+        dot_part = dot_pass.dot_report(dot_pos, placed, dot_list, gap_s, p.dot_params, p.dot_detector,
+                                       reader.ground_truth_poses())
+        poses = {pl.index: pl.T_wc for pl in placed if pl.T_wc is not None}
+        lf = dot_part[0]["laser_frames"]
+        log.info("positioning on targets: %d of %d laser frames positioned (refused: %s), %d of %d dot frames placed "
+                 "between them", lf["positioned"], lf["tracked"], lf["refused"] or "none", len(poses), len(dot_list))
+        if not poses:
+            raise refuse(f"no dot frame of {rec_path} could be placed between laser frames positioned on targets "
+                             f"({lf['positioned']} of {lf['tracked']} laser frames positioned; refused: "
+                             f"{lf['refused'] or 'none'}): are there targets in view, and the ring lights on in the "
+                             "laser frames?")
     n_unposed = 0
     if poses is not None:
         index_of = reader.indices
@@ -618,7 +687,7 @@ def process_recording(
             raise ValueError(f"none of the given poses belongs to a selected frame of {rec_path}: nothing to fuse")
         log.info("fusing %d frames at given poses (%d selected frames have none)", len(positions), n_unposed)
     n = len(positions)
-    log.info("processing %s: %d of %d frames (%s mode, scale %.2f)", rec_path, n, len(reader), p.pipeline.mode, p.pipeline.scale)
+    log.info("processing %s: %d of %d frames (%s mode, scale %.2f)", rec_path, n, len(reader), mode_name, p.pipeline.scale)
     rows: list[dict] = []
     traj_rows: list[tuple[int, float, bool, np.ndarray]] = []
     timings: dict[str, list[float]] = {}
@@ -630,14 +699,28 @@ def process_recording(
     # frames in turn: the laser frames between the dot frames, in recording order
     laser_frames = LaserFrames(pipe, apply_check=bool(p.laser_frame_depth_check)) if in_turn else None
     laser_set = set(laser_pos)
-    order = sorted(positions + laser_pos) if laser_pos else positions
+    # positioning on targets: the laser frames were read already (their points are kept), so only the dot frames are
+    # read; each laser frame joins the laser frames in recording order before the dot frame after it
+    order = positions if dots else sorted(positions + laser_pos) if laser_pos else positions
+    known = list(laser_pos) if dots else []
+    t_rec = reader.times() if dots else None
+    idx_rec = reader.indices if dots else None
+
+    def feed_known(upto: int | None) -> None:
+        while known and (upto is None or known[0] < upto):
+            q = known.pop(0)
+            i = int(idx_rec[q])
+            laser_frames.known_frame(i, float(t_rec[q]), dot_pos.points.get(i, {}))
+
     frames = reader.iter_ahead(order, READ_AHEAD_FRAMES)  # a thread reads the next frames meanwhile
     try:
         k = -1
         for pos, frame in zip(order, frames):
-            if pos in laser_set:  # a frame with the laser lines only: its points now, its pose at the end
+            if pos in laser_set and not dots:  # a frame with the laser lines only: its points now, its pose at the end
                 laser_frames.laser_frame(frame)
                 continue
+            if dots:
+                feed_known(pos)
             k += 1
             if pipe.gyro_enabled and j_imu < len(imu_t):
                 j_new = int(np.searchsorted(imu_t, frame.t_host - offset + IMU_LOOKAHEAD_S, side="right"))
@@ -666,6 +749,8 @@ def process_recording(
                 log.info("  %d / %d frames, %d tracked", k + 1, n, pipe.n_tracked)
         # the scan's start (ohs.app.pipeline, "The scan's start"; off by default): its frames were registered again
         # when it ended, so their poses are taken from the pipeline
+        if dots:
+            feed_known(None)
         pipe.finish_start()
         if pipe.start_report is not None:
             traj_rows = [(i, t, ok, T) for (i, _, _, _), (t, T, ok) in zip(traj_rows, pipe.trajectory())]
@@ -678,7 +763,10 @@ def process_recording(
             by_motion = selection.get("by") == "motion" or (selection.get("by") == "given poses" and why_not is None)
             gap_steps = int(p.frame_max_gap) if by_motion else laser_step
             max_gap_s = (GAP_FACTOR * turn["dot_interval_s"] * gap_steps if turn["dot_interval_s"] else math.inf)
-            laser_rows, part = laser_frames.finish(traj_rows, cuts, max_gap_s, reader.ground_truth_poses())
+            own = None
+            if dots:  # each laser frame at its own pose on the targets, or left out with the tracker's reason
+                own = {i: (T, why) for i, T, why in zip(dot_pos.index, dot_pos.T_wc, dot_pos.reason)}
+            laser_rows, part = laser_frames.finish(traj_rows, cuts, max_gap_s, reader.ground_truth_poses(), own=own)
             if n_laser_cut:
                 part["left_out"]["cut"] = part["left_out"].get("cut", 0) + n_laser_cut
             turn_block = {
@@ -698,7 +786,7 @@ def process_recording(
             "source": reader.meta.get("source"),
             "scene": reader.meta.get("scene"),
             "calibration": calib_source,
-            "mode": p.pipeline.mode,
+            "mode": mode_name,
             "scale": float(p.pipeline.scale),
             "image_size": list(pipe.image_size),
             "frames": {
@@ -718,8 +806,12 @@ def process_recording(
         if turn_block is not None:
             report["frames_in_turn"] = turn_block
         if poses is not None:
-            report["poses"] = "given"
+            report["poses"] = "dot_targets" if dots else "given"
             report["frames"]["without_pose"] = n_unposed
+        if dots:  # positioning on targets: what it did, and the solved target map
+            report["dot_targets"] = dot_part[0]
+            tm = out / "dot_targets.json"
+            tm.write_text(json.dumps(_jsonable(dot_pass.target_map_json(dot_pos)), indent=1), encoding="utf-8")
         if pipe.start_report is not None:
             report["start"] = pipe.start_report
         if spool is not None:  # the depth kept for the fine pass on thin walls (ProcessParams.fine_walls)
@@ -822,9 +914,11 @@ def process_recording(
             files["laser_trajectory"] = str(lt)
 
         # the path's check for a slide (module docstring): it reads the tracked path only, and warns
-        report["warnings"] = []
+        report["warnings"] = list(dot_part[1]) if dots else []
+        for w in report["warnings"]:
+            log.warning("%s", w)
         report["path_check"] = None
-        if poses is None:
+        if poses is None or dots:
             try:
                 cpu_path = (getattr(getattr(pipe, "depth_estimator", None), "backend", None) == "cpu"
                             and getattr(pipe, "model_backend", None) == "open3d")
@@ -856,7 +950,8 @@ def process_recording(
             "reconstruction": {"model": pipe.recon_status, "thin_walls": p.pipeline.thin_walls,
                                "back_mm": pipe.thin_walls_mm,
                                "opposite_mm": pipe.opposite_mm},
-            "tracking": ({"model": "none: fused at the given poses"} if poses is not None
+            "tracking": ({"model": "dot targets in the laser frames (ohs.app.dot_pass)"} if dots
+                         else {"model": "none: fused at the given poses"} if poses is not None
                          else {"model": "separate (filtered depth)", "filter_px": pipe.track_filter_px,
                                "voxel_mm": pipe.track_fusion_params.voxel_mm,
                                "trunc_mm": getattr(pipe.tracker, "trunc_mm", None),
@@ -897,6 +992,8 @@ def process_recording(
             except Exception as exc:  # noqa: BLE001 - a status must not cost the scan
                 log.warning("the calibration status of the scan failed: %s", exc, exc_info=True)
         report["per_frame"] = rows
+        if dots:
+            files["dot_targets"] = str(out / "dot_targets.json")
         files["report"] = str(out / "report.json")
         report["files"] = files
         report["wall_time_s"] = time.perf_counter() - wall0

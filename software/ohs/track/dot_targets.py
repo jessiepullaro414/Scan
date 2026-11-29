@@ -1943,7 +1943,10 @@ class DotTracker:
     def solve(self, scale_bars: Sequence[ScaleBar] = (), all_frames: bool = False, min_views: int = 2) -> BundleResult | None:
         """The joint solve (module docstring, 5) of the keyframes (every tracked frame with ``all_frames``) and the
         targets seen in at least ``min_views`` of them; the map and every frame's pose are updated (frames not in
-        the solve are placed again on the solved map). Scale bars name map target ids. Returns the result."""
+        the solve are placed again on the solved map). Scale bars name map target ids. Returns the result. Each
+        frame's ``placed_by_solve`` (:attr:`frames`) then says how: ``"solved"`` (in the solve), ``"refit"`` (placed
+        again on the solved map) or None (left at its pose from before the solve: too few views of active targets,
+        or a refit that failed). A solve that returns None (too few frames) sets nothing."""
         p = self.params
         fr = [k for k, f in enumerate(self._frames) if f["ok"] and (all_frames or f["keyframe"])]
         if len(fr) < 2:
@@ -1987,6 +1990,9 @@ class DotTracker:
             self._cov1[i] = res.cov_X[n].copy()
             self._info[i] = np.linalg.inv(res.cov_X[n] + 1e-12 * np.eye(3))
             self._infox[i] = self._info[i] @ self._X[i]
+        solved = set(fr)
+        for k, f in enumerate(self._frames):  # how the solve placed each frame (``frames``): "solved", "refit" or None
+            f["placed_by_solve"] = "solved" if k in solved else None
         for n, k in enumerate(fr):
             self._frames[k]["T_wc"] = res.T_wc[n].copy()
             self._frames[k]["cov"] = res.cov_T[n].copy()
@@ -2005,6 +2011,7 @@ class DotTracker:
             if fit.ok:
                 f["T_wc"] = fit.T_wc
                 f["cov"] = fit.cov
+                f["placed_by_solve"] = "refit"
         self._merge_duplicates()
         if self._frames:
             self._T_last = self._frames[-1]["T_wc"].copy()
