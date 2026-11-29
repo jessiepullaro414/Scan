@@ -45,6 +45,7 @@ from ohs.types import Event, ScannerCalibration, StereoFrame
 __all__ = [
     "DEFAULT_BOARD",
     "light_kind",
+    "RING_FRAMES",
     "make_scan_recording",
     "make_stereo_calib_set",
     "make_laser_calib_set",
@@ -54,6 +55,9 @@ __all__ = [
 ]
 
 log = logging.getLogger(__name__)
+
+#: :func:`make_scan_recording`'s ``ring_frames``: the frames that carry the ring lights round the lenses
+RING_FRAMES = ("lasers", "dots", "all", "off")
 
 DEFAULT_BOARD: dict = {"squares_x": 11, "squares_y": 8, "square_mm": 20.0, "marker_mm": 15.0, "dictionary": "DICT_5X5_100"}
 
@@ -141,6 +145,7 @@ def make_scan_recording(
     layout: str | None = None,
     light: str | Sequence[tuple[float, float]] | None = None,
     ring: RingLight | None = None,
+    ring_frames: str | None = None,
 ) -> Path:
     """Simulate a hand-held scan and write it as a recording folder; returns its path.
 
@@ -167,6 +172,13 @@ def make_scan_recording(
     ``RingLight(on=False)`` switches them off); its truth (every target's centre, normal and diameters, and the
     scene's bars) is written to ``ground_truth/targets.json`` and ``meta.json`` has ``targets`` (their number)
     and ``ring_light``. Nothing of this is written for a scene without targets (and no ``ring``).
+
+    ``ring_frames``: which frames carry the ring (ENGINE_PLAN X23: the targets are read in the laser frames,
+    without the projector's dots). ``"lasers"`` (the default with ``light``): the ring is switched with the line
+    lasers, its share of each frame's exposure the lasers' share: on in laser frames, off in dot frames, partly
+    on in a mixed frame. ``"dots"``: with the dot projector instead. ``"all"`` (the default without ``light``):
+    on in every frame, as before frames in turn. ``"off"``: in none. ``meta.json`` then has ``ring_frames`` and,
+    with ``light``, ``ring_shares`` (the ring's share of each frame's exposure, in frame order).
     """
     out = Path(out_dir)
     wall = time.perf_counter()
@@ -202,10 +214,21 @@ def make_scan_recording(
     }
     if shares is not None:
         meta["light"] = light if isinstance(light, str) else [list(s) for s in shares]
+    mode = ring_frames if ring_frames is not None else ("all" if shares is None else "lasers")
+    if mode not in RING_FRAMES:
+        raise ValueError(f"ring_frames must be one of {RING_FRAMES}, got {ring_frames!r}")
+    if shares is None and mode in ("lasers", "dots"):
+        raise ValueError(f"ring_frames={mode!r} needs frames in turn (light=...)")
+    ring_shares: list[float] | None = None
     if sc.targets or ring is not None:
         ring = ring if ring is not None else RingLight()
         meta["targets"] = len(sc.targets)
         meta["ring_light"] = ring.to_dict()
+        meta["ring_frames"] = mode
+        if shares is not None:
+            pick = {"all": lambda d, s: 1.0, "off": lambda d, s: 0.0, "lasers": lambda d, s: s, "dots": lambda d, s: d}[mode]
+            ring_shares = [float(pick(d, s)) for d, s in shares]
+            meta["ring_shares"] = ring_shares
     with Renderer(calib, nominal_emitters(baseline=calib.stereo.baseline, lasers=lasers, layout=layout), sc, rp,
                   ring=ring) as renderer, RecordingWriter(
         out, overwrite=overwrite, png_compression=png_compression, source="sim", kinds=shares is not None, **meta
@@ -220,11 +243,12 @@ def make_scan_recording(
             w.write_event(Event(t, "temperature", f"{c:.2f}"))
         for i in range(len(t_cam)):
             if shares is None:
-                left, right, depth = renderer.render(poses[i])
+                left, right, depth = renderer.render(poses[i], ring_share=0.0 if mode == "off" else 1.0)
                 w.write_frame(StereoFrame(i, float(t_host[i]), left, right))
             else:
                 ds, ls = shares[i]
-                left, right, depth = renderer.render(poses[i], dot_share=ds, line_share=ls)
+                left, right, depth = renderer.render(poses[i], dot_share=ds, line_share=ls,
+                                                     ring_share=1.0 if ring_shares is None else ring_shares[i])
                 kind = light_kind(ds if rp.dots_on else 0.0, ls if rp.lines_on else 0.0)
                 w.write_frame(StereoFrame(i, float(t_host[i]), left, right), kind=kind)
             w.write_ground_truth_pose(i, float(t_host[i]), poses[i])

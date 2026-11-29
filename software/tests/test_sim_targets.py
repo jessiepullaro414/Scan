@@ -523,3 +523,101 @@ def test_other_eye_off_leaves_only_the_own_ring():
     assert abs(vals[0] - 10.0) < 1e-2
     c = 250.0 / math.hypot(250.0, 60.0)
     assert abs(vals[1] - 10.0 - 10.0 * c ** 3) < 0.05
+
+
+# --------------------------------------------------------------------------- the ring in frames in turn (task 1b)
+def _ring_recording(tmp_path, light, **kw):
+    """A small recording of the sphere with targets, its trajectory given, and the frames a fresh renderer gives
+    for the same poses with the ring's shares ``ring_shares`` (the recording's ``meta.json``)."""
+    from ohs.sim.nominal import nominal_emitters
+
+    size = (320, 200)
+    sc = make_scene("sphere_on_plane_targets", 0)
+    calib = nominal_calibration(size)
+    fps, n = 30.0, len(light)
+    t_cam = 100.0 + np.arange(n) / fps + calib.imu.time_offset
+    tr = HandheldTrajectory(target=sc.target, t0=float(t_cam[0]), duration=n / fps, seed=2, baseline=calib.stereo.baseline,
+                            **sc.meta["trajectory"])
+    rec = make_scan_recording(tmp_path / "rec", scene=sc, n_frames=n, fps=fps, image_size=size, seed=2, depth_every=0,
+                              trajectory=tr, light=light, **kw)
+    r = RecordingReader(rec)
+    return r, tr.poses(t_cam), sc, calib, nominal_emitters(baseline=calib.stereo.baseline)
+
+
+def test_the_ring_follows_the_lasers_in_frames_in_turn(tmp_path):
+    """By default the ring is switched with the lasers: off in a dot frame, on in a laser frame, on for the lasers'
+    share in a mixed frame, on in a frame of both; ``meta.json`` says so, and each picture is exactly what the
+    renderer gives with those shares."""
+    light = [(1.0, 0.0), (0.0, 1.0), (0.3, 0.7), (1.0, 1.0)]
+    r, poses, sc, calib, em = _ring_recording(tmp_path, light)
+    assert r.meta["ring_frames"] == "lasers" and r.meta["ring_shares"] == [0.0, 1.0, 0.7, 1.0]
+    assert list(r.kinds()) == ["dots", "lasers", "mixed", "both"]
+    with Renderer(calib, em, sc, RenderParams(seed=2)) as ren:
+        for i, ((ds, ls), want) in enumerate(zip(light, r.meta["ring_shares"])):
+            left, right, _ = ren.render(poses[i], dot_share=ds, line_share=ls, ring_share=want)
+            f = r.frame(i)
+            assert np.array_equal(f.left, left) and np.array_equal(f.right, right)
+
+
+def test_targets_are_dark_in_a_dot_frame_without_the_ring():
+    """A dot frame (ring off) against the same frame with the ring on: the targets' discs are dark without it."""
+    calib = nominal_calibration(SIZE)
+    T = probe()["T"]
+    with Renderer(calib, None, table_scene(), RenderParams(**{**CLEAN, "dots_on": True, "lines_on": True})) as ren:
+        dark = ren.render(T, dot_share=1.0, line_share=0.0, ring_share=0.0)[0]
+        lit = ren.render(T, dot_share=0.0, line_share=1.0, ring_share=1.0)[0]
+        aux = ren.render_aux(T)
+    inner = aux["target_cover"] > 0.999
+    assert float(dark[inner].mean()) < 40.0 < 150.0 < float(lit[inner].mean())
+
+
+@pytest.mark.parametrize("mode,want", [("dots", [1.0, 0.0, 0.3]), ("all", [1.0, 1.0, 1.0]), ("off", [0.0, 0.0, 0.0])])
+def test_the_ring_frames_setting(tmp_path, mode, want):
+    r, *_ = _ring_recording(tmp_path, [(1.0, 0.0), (0.0, 1.0), (0.3, 0.7)], ring_frames=mode)
+    assert r.meta["ring_frames"] == mode and r.meta["ring_shares"] == want
+
+
+def test_the_ring_frames_setting_is_checked(tmp_path):
+    with pytest.raises(ValueError):
+        make_scan_recording(tmp_path / "a", scene="sphere_on_plane_targets", n_frames=1, image_size=(160, 100),
+                            ring_frames="lasers")  # no frames in turn
+    with pytest.raises(ValueError):
+        make_scan_recording(tmp_path / "b", scene="sphere_on_plane_targets", n_frames=1, image_size=(160, 100),
+                            light="in_turn", ring_frames="sometimes")
+    rec = make_scan_recording(tmp_path / "c", scene="sphere_on_plane_targets", n_frames=1, image_size=(160, 100))
+    m = RecordingReader(rec).meta
+    assert m["ring_frames"] == "all" and "ring_shares" not in m
+
+
+def test_frames_in_turn_without_targets_carry_no_ring(tmp_path):
+    """A recording in turn of a scene without targets: no ring written, and its pictures are the renderer's
+    without any ring (byte for byte; the digests in ``tests/test_sim_frames_in_turn.py`` pin the rest)."""
+    from ohs.sim.nominal import nominal_emitters
+
+    size = (160, 100)
+    sc = make_scene("bracket", 1)
+    calib = nominal_calibration(size)
+    t_cam = 100.0 + np.arange(2) / 30.0 + calib.imu.time_offset
+    tr = HandheldTrajectory(target=sc.target, t0=float(t_cam[0]), duration=2 / 30.0, seed=1, baseline=calib.stereo.baseline,
+                            **sc.meta["trajectory"])
+    rec = make_scan_recording(tmp_path / "r", scene=sc, n_frames=2, image_size=size, seed=1, trajectory=tr, light="in_turn")
+    r = RecordingReader(rec)
+    assert not {"ring_frames", "ring_shares", "ring_light", "targets"} & set(r.meta)
+    with Renderer(calib, nominal_emitters(baseline=calib.stereo.baseline), sc, RenderParams(seed=1)) as ren:
+        for i, (ds, ls) in enumerate([(1.0, 0.0), (0.0, 1.0)]):
+            left, _, _ = ren.render(tr.poses(t_cam[i:i + 1])[0], dot_share=ds, line_share=ls)
+            assert np.array_equal(r.frame(i).left, left)
+
+
+def test_whole_ring_leaves_out_partly_hidden_targets():
+    """``targets_in_view(whole_ring=True)`` is the default's list less the targets a nearer edge hides in part:
+    a target hidden whole is in neither; one with its centre seen but its ring cut is in the default list only."""
+    from ohs.sim.scene import Box
+
+    sc = table_scene()
+    calib = nominal_calibration(SIZE)
+    T = probe()["T"]
+    assert list(targets_in_view(sc, T, calib.stereo, whole_ring=True)) == [0]
+    sc.primitives.append(Box(make_se3(np.eye(3), [14.0, 0.0, 30.0]), (10.0, 15.0, 5.0), ConstantAlbedo(0.45), name="edge"))
+    assert list(targets_in_view(sc, T, calib.stereo)) == [0]  # the box (x 4 to 24 mm, on the side away from the right camera) cuts the ring, not the centre
+    assert list(targets_in_view(sc, T, calib.stereo, whole_ring=True)) == []

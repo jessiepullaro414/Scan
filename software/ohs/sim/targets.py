@@ -416,11 +416,13 @@ def ball_bar(center_xy: Sequence[float], yaw_deg: float = 0.0, spacing_mm: float
 
 # --------------------------------------------------------------------------- what a frame sees
 def targets_in_view(scene, T_wc: np.ndarray, stereo, margin_px: float = 12.0, max_entrance_deg: float = 60.0,
-                    occlusion: bool = True) -> np.ndarray:
+                    occlusion: bool = True, whole_ring: bool = False) -> np.ndarray:
     """Ids of the targets a frame at pose ``T_wc`` sees in both cameras: the centre in front of each camera and
     inside its raw image by ``margin_px``, the entrance angle (normal against the direction to that camera) under
     ``max_entrance_deg`` (past about 60 deg the film returns almost nothing), and (``occlusion``) nothing of the
-    scene between the centre and the camera."""
+    scene between the centre and the camera. ``whole_ring``: also nothing between the camera and any of 16 points
+    on the black ring's outer edge (a target partly hidden by a nearer edge is left out; with the default only
+    its centre has to be seen)."""
     from ohs.sim.render import _raw_frames, project_to_raw  # noqa: PLC0415
 
     if not scene.targets:
@@ -447,6 +449,15 @@ def targets_in_view(scene, T_wc: np.ndarray, stereo, margin_px: float = 12.0, ma
             dvec = to_cam[sel] / dist[sel, None]
             occ = scene.occluded(start, dvec, dist[sel] - 1e-3)
             ok[sel[occ]] = False
+        if whole_ring and np.any(ok):
+            a = np.linspace(0.0, 2.0 * np.pi, 16, endpoint=False)
+            for k in np.flatnonzero(ok):
+                t = scene.targets[k]
+                P = t.center + t.ring_radius * (np.cos(a)[:, None] * t.u + np.sin(a)[:, None] * t.v) + 1e-3 * t.normal
+                v = o_w - P
+                dd = np.linalg.norm(v, axis=1)
+                if np.any(scene.occluded(P, v / dd[:, None], dd - 1e-3)):
+                    ok[k] = False
     return ids[ok]
 
 

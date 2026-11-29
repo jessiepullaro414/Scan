@@ -339,7 +339,7 @@ class Renderer:
 
     # ------------------------------------------------------------------ public API
     def render(self, T_wc: np.ndarray, rectified: bool = False, *, dot_share: float = 1.0,
-               line_share: float = 1.0) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+               line_share: float = 1.0, ring_share: float = 1.0) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Render ``(left, right, depth)`` for camera pose ``T_wc`` (frame C -> sim world).
 
         ``left``/``right`` are RAW uint8 images (or rectified ones with ``rectified=True``),
@@ -349,12 +349,13 @@ class Renderer:
         were lit (0 to 1; their light is scaled by it), for frames whose emitters are switched in turn:
         ``(1, 0)`` a dot frame, ``(0, 1)`` a laser frame, ``(0.3, 0.7)`` a frame the switch fell inside,
         ``(0, 0)`` a dark one. An emitter that ``params`` switches off stays off. At the default ``(1, 1)``
-        the pictures are exactly those of before the shares existed.
+        the pictures are exactly those of before the shares existed. ``ring_share``: likewise for the ring
+        lights round the lenses (:attr:`ring`; nothing when they are off or absent).
         """
         T_wc = np.asarray(T_wc, dtype=np.float64).reshape(4, 4)
-        shares = (float(dot_share), float(line_share))
+        shares = (float(dot_share), float(line_share), float(ring_share))
         if not all(0.0 <= s <= 1.0 for s in shares):
-            raise ValueError(f"dot_share and line_share must be within 0..1, got {shares}")
+            raise ValueError(f"dot_share, line_share and ring_share must be within 0..1, got {shares}")
         t0 = time.perf_counter()
         cams = self._rect_cameras() if rectified else self._raw
         jobs = [(cams[0], False, False), (cams[1], False, False)]
@@ -545,7 +546,7 @@ class Renderer:
 
     # ------------------------------------------------------------------ tracing
     def _trace_many(self, jobs: list[tuple[_Camera, bool, bool]], T_wc: np.ndarray,
-                    shares: tuple[float, float] = (1.0, 1.0)) -> list[dict[str, np.ndarray]]:
+                    shares: tuple[float, ...] = (1.0, 1.0)) -> list[dict[str, np.ndarray]]:
         cs = max(1024, int(self.params.chunk_rays))
         tasks = []
         for j, (cam, aux, depth_only) in enumerate(jobs):
@@ -648,7 +649,7 @@ class Renderer:
 
     def _shade(
         self, o_c: np.ndarray, d_c: np.ndarray, pix: np.ndarray, T_wc: np.ndarray, aux: bool, depth_only: bool,
-        shares: tuple[float, float] = (1.0, 1.0), cam: _Camera | None = None, start: int = 0,
+        shares: tuple[float, ...] = (1.0, 1.0), cam: _Camera | None = None, start: int = 0,
     ) -> dict[str, np.ndarray]:
         """Trace one chunk of rays (origin ``o_c``, unit directions ``d_c`` in frame C).
 
@@ -678,7 +679,7 @@ class Renderer:
         E_amb = p.ambient * (0.6 + 0.4 * np.clip(n_w @ _AMBIENT_DIR, 0.0, 1.0)) if p.ambient_on else np.zeros(m)
         E_coh = np.zeros(m)
         layers: dict[str, tuple[np.ndarray, np.ndarray]] = {}
-        dot_share, line_share = shares
+        dot_share, line_share = shares[0], shares[1]
         if p.dots_on and dot_share > 0:
             layers["dots"] = self._dots(X_c, n_c, X_w, n_w, T_wc, aux)
             E_coh += layers["dots"][0] if dot_share == 1.0 else dot_share * layers["dots"][0]
@@ -722,7 +723,7 @@ class Renderer:
     # ------------------------------------------------------------------ ring lights and targets
     def _ring_and_targets(self, amb: np.ndarray, coh: np.ndarray, idx: np.ndarray, t: np.ndarray, X_w: np.ndarray,
                           n_w: np.ndarray, d_w: np.ndarray, o_w: np.ndarray, pix: np.ndarray, alb: np.ndarray,
-                          E_amb: np.ndarray, layers: dict, shares: tuple[float, float], T_wc: np.ndarray,
+                          E_amb: np.ndarray, layers: dict, shares: tuple[float, ...], T_wc: np.ndarray,
                           cam: _Camera | None, start: int) -> dict[str, np.ndarray]:
         """The ring lights' diffuse term on every surface and the targets' film and black ring
         (:mod:`ohs.sim.targets`), written into ``amb`` / ``coh`` at the hit rays ``idx`` of a chunk; returns the
@@ -733,9 +734,10 @@ class Renderer:
         side = cam.side if cam is not None and cam.side else "left"
         other = "right" if side == "left" else "left"
         rg = self.ring
+        ring_power = float(rg.power) * (shares[2] if len(shares) > 2 else 1.0) if self._ring_on else 0.0
         E_ring = np.zeros(m)
         rings: list[tuple[np.ndarray, np.ndarray]] = []  # (LED positions (k,3) world, visibility (m,))
-        if self._ring_on:
+        if self._ring_on and ring_power > 0:
             ref = float(rg.ref_distance_mm)
             for s_name, own in ((side, True), (other, False)):
                 if not own and not rg.other_eye:
@@ -750,7 +752,7 @@ class Renderer:
                     sel = np.flatnonzero(cosr > 0)
                     vis[:] = False
                     vis[sel] = self._visible(X_w[sel], n_w[sel], c_w)
-                E_ring += float(rg.power) * (ref / r) ** 2 * cosr * vis
+                E_ring += ring_power * (ref / r) ** 2 * cosr * vis
                 rings.append((off_c @ R.T + c_w, vis))
             amb[idx] = alb * (E_amb + E_ring)
         tid = np.full(m, -1, dtype=np.int64)
@@ -772,14 +774,14 @@ class Renderer:
             hit = np.flatnonzero(tid >= 0)
             if hit.size and cam is not None and cam.ray_fn is not None:
                 self._shade_targets(amb, coh, idx, hit, tid, c_in, c_out, X_w, o_w, alb, E_amb, E_ring, rings, layers,
-                                    shares, R, tw, cam, start)
+                                    shares, R, tw, cam, start, ring_power)
             tid[c_out <= 0.0] = -1  # an id only where the sample's box meets the sticker
         ids = np.array([tg.id for tg in self._targets] + [-1], dtype=np.int32)
         return {"E_ring": E_ring.astype(np.float32), "target_id": ids[tid], "target_cover": c_in.astype(np.float32),
                 "target_ring_cover": (c_out - c_in).astype(np.float32)}
 
     def _shade_targets(self, amb, coh, idx, hit, tid, c_in, c_out, X_w, o_w, alb, E_amb, E_ring, rings, layers, shares,
-                       R, tw, cam: _Camera, start: int) -> None:
+                       R, tw, cam: _Camera, start: int, ring_power: float = 0.0) -> None:
         """Shade the samples ``hit`` (of the chunk's hit rays) that fall on a target: the dot's and the ring's
         share of each sample's box (the box filter of the linearised edges on the target's plane, from the rays
         through the box's sides), the film's retro return for the ring LEDs, the projector and the lasers
@@ -849,8 +851,8 @@ class Renderer:
             for leds, vis in rings:
                 for L in leds:
                     gn, r, cos_in = gain(np.broadcast_to(L, X.shape))
-                    film_amb += float(rg.power) / n_led * (ref / r) ** 2 * np.clip(cos_in, 0.0, None) * vis[hit] * gn
-        dot_share, line_share = shares
+                    film_amb += ring_power / n_led * (ref / r) ** 2 * np.clip(cos_in, 0.0, None) * vis[hit] * gn
+        dot_share, line_share = shares[0], shares[1]
         E_coh = np.zeros(hit.size)
         film_coh = np.zeros(hit.size)
         srcs = {"dots": self._proj.origin, **{las.name: las.origin for las in self._lasers}}

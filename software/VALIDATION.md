@@ -8023,6 +8023,45 @@ only near predicted places (task 3).
 blooming, motion blur. The gates' thresholds are set on synthetic images. Work files:
 `D:\OpenHandScan-work\scratch\x23b`.
 
+### Task 1b: the targets in the laser frames
+
+The simulator switches the ring lights with the line lasers in a recording with frames in turn
+(`make_scan_recording(light="in_turn")`, `ring_frames="lasers"` by default there): on in the laser frames, off in
+the dot frames, at the lasers' share in a frame the switch fell into; `meta.json` says which frames carry it.
+Existing recordings, in turn or not, are byte for byte unchanged.
+
+**The detector on the same twelve poses, ordinary frames against laser frames** (projector off, lasers and ring
+on; 1280 x 800, both eyes, 674 target images in view; centre error after the perspective correction):
+
+| | ordinary frames | laser frames |
+|---|---|---|
+| found | 517 (77 %) | 610 (91 %) |
+| false targets | 60 | 32, of which 31 are white cells of the sphere scene's AprilTags |
+| centre error, RMS | 0.109 px | 0.046 px |
+| the same without the targets a nearer edge partly hides | 0.103 px | 0.026 px (largest 0.20) |
+| tilt under 30 / 30 to 45 / 45 to 60 degrees | 0.070 / 0.119 / 0.112 | 0.018 / 0.049 / 0.049 |
+| where a laser line lies on the dot (left eye) | 0.121 | 0.079 (9 cases) |
+| where none does | 0.100 | 0.021 |
+| errors within 2 of the detector's own sigma | 51 % | 97 % |
+
+- **The stop rule's 0.1 px is met in the laser frames, in every group; the 0.05 px goal is met overall**, and
+  missed where a laser line lies on the dot and where a target is partly hidden.
+- The misses are targets dimmer than the detector's seed contrast: tilts over 50 degrees and beyond about 400 mm.
+- **Open, for the detector:** a target whose centre is seen but whose ring is cut by a wall or an edge is accepted
+  and lands 0.3 to 1.0 px off, outside its own sigma (10 of 610). It needs a gate.
+
+**What the brightness rests on.** At the ring's 2.2 degrees the film model gives 6 to 35 times a matt white
+surface, and the ring's power was chosen freely; a facing target saturates with half again the power, or with the
+LEDs 7.5 mm from the lens axis instead of 9.5, or with film 1.8 times brighter than the model's (which
+photogrammetry film is said to be). The projector's dots show on the film at 0.85 of matt white, from the same
+extrapolation plus an assumed matt floor. Three measurements on real stickers, with the camera and one LED, would
+replace all of it: the sticker against white paper with the LED 5, 10 and 20 mm from the lens; the same at tilts
+of 0 to 60 degrees; and the projector's dots and each laser line on the sticker against the paper. The owner is
+buying stickers (2026-11-28).
+
+**Tests.** `tests/test_sim_targets.py`, 37 (8 new). With the simulator's, the two study tools', the in-turn frame pass's and the unchanged-results tests: all pass on the processor (188 with the detector's 50) and on the graphics card; in the graphics-card run the only failures were four tests of a detector change that another agent was in the middle of writing, which is not part of this. Not reviewed by a second agent (a small change
+with the digests unchanged). Work files: `D:\OpenHandScan-work\scratch\x23a` (`side8.md`).
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with
