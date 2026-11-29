@@ -1712,7 +1712,7 @@ the raw reading, the mesh and the frames lost, and equal to true poses: go on. N
 dots. What is left on the walls (+0.2 to +0.8 mm at true poses) is the mesh model's and is not X23's
 to mend. On the processor at 640 x 400 the mesh showed no gain; that size cannot judge it.
 
-### [ ] X24. Cleaning that removes small objects without a word (S): a single scan mended 2026-11-29; the merge and the Make mesh recipes open
+### [ ] X24. Cleaning that removes small objects without a word (S): a single scan and the merge mended 2026-11-29; the Make mesh recipes open (the owner's choice)
 Found 2026-11-29 on the simulated ball bar (X23): both balls were missing from a scan's mesh, removed as
 "small disconnected pieces" (under 1 % of the triangles), with nothing said. It breaks the thin-parts rule
 (nothing may silently remove a part).
@@ -1721,14 +1721,16 @@ Found 2026-11-29 on the simulated ball bar (X23): both balls were missing from a
   report says what was removed and kept, a warning names a removed piece of 50 mm2 or more. On by
   default: the scorecard's part scores are identical on all 72 runs (its recipe removes the kept pieces
   again); `loops` rises where open pieces are kept, as it must.
-- **Open, next: the merge.** `ohs.align.merge.clean_merged` uses the same share and loses the balls of a
-  merged ball bar. The same rule there, in both branches, with the count in the merge's summary;
-  `tests/test_merge_table.py` pins today's behaviour.
+- **Done, the merge** (2026-11-29; `VALIDATION.md`, the same section, "The merge"): a merge cleans as a
+  scan does, part moved or not. When it was moved, left-over table of a moved scan (within
+  `merge.TABLE_PIECE_MM` = 8 mm of its plane, half or more over its table, nowhere where the part stands
+  in any scan) goes by the share as before and is counted in the sentence: without that rule 21 ghost
+  sheets came back into the ball bar's merge. Open: the 8 mm rests on one scene at 640 x 400; a merge of
+  a part not moved, or of scans without a table found, keeps ghost pieces of 50 mm2 or more.
 - **Open, the owner's choice: the Make mesh recipes.** All four built-in recipes' Remove loose bits
   (under 5 mm across or under 1 % of the triangles) removes the balls in the app. A mesh-edit default.
 - **Open, small:** `process.py`, `bench.py` and `merge.py` drop a per-vertex attribute of the wrong length
-  silently (`quality=S if len(S) == len(V) else None`): say it or raise. `tools/merge_combine_study.py`
-  still calls the old cleaning.
+  silently (`quality=S if len(S) == len(V) else None`): say it or raise.
 - **Seen on the way, not looked into:** the scorecard's replay check failed on 22 of 36 recordings in the
   fitted readings only (a hole's diameter 0.7 mm apart between two runs of one recording, every general
   score equal). Find out why before the hole work (X15) leans on those numbers again.

@@ -406,7 +406,7 @@ def test_a_merge_with_the_part_not_moved_is_a_plain_fusion(two_frames, tmp_path,
     from ohs.app.pipeline import FramePipeline
     from ohs.io.recording import RecordingReader
     from ohs.mesh.confidence import SIGMA_NONE_MM
-    from ohs.track.export import clean_mesh, save_mesh
+    from ohs.track.export import clean_scan_mesh, save_mesh
 
     def never(*a, **k):
         raise AssertionError("the table rule ran on a merge with the part not moved")
@@ -436,8 +436,8 @@ def test_a_merge_with_the_part_not_moved_is_a_plain_fusion(two_frames, tmp_path,
                 fr = reader.frame(pos)
                 pipe.process(fr, pose=Ts @ poses[int(fr.index)])
         V, F, N, S = pipe.mesh_with_sigma()
-    if p.clean_min_component > 0 and len(F):
-        V, F, idx = clean_mesh(V, F, min_component_fraction=float(p.clean_min_component), return_index=True)
+    if p.clean_min_component > 0 and len(F):  # the merge cleans as a single scan does (ENGINE_PLAN X24)
+        V, F, idx, _ = clean_scan_mesh(V, F, min_component_fraction=float(p.clean_min_component))
         N = N[idx] if N is not None and len(N) else N
         S = S[idx] if S is not None and len(S) else S
     S = np.minimum(S, np.float32(SIGMA_NONE_MM)).astype(np.float32) if S is not None else None
@@ -489,7 +489,9 @@ def test_a_small_thin_part_is_not_cleaned_away_and_the_cleaning_is_counted(scene
     V, F, lab, r = scene
     m = support_map(V, F, r)
     Vm, Fm, T, blob = _merged_from_scene(scene)
-    V2, F2, idx, info = clean_merged(Vm, Fm, [(m, T)], 0.1)  # each disc is under a tenth of the mesh, as is the blob
+    # each disc is under a tenth of the mesh, as is the blob; the share alone (keep_area_mm2=None): the blob (84 mm²)
+    # and the discs would be kept for their size by default (tests/test_merge_cleaning.py), this pins the thin rule
+    V2, F2, idx, info = clean_merged(Vm, Fm, [(m, T)], 0.1, keep_area_mm2=None)
     Ti = G.invert_se3(T)
     C = G.transform_points(Ti, V2[F2].mean(axis=1))
     assert (np.linalg.norm(C[:, :2] - KEEP_AT[:2], axis=1) < 10.0).sum() > 300  # the kept disc
@@ -502,7 +504,7 @@ def test_a_small_thin_part_is_not_cleaned_away_and_the_cleaning_is_counted(scene
     from ohs.track.export import clean_mesh
 
     Va, Fa = clean_mesh(Vm, Fm, min_component_fraction=0.1)
-    Vb, Fb, _, info = clean_merged(Vm, Fm, [], 0.1)
+    Vb, Fb, _, info = clean_merged(Vm, Fm, [], 0.1, keep_area_mm2=None)
     assert np.array_equal(Va, Vb) and np.array_equal(Fa, Fb) and info["pieces_removed"] == 3
 
 

@@ -2461,9 +2461,12 @@ type MergeResult = {
                              // (since 2026-11-23 also one line per pair of scans that share little, part moved or not)
   cleaning: string | null;   // since 2026-11-17: in words, the small loose pieces the merge left out (and, the part moved,
                              // the small pieces over a thin part it kept) (report.json: mesh.cleaning). Since 2026-11-21
-                             // (UX_PLAN R7) also when the part was not moved: "No loose bit was left out as too small (under
-                             // 1 % of the triangles each)." or "12 small loose bits (3,400 mm²) were left out as too small
-                             // (under 1 % of the triangles each)."; null only when the merge cleans nothing
+                             // (UX_PLAN R7) also when the part was not moved: "No loose bit was left out as too small." or
+                             // "12 small loose bits (34 mm²) were left out as too small (under 1 % of the triangles and
+                             // under 50 mm² each)."; since 2026-11-29 (ENGINE_PLAN X24) also "; 2 loose pieces of 50 mm² or
+                             // more (1,294 mm² in all) were kept for their size" and, the part moved, "; 3 loose pieces of
+                             // 50 mm² or more (410 mm² in all) were left out as left-over table (lying on a moved scan's
+                             // table, where the merge leaves it out)"; null only when the merge cleans nothing
                              // ([process] clean_min_component 0)
   // since 2026-11-23 (Rules, "Little shared"): the merge is given poses only, so it measures the alignment's
   // overlap itself, on the scans' meshes at those poses

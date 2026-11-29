@@ -569,7 +569,8 @@ def _pieces(V: np.ndarray, F: np.ndarray) -> tuple[np.ndarray, np.ndarray, int, 
 
 def clean_scan_mesh(
     V: np.ndarray, F: np.ndarray, min_component_fraction: float = 0.01, keep_area_mm2: float | None = KEEP_AREA_MM2,
-    warn_area_mm2: float = WARN_AREA_MM2,
+    warn_area_mm2: float = WARN_AREA_MM2, *, keep_faces: np.ndarray | None = None,
+    drop_faces: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
     """A single scan's cleaning: :func:`clean_mesh` (degenerate faces, then pieces joined by their vertices with
     fewer than ``min_component_fraction`` of the faces), except that a piece of at least ``keep_area_mm2`` mm² is
@@ -584,27 +585,51 @@ def clean_scan_mesh(
     ``pieces_removed_named``, the removed pieces of ``warn_area_mm2`` or more (:func:`cleaning_warning` names them),
     and ``pieces_kept_by_area`` / ``area_kept_by_area_mm2``, the pieces under the share that were kept for their
     area. Pieces are joined through shared vertices (one shared vertex makes one piece); degenerate faces and
-    unused vertices are no pieces."""
+    unused vertices are no pieces.
+
+    ``keep_faces`` and ``drop_faces`` (a merge's cleaning, :func:`ohs.align.merge.clean_merged`; None for a scan,
+    which changes nothing): one flag per face of ``F`` as given. A piece holding a ``keep_faces`` face is kept
+    whatever its share and area (a thin part lying flat), counted in ``pieces_kept_marked`` and not in
+    ``pieces_kept_by_area``. A piece holding a ``drop_faces`` face (and none of ``keep_faces``) is not kept for its
+    area: the share alone judges it (left-over table); the removed ones of ``dropped_limit_mm2`` or more (the smaller of
+    ``keep_area_mm2`` and ``warn_area_mm2``) are counted in ``pieces_dropped`` / ``area_dropped_mm2``, and such pieces
+    are neither named (``pieces_removed_named``) nor ``largest_removed`` unless nothing else was removed."""
     from ohs.mesh.topology import face_areas  # noqa: PLC0415
 
     V = _as_vertices(V)
     F = _as_faces(F, len(V))
-    F = F[(F[:, 0] != F[:, 1]) & (F[:, 1] != F[:, 2]) & (F[:, 0] != F[:, 2])]
+    ok = (F[:, 0] != F[:, 1]) & (F[:, 1] != F[:, 2]) & (F[:, 0] != F[:, 2])
+    F = F[ok]
+    marked = None if keep_faces is None else np.asarray(keep_faces, dtype=bool).reshape(-1)[ok]
+    dropped = None if drop_faces is None else np.asarray(drop_faces, dtype=bool).reshape(-1)[ok]
     info: dict[str, Any] = {"pieces_removed": 0, "faces_removed": 0, "area_removed_mm2": 0.0, "largest_removed": None,
                             "pieces_removed_named": 0, "pieces_kept_by_area": 0, "area_kept_by_area_mm2": 0.0,
                             "largest_kept_anyway": False, "nothing_left": False,
                             "min_component_fraction": float(min_component_fraction),
                             "keep_area_mm2": None if keep_area_mm2 is None else float(keep_area_mm2),
                             "warn_area_mm2": float(warn_area_mm2)}
+    if marked is not None:
+        info["pieces_kept_marked"] = 0
+    if dropped is not None:
+        info["pieces_dropped"], info["area_dropped_mm2"] = 0, 0.0
+        info["dropped_limit_mm2"] = float(warn_area_mm2 if keep_area_mm2 is None else min(keep_area_mm2, warn_area_mm2))
     if len(F) == 0:
         return V[:0], F[:0], np.zeros(0, dtype=np.int64), info
     face_comp, counts, n_comp, vlab = _pieces(V, F)
     big = counts >= min_component_fraction * len(F)
     keep = big.copy()
+    if marked is not None:
+        mark = np.zeros(n_comp, dtype=bool)
+        mark[face_comp[marked]] = True
+        info["pieces_kept_marked"] = int((mark & ~big).sum())
+        keep |= mark
+    drop = np.zeros(n_comp, dtype=bool)
+    if dropped is not None:
+        drop[face_comp[dropped]] = True  # a kept piece (the share, a keep_faces flag) is never removed, flagged or not
     small = ~big[face_comp]  # the areas of the pieces under the share only (the large ones are kept anyway)
     parea = np.bincount(face_comp[small], weights=face_areas(V, F[small]), minlength=n_comp)
     if keep_area_mm2 is not None:
-        by_area = ~big & (counts > 0) & (parea >= float(keep_area_mm2))
+        by_area = ~keep & (counts > 0) & (parea >= float(keep_area_mm2)) & ~drop
         keep |= by_area
         info["pieces_kept_by_area"] = int(by_area.sum())
         info["area_kept_by_area_mm2"] = _r6(parea[by_area].sum())
@@ -617,8 +642,12 @@ def clean_scan_mesh(
         info["pieces_removed"] = int(gone.sum())
         info["faces_removed"] = int(counts[gone].sum())
         info["area_removed_mm2"] = _r6(parea[gone].sum())
-        info["pieces_removed_named"] = int((parea[gone] >= float(warn_area_mm2)).sum())
-        k = int(np.flatnonzero(gone)[np.argmax(parea[gone])])
+        info["pieces_removed_named"] = int((parea[gone & ~drop] >= float(warn_area_mm2)).sum())
+        if dropped is not None:  # what really went of the flagged pieces, from the smaller limit: nothing large unsaid
+            went = gone & drop & (parea >= info["dropped_limit_mm2"])
+            info["pieces_dropped"], info["area_dropped_mm2"] = int(went.sum()), _r6(parea[went].sum())
+        among = gone & ~drop if (gone & ~drop).any() else gone  # the largest that may have been a part
+        k = int(np.flatnonzero(among)[np.argmax(parea[among])])
         P = V[vlab == k]
         kept_v = keep[vlab] & (counts[vlab] > 0)  # the vertices of what is kept
         info["nothing_left"] = not kept_v.any()

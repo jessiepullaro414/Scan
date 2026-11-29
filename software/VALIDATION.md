@@ -8431,14 +8431,88 @@ first limits) was dropped; and it found untested lines, an area printed as "100 
 case where the share would take everything. All mended.
 
 **Not mended.**
-- **A merge loses small objects the same way** (`ohs.align.merge.clean_merged`, 1 % of the triangles): both balls
-  gone from a merge of two ball-bar scans. The next task.
+- A merge lost small objects the same way: mended, below.
 - **The app's Make mesh loses them too:** the app's stages never ran this cleaning, but all four built-in recipes
   have Remove loose bits (under 5 mm across or under 1 % of the triangles), which removes the balls. A mesh-edit
   default: the owner's choice, asked.
 - The simulator makes no real noise specks; 50 mm2 rests on its meshes.
 
 Work files: `D:\OpenHandScan-work\scratch\x24a` (the agent's; `apply50.jsonl`), `x24a_review`, `x24_gpu\replay.md`.
+
+### The merge (2026-11-29)
+
+A merge removed whatever was under 1 % of the triangles too (`ohs.align.merge.clean_merged`), and said only how
+many pieces and how much area.
+
+**What it removed,** on nine merges made on the processor (the ball bar at 640 x 400 and the merge tests'
+recordings; the input of the cleaning captured, so that old and new clean the very same mesh):
+- **Real objects:** both balls of the ball bar from a merge with the tables in (0 vertices left on either sphere),
+  and 59 mm2 of the bracket's upright from a merge with the tables left out.
+- **Sheets over a table that was left out.** With the part moved the merge leaves each scan's table out, and the
+  fusion then leaves thin sheets 2 to 6 mm above where it was: 21 to 24 of them on the ball bar, 53 to 393 mm2
+  each, 3 to 4 mm from any true surface. Keeping every piece of 50 mm2 or more, the scan's rule alone, would have
+  put them all back.
+
+**The rule now.** A merge cleans as a scan does, whether the part was moved or not: a piece of 50 mm2 or more stays
+whatever its share, and the largest piece always. A piece over a scan's thin part stays, as before. One rule is
+the merge's own, when the part was moved: a piece is **left-over table** when every corner of it lies within 8 mm
+of a moved scan's table plane (`merge.TABLE_PIECE_MM`), at least half its area lies over that scan's table, and
+none of it lies where the part stands in any scan. Such a piece is not kept for its size: the share judges it, as
+before. What goes that way is counted (`table_pieces_removed`, `area_table_removed_mm2`) and said in the merge's
+sentence. A removed piece of 50 mm2 or more that is not table is named in a warning (none with the default
+limits). With the limits off the result is the old cleaning's to the byte (the nine merges; 60 random meshes in
+the review).
+
+| merge | pieces removed, before | now | kept for their size | removed as left-over table |
+|---|---|---|---|---|
+| ball bar, part not moved | 295 | 285 | 10 (4,652 mm2): both balls, about 3,500 mm2; the rest table patches and ghosts | 0 |
+| ball bar, part moved | 292 | 289 | 3 (175 mm2): table outside the map's table cells | 21 (3,339 mm2) |
+| bracket, not moved | 142 | 141 | 1 ghost (83 mm2) | 0 |
+| bracket, moved | 154 | 152 | 2: the upright's 59 mm2, table 68 mm2 | 0 |
+| plate 1 mm, two scans, no table found | 283 | 276 | 7 ghosts (710 mm2) | 0 |
+| two-frame recording, not moved | 209 | 208 | 1 ghost (75 mm2) | 0 |
+| three more (the plate at 1280 x 800 and at 640, the two-frame recording moved) | | unchanged | | |
+
+- The ball bar with the tables in: the balls have 367 and 386 vertices on their spheres (0 and 0 before). With the
+  tables left out they had survived by luck (the table gone, each ball came to just over 1 % of what was left);
+  they stay, by the rule now.
+- **The cost:** a merge of a part that was not moved, or of scans in which no table was found, now keeps ghost
+  pieces of 50 mm2 or more as a single scan does: 1 to 7 a merge here, up to 280 mm2 each. The sentence counts
+  them as "kept for their size" and cannot tell a ball from a ghost. They are loose; Remove loose bits takes them.
+- **A low real part on the table** (a washer, a plate under 8 mm) that the table finder took for table: removed
+  by the share, as before, and now counted in the sentence. Where any scan saw it standing, it is kept. It is
+  never treated worse than before (the review: 900 random scenes, the new cleaning never kept less than the
+  old). Height does not tell it from a sheet: both begin at the frames' 2 mm clip above the table.
+
+**The sentence** on the Align page and in the report, from the real ball-bar merges. Part not moved: "285 small
+loose bits (783 mm2) were left out as too small (under 1 % of the triangles and under 50 mm2 each); 10 loose
+pieces of 50 mm2 or more (4,652 mm2 in all) were kept for their size." Part moved: "268 small loose bits
+(1,700 mm2) were left out as too small (under 1 % of the triangles and under 50 mm2 each); 3 loose pieces of
+50 mm2 or more (175 mm2 in all) were kept for their size; 21 loose pieces of 50 mm2 or more (3,339 mm2 in all)
+were left out as left-over table (lying on a moved scan's table, where the merge leaves it out); 7 small bits
+over a thin part were kept." The guide's merge page and the app's sample texts follow.
+
+**Review** (a second agent, its own probes and 16 deliberate faults of its own). Right: the limits off equal the
+old code; each piece is judged in its own scan's world against its own plane; the vertices keep their normals,
+sigma and looks; the sentences agree with the report's numbers; no reader of the report breaks; on 1.5 million
+triangles the cleaning takes 1.0 to 2.6 s (1.1 to 1.7 before). Found and mended: a table piece kept as the
+largest piece was still said to be left out; with the keep limit set above the warning limit a removed table
+piece of 50 to 119 mm2 was not said at all; three of its faults were caught by no test.
+
+**Tests.** `tests/test_merge_cleaning.py` 18 (the ball kept in both cases, the sheet removed and counted, thin
+parts, the rule's limits, the low part on the table, two scans each by its own plane, the wording, the attributes
+read back from the saved mesh). Two pinned tests of `tests/test_merge_table.py` changed, each because the merge
+is meant to clean as a scan now: one builds its reference with the scan's cleaning, the other switches the size
+rule off to keep testing the thin rule alone. 39 deliberate faults were each caught. The UI's unit tests: 87
+passed. Graphics card 223 passed, 3 skipped (eighteen files); processor 220 passed, 6 skipped; ruff clean; no driver timeout. One merge test at the thin preset's voxel needs more memory on the graphics card than the runs' guard allows on this PC (about 10 GB free), on the code before this change too; it was run outside the guard, as the whole suite runs it.
+
+**Not safe yet.**
+- The 8 mm rests on one simulated scene at 640 x 400; at 1280 x 800 no such sheet of 50 mm2 or more arose. No real
+  table yet.
+- The ghosts a merge now keeps (above).
+- The app's Make mesh recipes still remove small loose objects from a scan (the owner's choice, asked).
+
+Work files: `D:\OpenHandScan-work\scratch\x24b` (the agent's; `apply_final.jsonl`), `x24b_review`.
 
 ## What the metrics mean
 

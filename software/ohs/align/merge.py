@@ -69,6 +69,13 @@ __all__ = ["ScanInput", "merge_scans", "scan_support", "scan_support_from_mesh"]
 log = logging.getLogger(__name__)
 
 SLAB_MM = 2.0  # a scan whose table was not found: left out up to this far in front of the alignment's support plane
+#: A loose piece of a merged mesh of a moved part that lies wholly within this far (mm) of a moved scan's table plane,
+#: over where that scan found its table and nowhere where the part stands, is left-over table (:func:`_table_pieces`):
+#: the cleaning does not keep it for its size (``ohs.track.export.KEEP_AREA_MM2``), it goes by the share alone and is
+#: counted. Measured 2026-11-29 on the simulated ball bar merged with its tables left out (640 x 400): 24 such pieces
+#: of 50 to 393 mm², 3 to 4 mm above the table and as far from any true surface, none higher than 6.1 mm. None: no
+#: such rule (every piece of the keeping area stays). Read at call time.
+TABLE_PIECE_MM: float | None = 8.0
 
 
 @dataclass
@@ -163,13 +170,26 @@ def _count(n: int, one: str, many: str | None = None) -> str:
     return f"{n:,} {one if n == 1 else (many or one + 's')}"
 
 
-def _cleaning_summary(c: dict, fraction: float, moved: bool) -> str:
-    """One sentence on what the merge's small-piece cleaning took (``c``: :func:`clean_merged`'s info); ``moved``:
-    the part was moved (a piece over a thin part was kept whatever its size, and the sentence says how many)."""
-    n_gone = int(c["pieces_removed"])
-    rule = f"under {100 * fraction:g} % of the triangles each"
-    s = (f"{_count(n_gone, 'small loose bit')} ({c['area_removed_mm2']:,.0f} mm²) {'was' if n_gone == 1 else 'were'} "
-         f"left out as too small ({rule})" if n_gone else f"No loose bit was left out as too small ({rule})")
+def _cleaning_summary(c: dict, moved: bool) -> str:
+    """One sentence on what the merge's small-piece cleaning took and kept (``c``: :func:`clean_merged`'s info), in a
+    single scan's words (:func:`ohs.track.export.cleaning_summary`); ``moved``: the part was moved (a piece over a
+    thin part was kept whatever its size, and the sentence says how many)."""
+    from ohs.track.export import cleaning_summary  # noqa: PLC0415
+
+    t = int(c.get("table_pieces_removed", 0))
+    if not t:
+        s = cleaning_summary(c)[:-1]
+    else:  # the left-over table apart: the rest went for being small, these for being table
+        from ohs.track.export import _mm2  # noqa: PLC0415
+
+        rest = {**c, "pieces_removed": int(c["pieces_removed"]) - t,
+                "area_removed_mm2": max(0.0, float(c["area_removed_mm2"]) - float(c["area_table_removed_mm2"]))}
+        s = cleaning_summary(rest)[:-1]
+        lim = float(c.get("table_limit_mm2") or c["keep_area_mm2"])  # the limit the count was taken from
+        s += (f"; {_count(t, 'loose piece')} of {lim:g} mm² or more "
+              f"({_mm2(c['area_table_removed_mm2'], [lim])} mm²{'' if t == 1 else ' in all'}) "
+              f"{'was' if t == 1 else 'were'} left out as left-over table (lying on a moved scan's table, "
+              f"where the merge leaves it out)")
     if moved:
         k = int(c["thin_pieces_kept"])
         s += f"; {_count(k, 'small bit')} over a thin part {'was' if k == 1 else 'were'} kept"
@@ -218,45 +238,76 @@ def _over_thin(V: np.ndarray, F: np.ndarray, supports: Sequence[tuple[SupportMap
     return out
 
 
-def clean_merged(V: np.ndarray, F: np.ndarray, supports: Sequence[tuple[SupportMap, np.ndarray]],
-                 min_component_fraction: float) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
-    """The merge's cleaning (:func:`ohs.track.export.clean_mesh`: degenerate faces, then pieces joined by
-    their vertices with fewer than ``min_component_fraction`` of the faces) for a merge of a moved part:
-    a piece that lies over a scan's thin part (``supports``: each moved scan's map and its world in the
-    mesh's) is not cleaned away, whatever its size. ``(V, F, kept vertex indices, info)``, ``info``: the
-    pieces kept for being thin parts, and the pieces removed and their area."""
-    from scipy.sparse import coo_matrix  # noqa: PLC0415
-    from scipy.sparse.csgraph import connected_components  # noqa: PLC0415
-
+def _table_pieces(V: np.ndarray, F: np.ndarray, supports: Sequence[tuple[SupportMap, np.ndarray]],
+                  height_mm: float) -> np.ndarray:
+    """The faces of the loose pieces of a merged mesh that are left-over table of a moved scan (``supports``: each
+    moved scan's map and its world in the mesh's): seen in that scan's world, every corner of the piece lies within
+    ``height_mm`` of its table's plane (in front or behind) and at least half its area is over where the scan found
+    its table; and no face of it is where the part stands in ANY of the scans (``SupportMap.stands``, within
+    ``height_mm`` of that scan's plane: something one scan saw standing on its table is not another scan's table).
+    The merge clipped that table out of every frame of the scan; what such a piece is, is what the fusion makes of the
+    gap (measured 2026-11-29: sheets 3 to 4 mm above the table left out, up to 390 mm², 3 to 4 mm from any true
+    surface)."""
     from ohs.mesh.topology import face_areas  # noqa: PLC0415
+    from ohs.track.export import _pieces  # noqa: PLC0415
 
+    out = np.zeros(len(F), dtype=bool)
+    ok = (F[:, 0] != F[:, 1]) & (F[:, 1] != F[:, 2]) & (F[:, 0] != F[:, 2]) if len(F) else np.zeros(0, dtype=bool)
+    if not supports or not ok.any():
+        return out
+    Vd = np.asarray(V, dtype=np.float64)
+    Fo = F[ok]
+    comp, _, n, _ = _pieces(Vd, Fo)
+    A = face_areas(Vd, Fo)
+    total = np.bincount(comp, weights=A, minlength=n)
+    table = np.zeros(n, dtype=bool)
+    stands = np.zeros(n, dtype=bool)  # pieces with a face where the part stands, in any scan
+    for m, T in supports:
+        Ti = np.linalg.inv(np.asarray(T, dtype=np.float64).reshape(4, 4))
+        Vs = Vd @ Ti[:3, :3].T + Ti[:3, 3]
+        h = np.abs(m.heights(Vs))
+        C = Vs[Fo].mean(axis=1)
+        low = h[Fo].max(axis=1) <= float(height_mm)
+        stands[comp[low & m.at(m.stands, C)]] = True
+        on = np.bincount(comp, weights=np.where(m.at(m.table, C), A, 0.0), minlength=n)
+        high = np.bincount(comp, weights=(~low).astype(np.float64), minlength=n) > 0
+        table |= ~high & (on >= 0.5 * total) & (total > 0)
+    out[np.flatnonzero(ok)[(table & ~stands)[comp]]] = True
+    return out
+
+
+def clean_merged(V: np.ndarray, F: np.ndarray, supports: Sequence[tuple[SupportMap, np.ndarray]],
+                 min_component_fraction: float, keep_area_mm2: float | None | str = "default",
+                 warn_area_mm2: float | str = "default") -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
+    """The merge's cleaning, both when the part was moved and when it was not: a single scan's
+    (:func:`ohs.track.export.clean_scan_mesh`: degenerate faces, then pieces joined by their vertices with fewer
+    than ``min_component_fraction`` of the faces go, unless a piece's area is ``keep_area_mm2`` or more, and the
+    largest piece always stays), and a piece that lies over a scan's thin part (``supports``: each moved scan's map
+    and its world in the mesh's; empty when the part was not moved) is not cleaned away, whatever its size.
+    ``keep_area_mm2`` and ``warn_area_mm2``: ``ohs.track.export.KEEP_AREA_MM2`` and ``WARN_AREA_MM2`` as they are at
+    the call, unless given (``keep_area_mm2=None``: the share alone, the merge's cleaning before 2026-11-29).
+    ``(V, F, kept vertex indices, info)``; ``info`` is the single scan's (what was removed, the largest removed
+    piece and its place, the pieces kept for their size) with ``thin_pieces_kept``, the pieces kept for being thin
+    parts. A piece that is left-over table of a moved scan (:func:`_table_pieces`, within :data:`TABLE_PIECE_MM` of
+    its plane; None: no such rule) is not kept for its size: ``table_pieces_removed`` / ``area_table_removed_mm2``
+    count those removed of ``table_limit_mm2`` or more (the smaller of the two limits, so that no removed piece of
+    ``warn_area_mm2`` or more goes unsaid)."""
+    from ohs.track import export as _export  # noqa: PLC0415
+
+    keep = _export.KEEP_AREA_MM2 if isinstance(keep_area_mm2, str) else keep_area_mm2
+    warn = _export.WARN_AREA_MM2 if isinstance(warn_area_mm2, str) else warn_area_mm2
     V = np.asarray(V)
     F = np.asarray(F, dtype=np.int64).reshape(-1, 3)
-    F = F[(F[:, 0] != F[:, 1]) & (F[:, 1] != F[:, 2]) & (F[:, 0] != F[:, 2])]
-    info = {"thin_pieces_kept": 0, "pieces_removed": 0, "area_removed_mm2": 0.0}
-    if len(F) == 0:
-        return V[:0], F[:0], np.zeros(0, dtype=np.int64), info
-    rows = np.concatenate([F[:, 0], F[:, 1], F[:, 2]])
-    cols = np.concatenate([F[:, 1], F[:, 2], F[:, 0]])
-    A = coo_matrix((np.ones(len(rows), dtype=np.int8), (rows, cols)), shape=(len(V), len(V)))
-    n_comp, labels = connected_components(A, directed=False)
-    comp = labels[F[:, 0]]
-    counts = np.bincount(comp, minlength=n_comp)
-    big = counts >= float(min_component_fraction) * len(F)
-    thin = np.zeros(n_comp, dtype=bool)
-    over = _over_thin(V, F, supports)
-    thin[comp[over]] = True
-    keep = big | thin
-    present = counts > 0
-    info["thin_pieces_kept"] = int((thin & ~big).sum())
-    gone = present & ~keep
-    info["pieces_removed"] = int(gone.sum())
-    info["area_removed_mm2"] = float(face_areas(V, F)[gone[comp]].sum()) if gone.any() else 0.0
-    F = F[keep[comp]]
-    used = np.unique(F)
-    remap = np.full(len(V), -1, dtype=np.int64)
-    remap[used] = np.arange(len(used))
-    return V[used], remap[F], used, info
+    table = None
+    if TABLE_PIECE_MM is not None and keep is not None and supports:
+        table = _table_pieces(V, F, supports, float(TABLE_PIECE_MM))
+    V2, F2, used, info = _export.clean_scan_mesh(V, F, float(min_component_fraction), keep, warn,
+                                                  keep_faces=_over_thin(V, F, supports), drop_faces=table)
+    info["thin_pieces_kept"] = int(info.pop("pieces_kept_marked"))
+    info["table_pieces_removed"] = int(info.pop("pieces_dropped", 0))
+    info["area_table_removed_mm2"] = float(info.pop("area_dropped_mm2", 0.0))
+    info["table_limit_mm2"] = info.pop("dropped_limit_mm2", None)
+    return V2, F2, used, info
 
 
 def settle_thin_parts(e: dict, m: SupportMap, V: np.ndarray, F: np.ndarray, T: np.ndarray) -> None:
@@ -441,15 +492,10 @@ def merge_scans(scans: Sequence[ScanInput], out_dir: str | Path, params: Process
         maps = [(support, T) for (_, _, _, _, T, support, _) in plan if isinstance(support, SupportMap)]
         cleaning = None
         if p.clean_min_component > 0 and len(F):
-            if maps:  # a thin part lying flat is a piece of its own: not cleaned away for being small
-                V, F, idx, cleaning = clean_merged(V, F, maps, float(p.clean_min_component))
-            else:
-                from ohs.track.export import clean_mesh  # noqa: PLC0415
-
-                # what it takes, counted as clean_merged counts it (the same pieces: tests/test_merge_table.py), so
-                # that a merge of a part that was not moved says it too (UX_PLAN R7); the mesh is clean_mesh's, as before
-                cleaning = clean_merged(V, F, [], float(p.clean_min_component))[3]
-                V, F, idx = clean_mesh(V, F, min_component_fraction=float(p.clean_min_component), return_index=True)
+            # one rule, moved part or not (ENGINE_PLAN X24): a loose piece of ohs.track.export.KEEP_AREA_MM2 or more
+            # stays whatever its share (a ball on a post), as in a single scan; with the part moved, a thin part lying
+            # flat is a piece of its own and stays too. The limits are read at this call, so that a study can set them.
+            V, F, idx, cleaning = clean_merged(V, F, maps, float(p.clean_min_component))
             N = N[idx] if N is not None and len(N) else N
             S = S[idx] if S is not None and len(S) else S
             L = L[idx] if L is not None and len(L) else L
@@ -525,8 +571,13 @@ def merge_scans(scans: Sequence[ScanInput], out_dir: str | Path, params: Process
                     warnings.append(matcher_fallback_warning({**fb, "frame": f"{fb['frame']} of \"{fb['scan']}\""}))
                     log.warning("%s", warnings[-1])
         if cleaning is not None:  # what the small-piece cleaning did: nothing goes unsaid, moved part or not (R7)
-            report["mesh"]["cleaning"] = {**cleaning, "min_component_fraction": float(p.clean_min_component),
-                                          "summary": _cleaning_summary(cleaning, float(p.clean_min_component), bool(maps))}
+            from ohs.track.export import cleaning_warning  # noqa: PLC0415
+
+            report["mesh"]["cleaning"] = {**cleaning, "summary": _cleaning_summary(cleaning, bool(maps))}
+            named = cleaning_warning(cleaning)  # a removed piece of WARN_AREA_MM2 or more may have been a small part
+            if named:
+                warnings.append(named)
+                log.warning("%s", named)
         files["report"] = str(out / "report.json")
         report["wall_time_s"] = time.perf_counter() - wall0
         report = _jsonable(report)

@@ -877,8 +877,9 @@ def run_today(ex: Experiment, name: str) -> None:
 def run_perscan(ex: Experiment, name: str) -> dict:
     """Each scan fused alone, combined (:func:`combine_volumes`), meshed and cleaned as a merge is: ``merge_ps_{v}``
     at the app's pose and the true motion, the poses of today's merges (read from their ``done.json``)."""
+    from ohs.align.merge import clean_merged
     from ohs.mesh.confidence import SIGMA_NONE_MM
-    from ohs.track.export import clean_mesh, save_mesh
+    from ohs.track.export import save_mesh
 
     MS = ex.MS
     c = ex.plan["pairs"][name]
@@ -902,7 +903,7 @@ def run_perscan(ex: Experiment, name: str) -> dict:
             vol = combine_volumes(volA, volB, keep_faces=kf)
             V, F, N, S, L = mesh_volume(vol)
             if params.clean_min_component > 0 and len(F):
-                V, F, idx = clean_mesh(V, F, min_component_fraction=float(params.clean_min_component), return_index=True)
+                V, F, idx, _ = clean_merged(V, F, [], float(params.clean_min_component))  # the merge's own cleaning
                 N, S, L = N[idx], S[idx], L[idx]
             S = np.minimum(S, np.float32(SIGMA_NONE_MM))
             out.mkdir(parents=True, exist_ok=True)

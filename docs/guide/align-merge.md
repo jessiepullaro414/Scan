@@ -191,7 +191,7 @@ Once the scans are aligned:
 **Notes from the merge** lists what it left out and kept:
 
 - with the part moved, for each scan what was left out of its table, and any raised area kept because it may be a thin part;
-- what the cleaning took: small loose bits left out as too small;
+- what the cleaning took and kept: small loose bits left out as too small; larger loose pieces (a small ball on a post, say) kept; and, with the part moved, pieces left over from a scan's table left out and counted;
 - warnings to look at, each naming its scan, such as a pair that shares little.
 
 What a merged scan is:
