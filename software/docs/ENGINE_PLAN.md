@@ -1594,6 +1594,73 @@ reference. Nothing here is built.
   cooled again. The calibration already records its temperature. If the board bends: one fixed
   screw and three that let it slide.
 
+### [ ] X23. Round reflective targets as the accurate positioning (rev2 path, step 3) (L): planned 2026-11-28, tasks 1 and 2 started
+
+**Why.** The owner's goal for rev2: "the most accurate scanner that someone could make at their house"
+(`REV2_STUDY.md`, "The direction chosen"). Three of the four results of E-D3 are positioning errors
+(a long part's length, a thin wall's two sides placed 0.3 to 1.0 mm apart, merges), and every accurate
+laser scanner read in the study positions itself on round retro-reflective targets lit from beside the
+lens. AprilTags already cut the long panel's error to 0.018 to 0.048 % here (X8 step 2) and failed on
+thin walls (X17: 2 or 3 tags in view, corners scattering 0.28 to 0.37 mm). By arithmetic a frame that
+sees eight dots is placed to 0.03 to 0.05 mm even at 60 mm camera spacing; that is not measured, and
+this item measures it on the simulator before any hardware is bought.
+
+**How the work is done (owner, 2026-11-28).** Opus and Sonnet agents do the tasks; the session that
+plans writes the briefs, reviews, runs the graphics-card checks and commits, and does a task itself
+only when it is really hard.
+
+**Decisions fixed up front.**
+- *The target:* a round retro-reflective dot of 6 mm (3 mm as a second size) inside a black ring,
+  plain, not coded. Stickers on or around the part are part of the accurate mode.
+- *The light:* LEDs around each lens. First version: the ring is on in every frame, so the targets
+  show in today's frames as small, very bright discs, with no new frame kind and no firmware change.
+  Stop rule: if their centres are worse than 0.1 px there (saturation, the projector's dots lying on
+  the disc), task 4 measures them in frames of their own before anything else is built on them.
+- *The modules:* the simulator's targets in `ohs/sim` (scene and renderer); the detector in a new
+  `ohs/vision/targets.py`; triangulation, the target map, the pose and the joint solve in a new
+  `ohs/track/dot_targets.py`. The AprilTag code (`ohs/track/markers.py`, `tag_anchors.py`) stays as it
+  is; dots are a second kind of marker beside it.
+- *The detector's answer* (the contract between tasks 2 and 3): per image, arrays of the same length:
+  `uv` (N,2) centres in pixels, `axes` (N,2) the ellipse's half axes, `angle` (N,), `sigma_px` (N,)
+  the centre's own 1 sigma, `peak` (N,) and `saturated` (N,).
+- *Nothing changes by default:* the mode is a setting, off; a scan without targets runs as today.
+- *A setting is adopted* by the rule for scan-result changes (E-D1) only as a mode the user chooses;
+  it never replaces markerless scanning.
+
+**Tasks.**
+1. *Targets in the simulator* (Opus). Retro-reflective dots as scene objects with known centres and
+   normals (on the table, on the part, on a bar with a known length between two of them); the ring
+   light as a source at each lens; the return falling with the angle between light and view and with
+   the tilt of the dot, as retro film does; blur, noise and saturation as the camera has them. Scenes:
+   the thin-walls and long-panel scenes of the scorecard and of `tools/large_part_study.py` with dots
+   50 to 100 mm apart. Existing scenes and recordings byte for byte unchanged. Files: `ohs/sim/scene.py`,
+   `ohs/sim/render.py`, `ohs/sim/datasets.py`, tests.
+2. *The detector* (Opus). Bright blobs, shape gates, an ellipse fitted to the edge for the centre to a
+   fraction of a pixel, its own sigma, and the known bias of an ellipse's centre against the circle's
+   centre stated and measured. On synthetic images first (centre error against noise, blur, size,
+   tilt, saturation, a neighbouring bright dot, the image edge), then on task 1's renders when they
+   exist. Target: 0.05 px, 1 sigma, on a 6 mm dot at 250 mm. Files: `ohs/vision/targets.py`, tests.
+3. *The target map and the pose* (Opus; after 2). Stereo triangulation with covariances; matching plain
+   dots to the map by the distances between them; a frame's pose from three or more (closed form, then
+   refined on both images); the map grown as the scan goes; one joint least-squares solve of all poses
+   and all targets, with an optional known length between two targets (the scale bar of X22). Honest
+   uncertainties out. Files: `ohs/track/dot_targets.py`, tests.
+4. *In the pipeline, and the measurement that decides* (Opus; after 1 to 3). A mode beside Markers
+   mode in the frame pass and in Straighten's anchors. Then the numbers, on the simulator, tracked and
+   at true poses: standing walls of 0.5 to 2 mm (thickness error against today's 0.5 to 1.3 mm), the
+   1.3 m panel (length error against 0.12 to 0.5 % and the need of 0.05 %), a merge of two scans that
+   share targets, and the artefact check of `tools/verify_scan.py` on a simulated ball bar. With eight,
+   four and two dots in view, at 60 mm and at 150 mm camera spacing.
+5. *The app, the guide, the firmware's third light* (Sonnet, later, and only after task 4 shows the
+   gain and the owner has seen the numbers).
+
+Each task: a guard test first, both compute paths, a report with the numbers for `VALIDATION.md`, one
+commit. An independent review of each by a second agent before it is committed.
+
+**Stop rules.** Task 4's thin-wall result no better than Markers mode with tags (X17): stop and say
+so; the cause is then not the marker. A pose bias like X17's inward pull showing with dots too: find
+it before going on. Centres worse than 0.1 px in ordinary frames: frames of their own first.
+
 ### An outside review (2026-11-23)
 The owner asked another AI for a second opinion on the four results of E-D3, from a written
 summary (no code). Taken as an opinion and weighed against the measurements:
