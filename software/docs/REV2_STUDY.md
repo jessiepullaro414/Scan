@@ -612,6 +612,17 @@ the long length is the weak one (D1).
 3. **Laser policy.** Whether OpenHandScan publishes blue-laser designs at all, and if so under a rule such as
    "stated Class 2 modules, each measured at or below 1 mW".
 
+**Answers so far (2026-11-29),** to the three things a first picture of the rev2 head left open:
+- **Which cameras.** The owner leans to the 1600 × 1200 ones: "In my mind the 1600 x 1200 ones but are they
+  that much better really?" On paper (B1) they are 1.25 times finer than rev1's sensor at the same field:
+  0.058 to 0.046 mm per 0.1 px at 250 mm, against the 2.5 times the wider bar gives. Nothing bought, nothing
+  measured; the trigger-mode frame rate and the JPEG question (E1) are open.
+- **Blue multi-line lasers.** "If it's better and we can get them we should consider it". Read as: blue stays
+  on the path, last, if a measurement shows that the laser's own scatter limits the result and if modules of a
+  stated class can be bought. The rule itself (decision 3) is not set.
+- **More than two cameras.** "I don't think it will be needed". Two cameras, then; the condition in "The
+  direction chosen", item 4, stands.
+
 ---
 
 ## What could not be verified
