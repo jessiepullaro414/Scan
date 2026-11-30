@@ -414,6 +414,35 @@ What synchronising them takes (inferred unless marked):
   (`VALIDATION.md`, "Frame times from the camera's own clock").
 - Both cameras on one USB 2 controller may not have the bandwidth; test before designing the housing.
 
+**Looked up 2026-11-29** (a second pass, for the owner's question whether the 1600 × 1200 cameras are much
+better; "read" and "search" as elsewhere, the pages named):
+- **The two sensors have the same pixel; one has a larger area.** OV9281: 3.0 µm pixels, 1/4", 3.84 × 2.4 mm
+  (read, commonlands.com/pages/image-sensors/ov9281). OV2311: 3.0 µm, 1/2.9", 1600 × 1300 active, about
+  4.8 × 3.9 mm (read, ovt.com/sensors/OV2311). So at the same field of view the OV2311 samples 1.25 times
+  finer across, through a lens 1.25 times longer (inferred); the table in B1 stands. The Arducam board
+  states 1600 × 1200 (whether it crops the sensor: not confirmed).
+- **Neither Arducam board has a usable uncompressed mode.** B0332: MJPEG at 100 to 120 fps at 1280 × 800, YUY2
+  at 10 fps. B0322: MJPEG at 50 fps at 1600 × 1200, YUY2 at 5 fps (both read, a reseller's specification
+  pages, welectron.com; €56.90 and €109 there with tax). In trigger mode the OV2311 board is said to reach
+  45 fps in MJPEG and 5 fps in YUY2 (search). So a rev2 on these boards measures laser lines and target
+  edges through JPEG compression, whichever sensor.
+- **An uncompressed camera on the same sensor exists.** e-con Systems See3CAM_20CUG: OV2311, 1600 × 1300, USB
+  3.1 Gen 1 (Type-C), UVC, output Y8 and Y16 (raw 10 bit), 60 fps at full size, M12 mount with a 4.3 mm lens
+  (57.6° across), board 30 × 30 mm; a hardware trigger input on the version without enclosure only
+  (e-consystems.com/industrial-cameras/ov2311-monochrome-global-shutter-camera.asp and its FAQ page; read
+  through a summary of the pages, so check on the page before relying on it). Not stated there: the trigger's
+  pins, voltage and edge, a price for one ("USD 89" is a volume price), whether a private buyer can order one.
+  Its lens is narrower than rev1's 83°: 275 mm wide at 250 mm, of which two cameras 150 mm apart share
+  125 mm (inferred), so the lens would be changed.
+- **Others up to about $250 each** (search unless marked): Teledyne FLIR Firefly S FFY-U3-16S2M-S (IMX296,
+  1440 × 1080, USB 3, $234, read at the maker; trigger and formats of this model not confirmed); Daheng
+  MER2-160-227U3M (IMX273, 1440 × 1080, USB3 Vision, a trigger input on the standard model, about €240).
+  Both have fewer pixels across than the OV2311.
+- **Not found:** either sensor's response at 450 against 650 nm (no curve could be read), full well and read
+  noise, the lenses' f-numbers, anything on two such cameras on one USB controller (e-con's FAQ warns of
+  corrupted frames with several cameras on one USB host), the Arducam boards' US prices on the day (their
+  pages refused the reader).
+
 ### E2. The bar
 
 - Carbon tube (20 mm outside, 18 mm inside, pultruded) for the camera bar: near-zero expansion, about 65 times
@@ -458,6 +487,18 @@ What synchronising them takes (inferred unless marked):
   Spreading the same power over more lines lowers each line's brightness.
 - Rev1's OV9281 sensitivity at 450 nm against 650 nm was not checked; look it up in the sensor's datasheet
   before buying blue.
+- **Looked up 2026-11-29:** no 450 nm line module with a stated class at or below 1 mW was found, and the
+  0.4 mW Class 1 module named above was not found again. What makers state: Picotronic 450 nm line modules of
+  15 mW (90° fan, line under 1 mm at 300 mm, €409.90) and of 10 mW (30° fan, €849.90), both "Class 2M" (read,
+  shop.picotronic.de/en/p/70132281 and /70139426; shipping to the US not stated); Z-Laser ZX20, 20 mW, 2M
+  (search); Laser Components FLEXPOINT, built to a requested class, price on request (search). A fanned line
+  can be Class 2M above 1 mW because the class is judged by what can enter the eye's pupil, not by the total
+  power (inferred; the pages do not explain it); 2M is not safe through a magnifier or a lens. Amazon's cheap
+  450 nm line modules state "less than 5 mW" with classes that contradict each other ("Class IIIA", "Class
+  IIIr", "Class II" at 5 mW) (search; sellers' claims, pages not opened). Blue against red: one sensor
+  maker's article claims two to three times less noise on polished surfaces, without data (read,
+  newequipment.com, claim only); the sensor's response at 450 nm could not be read anywhere; still no
+  independent comparison.
 
 ### E5. A calibration plate
 
@@ -616,10 +657,13 @@ the long length is the weak one (D1).
 - **Which cameras.** The owner leans to the 1600 × 1200 ones: "In my mind the 1600 x 1200 ones but are they
   that much better really?" On paper (B1) they are 1.25 times finer than rev1's sensor at the same field:
   0.058 to 0.046 mm per 0.1 px at 250 mm, against the 2.5 times the wider bar gives. Nothing bought, nothing
-  measured; the trigger-mode frame rate and the JPEG question (E1) are open.
+  measured. Looked up the same day (E1): both Arducam boards send JPEG at any useful frame rate, whichever
+  sensor; an uncompressed USB 3 camera on the 1600-pixel sensor exists (e-con See3CAM_20CUG), its price for
+  one and its trigger wiring not yet known.
 - **Blue multi-line lasers.** "If it's better and we can get them we should consider it". Read as: blue stays
   on the path, last, if a measurement shows that the laser's own scatter limits the result and if modules of a
-  stated class can be bought. The rule itself (decision 3) is not set.
+  stated class can be bought. The rule itself (decision 3) is not set. Looked up the same day (E4): none
+  found at or below 1 mW; stated Class 2M line modules of 10 to 20 mW cost about €410 to €850 and more.
 - **More than two cameras.** "I don't think it will be needed". Two cameras, then; the condition in "The
   direction chosen", item 4, stands.
 
