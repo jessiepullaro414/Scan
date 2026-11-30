@@ -1694,8 +1694,13 @@ only when it is really hard.
    good (100 to 386 mm off). With 0.2 mm or more of scatter in the placing it does not happen. Refuse
    or flag such a layout, and let the second pass add nothing there; start from the reviewer's probes
    (`x23e_review\p1_grid.py`, `p1b_worlds.py`, `p3_layout.py`). Before task 5.
-   (b) the artefact check on the simulated ball bar at 60 and 150 mm camera spacing (script written,
-   one slice run; X24 keeps the balls in the mesh since 2026-11-29);
+   (b) **done 2026-11-30** (`VALIDATION.md`, "Task 4b (b)"): the simulated ball bar at 60 and 150 mm
+   camera spacing, three seeds. With six or more targets in view dots mode reads the bar within 0.03 mm
+   of what the true poses read (11 of 12 runs); with 4 or 5 it refuses. The scale bar from the map:
+   0.016 mm at most at 60 mm, 0.007 at 150 mm. What is left (0.15 mm on the laser points, 0.5 mm on the
+   mesh) is the surface on a small ball, not the positioning. Found on the way, open: (g) 5 targets said
+   to have moved in 4 of 18 runs where none did; (h) today's positioning, without dots, is 5 to 20 mm off
+   at 150 mm on this scene;
    (c) a merge of two scans that share targets; (d) the panel's three-pass sweep; (e) Straighten's
    anchors from targets (justify or drop); (f) map segments, validated or removed.
 5. *The app, the guide, the firmware's third light* (Sonnet, later, and only after task 4 shows the

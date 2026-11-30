@@ -8357,12 +8357,80 @@ timeout.
 - A scan that starts over too few targets still starts late, and one that is lost with no positioned frame near
   is not found again. Map segments, which would mend both, are not validated and are off.
 - The 0.05 px of the ring's distrust and the 0.1 mm bound are chosen from these recordings.
-- Still open in task 4b: the ball bar at 60 and 150 mm camera spacing (the script is written, one slice is run),
-  a merge of two scans that share targets, Straighten's anchors from targets, the panel's three-pass sweep.
+- Still open in task 4b: a merge of two scans that share targets, Straighten's anchors from targets, the
+  panel's three-pass sweep. (The ball bar: the next section.)
 - Simulation only.
 
 Work files: `D:\OpenHandScan-work\scratch\x23e` (the agent's), `x23e_review` (the reviewer's), `x23e_gpu`
 (`root\results.json`; the table from `measure.py table`).
+
+### Task 4b (b): the ball bar at 60 and at 150 mm camera spacing (2026-11-30)
+
+The simulated ball bar (two 25.4 mm balls, and a 250 mm scale bar between two targets) scanned at 1280 x 800 on
+the graphics card: seeds 0 to 2, the cameras 60 and 150 mm apart, targets every 50 mm (23 to 34 in view), every
+100 to 115 mm (6 to 10 in view) and every 150 mm (4 or 5 in view); 240 frames, dot and laser frames in turn, so
+120 laser frames. Each recording was processed three ways: as today (no dots mode), in dots mode, and with the
+true poses. Measured with `tools/verify_scan.py`. The code is ede5961 with the scan's cleaning at its default
+(X24), so the mesh keeps the balls.
+
+**Ball to ball, from the laser points** (error in mm; seeds 0 / 1 / 2):
+
+| cameras | targets in view | today | dots mode | true poses |
+|---|---|---|---|---|
+| 60 mm | 23 to 34 | -0.228 / -0.823 / +0.209 | -0.035 / -0.062 / -0.147 | -0.046 / -0.067 / -0.142 |
+| 60 mm | 6 to 10 | -0.217 / -0.886 / +0.250 | -0.029 / -0.050 / -0.160 | -0.045 / -0.057 / -0.150 |
+| 60 mm | 4 or 5 | -0.227 / -0.842 / +0.250 | no value / -0.048 / -0.182 | -0.043 / -0.057 / -0.150 |
+| 150 mm | 23 to 34 | -0.969 / -2.721 / no value | +0.033 / -0.124 / -0.150 | +0.021 / -0.139 / -0.145 |
+| 150 mm | 6 to 10 | -2.099 / +0.635 / +30.9 | -0.033 / -0.117 / -0.156 | +0.036 / -0.144 / -0.153 |
+| 150 mm | 4 or 5 | -11.577 / no value / +35.8 | no value / no value / no value | +0.036 / -0.133 / -0.154 |
+
+- **Dots mode gives what the true poses give.** In the 12 runs with six or more targets in view it is within
+  0.03 mm of the true poses' reading in 11 (worst 0.027) and 0.069 mm off in one (150 mm, seed 0, 6 in view:
+  22 of the 120 laser frames refused, ball A read on 169 points where the true poses have 535).
+- **What is left is not positioning.** The true poses read -0.154 to +0.036 mm themselves, a different value
+  for each recording and the same at 60 and at 150 mm. It is the laser points on a ball seen in part (65 to
+  118 degrees of the sphere, band of all points 0.09 to 0.61 mm). Diameters from the laser points come out
+  0.00 to 0.31 mm too small, with the true poses as well. The wide pair shows no gain in this reading.
+- **Today's positioning does not hold at 150 mm on this scene.** Without dots mode the path is 5 to 20 mm off
+  in the median at 150 mm (0.8 to 1.6 mm at 60 mm), and the bar reads -11.6 to +35.8 mm off or not at all. At
+  60 mm it reads -0.89 to +0.25 mm off. Not looked into: it matters for a wide head, whose scans without
+  stickers would pass through this.
+- **With 4 or 5 in view the scan refuses, it does not mislead.** 17 to 84 of the 120 laser frames refused in
+  five of the six runs (1 in the sixth); a ball not measured in four. The two readings it gives: -0.048 (true
+  poses -0.057) and -0.182 (-0.150).
+- Laser frames' pose error in dots mode, median / worst: 0.005 to 0.007 / 0.013 to 0.028 mm with 23 to 34 in
+  view; 0.011 to 0.017 / 0.033 to 0.094 with 6 to 10; 0.014 to 0.044 / 0.036 to 0.148 with 4 or 5.
+
+**The mesh** (six or more in view):
+- Ball to ball in dots mode: -0.018 to +0.099 mm at 60 mm, each within 0.01 mm of the true poses' mesh; at
+  150 mm -0.517 to +0.053, within 0.03 of the true poses' except the run named above (0.15). Today's mesh at
+  60 mm: -0.180 to +0.156.
+- The mesh of a 25 mm ball is the weak part, not the positioning: band of all points 0.6 to 2.9 mm (0.09 to
+  0.61 on the laser points), diameters -0.61 to -0.01 mm at 60 mm and -1.37 to +0.36 at 150 mm, and with the
+  true poses the bar itself up to 0.52 mm short at 150 mm (seed 1).
+- At 150 mm the mesh covers less of each ball: 76 to 134 degrees of the sphere, against 155 to 179 at 60 mm.
+  The wide pair sees less of a small ball with both cameras (REV2_STUDY B1's cost of a wide baseline).
+
+**The scale bar from the target map** (250 mm between two targets, no mesh):
+- 60 mm: -0.006 to +0.016 mm (0.0064 % at most; eight runs, in the ninth an end of the bar is not in the map);
+  median size 0.008 mm. 150 mm: -0.005 to +0.007 mm (0.0026 % at most; nine runs); median size 0.003 mm. The
+  wide pair measures the length about three times closer; the spacing alone would give 2.5.
+- The map against the true targets: 0.009 to 0.041 mm rms at 60 mm, 0.009 to 0.018 at 150 mm.
+
+**New: targets said to have moved where none did.** Nothing moves in this scene, yet 5 targets were reported as
+moved in 4 of the 18 dots runs, and 3 as replaced: 150 mm with 23 to 34 in view, seed 0 (2 moved, 1 replaced)
+and seed 1 (1 and 1); 150 mm with 6 to 10 in view, seed 0 (1 and 1); 60 mm with 23 to 34 in view, seed 1
+(1 moved). The 13 recordings of the section above had none; this scene has balls standing above the targets,
+and three of the four runs are at 150 mm. Not looked into. A target said to have moved is left out of the
+positioning; the readings above are with them left out.
+
+**Not safe yet.** Simulation only; three seeds. The false "moved" reports. Today's positioning at 150 mm. The
+ball-to-ball reading is limited by the laser points on a partly seen ball (0.15 mm) and the mesh of a small
+ball (0.5 mm), not by the positioning: neither is mended.
+
+No code changed. The run: 9,706 s through `safe_run.py`; driver timeouts 5 before and 5 after. Work files:
+`D:\OpenHandScan-work\scratch\x23f` (`measure_artefact.py`, `gpu2\results.json`, `gpu2\table.md`), the log
+`x8\x23f_gpu2.log`.
 
 ## A scan's cleaning removed small objects without a word (ENGINE_PLAN X24, 2026-11-29): mended for a single scan
 
