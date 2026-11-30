@@ -8344,12 +8344,8 @@ files); processor 234 passed, 4 skipped (eleven files, deprecation warnings as e
 timeout.
 
 **Not safe yet.**
-- **A target layout that repeats exactly.** Found in the review, older than this task, not mended: on targets
-  placed to better than 0.1 mm on a regular pattern (a perfect or printed grid, a ring) the first pass gives
-  frames from several worlds that do not agree as good, 100 to 386 mm off (a perfect 50 mm grid: six worlds).
-  With 0.2 mm or more of scatter in where the targets sit it finds one world. Stickers put on by hand scatter
-  by millimetres; a printed sheet of targets would not. The second pass adds frames to such a scan. Its own
-  task, before the app.
+- **A target layout that repeats exactly** gave frames from several worlds that do not agree as good. Found
+  in the review, older than this task; mended 2026-11-30 by refusing such frames ("Task 4b (a)", below).
 - A target that moved out of the plane of three cannot be seen on three targets; the scan is safe there only
   because such poses are refused.
 - A target moved along one eye's line of sight is caught at the sixth sighting, not the third; one moved 0.2 mm
@@ -8431,6 +8427,86 @@ ball (0.5 mm), not by the positioning: neither is mended.
 No code changed. The run: 9,706 s through `safe_run.py`; driver timeouts 5 before and 5 after. Work files:
 `D:\OpenHandScan-work\scratch\x23f` (`measure_artefact.py`, `gpu2\results.json`, `gpu2\table.md`), the log
 `x8\x23f_gpu2.log`.
+
+### Task 4b (a): a target layout that repeats (2026-11-30)
+
+**The fault.** On targets laid on a pattern that repeats to about 0.2 mm or better (a printed sheet, a ruled
+grid, a ring), a view fits the map as well one pitch further on. Near the map's edge the wrong placing can
+even hold more pairs than the true one, and the search stopped before it tried the true one. The committed
+code gave frames from up to 12 worlds that do not agree as good, 46 to 490 mm apart (`x23g\lay_base30.txt`).
+
+**A first mend failed its review.** It looked for rival placings and refused a frame that had one. A second
+agent found frames still given as good in a wrong world: on rings (four of 16 seeds, 138 to 311 mm), on a ring
+with 0.05 mm of scatter (513 mm) and on a sparse 100 mm grid (82 mm, where the old code had been right). No
+search for rivals can be complete there: a view past the map's edge always has a placing in the part of the
+pattern the map has not seen, and nothing contradicts it. That mend was dropped.
+
+**The rule now** (`ohs/track/dot_targets.py`, `find_pattern`; dots mode only, which is off by default):
+- The map's own repeats are found: rigid motions that carry at least max(6, min(20, a fifth of the map))
+  targets onto other targets at 0.3 mm rms or better. A target such a motion carries onto another is "on the
+  pattern".
+- A placing with three or more pairs on the pattern stands only if the targets off the pattern, matched
+  alone and without the prediction, give the same pose (within 0.5 mm and 0.1 degree). Otherwise the frame
+  has no pose: reason `repeating_layout`, counted (`laser_frames["repeating_layout"]`) and warned of, with
+  what helps (three or more targets off the pattern in every view, or no pattern).
+- A map of fewer than 12 targets whose matched targets look alike is refused outright.
+- A search is cut at 500 placings; the frame is then refused (`search_limit`, counted, its own warning) and
+  the prediction's pose is not taken instead.
+- Kept from the first mend: a pose that only the prediction chose is refused by the tracker, and that frame
+  moves neither the map nor the prediction.
+
+**Measured** (simulated detections, processor; the agent's probe: seeds 0 to 7, 45 frames, both passes, plus the
+review's failing seeds; `x23g\r2_table.md`):
+
+| layout | committed code | now: frames positioned, first / second pass | worst error of a frame given as good |
+|---|---|---|---|
+| ring, exact (10 runs, with the review's four seeds) | 2 worlds, up to 432 mm | 10 of 450 / 10 of 450 | 0 |
+| ring, 0.05 mm of scatter | 2 worlds, 432 mm | 8 of 360 / 8 of 360 | 0 |
+| 50 mm grid, exact and 0.05 mm | up to 9 and 7 worlds | 8 of 360 each | 0 |
+| 50 mm grid, 0.1 and 0.15 mm | 4 worlds (0.1) | 8 of 360 each | 0 |
+| 50 mm grid, 0.2 mm (4 seeds) | all right | 31 of 180 / 31 of 180 | 0.008 mm |
+| sparse 100 mm grid, 0.05 mm and exact | 1 world | 9 of 405, 4 of 180 | 0 |
+| grid with 6 targets off it | 5 worlds | 8 of 360 | 0 |
+| printed 12 x 8 sheet, hand-stuck targets round it | all right | 357 of 360 / 360 of 360 | 0.011 mm |
+| stuck by hand (1 mm), targets on a table | all right | 360 of 360 each, identical | 0.013, 0.016 mm |
+
+- **No frame is given as good in a wrong world** on any layout, in either pass. One world everywhere.
+- **The price.** A layout that is a pattern positions the map's first frame and no more. A grid with 0.2 mm of
+  scatter is still taken for a pattern: 31 of 180 frames, where the committed code had all 180 right. From
+  0.3 mm on every frame is positioned (one seed, below). Targets off the pattern help only when three or
+  more of them are in the view.
+- **Unchanged:** targets stuck by hand, and the 13 full-size recordings of the tracker's section, identical to
+  the last digit on their stored detections (1663 laser frames, 1650 dot frames; `x23g\ev_compare_r2.md`).
+- **Time,** worst frame, committed code against now (one run of 30 frames each, `x23g\cost_*.jsonl`): exact
+  10 mm grid 6.5 to 2.9 s; 10 mm grid with 0.05 mm of scatter 220 to 3.3 s; 50 mm grid with 0.1 mm of scatter
+  33 to 1.9 s.
+
+**Checked again by the planner** with the review's own probes on the frozen copy that was committed
+(`x23g_check\fail.jsonl`, `fresh.jsonl`, `pm_ring.log`): the six cases the review found wrong (rings seeds 2, 9,
+12, 15, the ring with 0.05 mm seed 5, the sparse grid seed 6) each give one world and one positioned frame; the
+ring sliding off its map at 8 mm steps accepts no wrong placing in 225 frames (two were accepted, 491 and
+587 mm off). On 24 more runs, 22 of them with seeds no one had run (21 to 42: rings, grids of 0 to 0.3 mm, hexagonal,
+rows, a rectangle grid, a 2 x 3 map, a scan that leaves the pattern and returns, sheets, a ruler row, hand,
+tables), both passes: one world everywhere, worst error 0.013 mm; the 0.2 mm grid 34 of 45, the 0.3 mm grid
+45 of 45; the sheets, the ruler row, hand and table 30 of 30. One sparse table positions nothing, as with the
+committed code. No second review by an agent this time.
+
+**Tests.** `tests/test_track_dot_targets.py` 45 and `tests/test_app_process_dots.py` 127: the review's failing
+seeds each pinned to its exact count and wording, the pattern finder on ten kinds of layout, targets off a
+grid settling a frame (four in view) and not (one), the sheet with stickers round it, the bound, the counts.
+32 new or changed tests fail on the committed code; 16 deliberate faults, one per new deciding line, were each
+caught (the agent's runs). Graphics path 230 passed, 3 skipped (9 files); processor 332 passed, 4 skipped
+(11 files); ruff clean; driver timeouts 5 before and after.
+
+**Not safe yet.**
+- A hand-ruled grid good to 0.15 to 0.2 mm is refused although the committed code read it right.
+- The limits (0.3 mm, six targets, 0.5 mm and 0.1 degree, 12 targets, 500 placings) are chosen from these
+  simulated layouts. No real stickers yet.
+- A frame cut at 500 placings takes 2 to 4 s on this PC.
+- The second mend had no independent review, only the planner's rerun of the first review's probes.
+
+Work files: `D:\OpenHandScan-work\scratch\x23g` (the agent's), `x23g_review` (the reviewer's), `x23g_check`
+(the planner's check).
 
 ## A scan's cleaning removed small objects without a word (ENGINE_PLAN X24, 2026-11-29): mended for a single scan
 

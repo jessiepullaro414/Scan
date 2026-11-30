@@ -919,7 +919,10 @@ def test_regular_layouts_with_a_prediction_never_give_an_unflagged_wrong_pose():
     pose is the wrong one), a step of exactly one pitch, a 90 degree roll, and an equilateral triangle turned 120
     degrees, each WITH a prediction (the last pose): a pose more than 0.1 mm or 0.01 degree wrong is never given
     unless the answer says the prediction chose among poses that fit as well (``ambiguous_resolved``). The 12 mm
-    steps are tracked right."""
+    steps were tracked right before x23g; since x23g the grid (exact, turned, the 'jitter' is its turn) is a layout that
+    repeats, and its frames after the first are refused ("ambiguous": the prediction alone chose them): the whole grid is in
+    view there, but what certified them ("most pairs wins") is the rule that gave poses a pitch off when the pattern
+    runs past the map's edge (x23g, ``dot_targets`` docstring 2)."""
     def run(Cg, Ng, poses, params=None):
         rng = np.random.default_rng(0)
         tr = DotTracker(K, B, params)
@@ -938,7 +941,8 @@ def test_regular_layouts_with_a_prediction_never_give_an_unflagged_wrong_pose():
     g = np.array([R0 @ [x, y, 0.0] for x in range(-40, 41, 20) for y in range(-40, 41, 20)])
     Ng = np.tile([0.0, 0.0, 1.0], (len(g), 1))
     rs = run(g, Ng, [look_at([12.0 * k, 0.0, 250.0], [12.0 * k, 0.0, 0.0]) for k in range(5)])
-    assert all(r.ok for r in rs)
+    # x23g: was all(r.ok). The grid, fully in view, is a pattern with no target off it: what it gives now, pinned
+    assert rs[0].ok and [r.info.get("reason") for r in rs[1:]] == ["ambiguous"] * 4, [r.info for r in rs]
     run(g, Ng, [look_at([20.0 * k, 0.0, 250.0], [20.0 * k, 0.0, 0.0]) for k in range(3)])
     T1 = look_at([0.0, 0.0, 250.0], [0.0, 0.0, 0.0])
     T2 = T1.copy()
@@ -950,6 +954,224 @@ def test_regular_layouts_with_a_prediction_never_give_an_unflagged_wrong_pose():
     T3[:3, :3] = T1[:3, :3] @ np.array([[c, -s, 0], [s, c, 0], [0, 0, 1.0]])
     run(tri, np.tile([0.0, 0.0, 1.0], (3, 1)), [T1, T3], DotParams(min_init_targets=3))
 
+
+def _exact_grid(scatter=0.0, seed=0, pitch=50.0, hx=400.0, hy=300.0):
+    gx, gy = np.meshgrid(np.arange(-hx, hx + 1.0, pitch), np.arange(-hy, hy + 1.0, pitch))
+    xy = np.c_[gx.ravel(), gy.ravel()]
+    if scatter > 0:
+        xy = xy + np.random.default_rng(100 + seed).normal(0.0, scatter, xy.shape)
+    C = np.c_[xy, np.zeros(len(xy))]
+    return C, np.tile([0.0, 0.0, 1.0], (len(C), 1))
+
+
+@pytest.mark.parametrize("scatter", [0.0, 0.05])
+@pytest.mark.parametrize("seed", [0, 1])
+def test_a_view_past_the_mapped_part_of_an_exact_grid_is_not_laid_back_onto_it(scatter, seed):
+    """The cause of x23g. The map holds the targets of an exact 50 mm grid that the sweep's first frame saw (50); frames
+    170 to 290 mm on look past the map's edge. Laid back by a pitch or two, such a view covers more map targets than
+    where it is (44 to 49 pairs), and before x23g that placing was taken as unique: a rival had to hold as many pairs,
+    and the evidence (made for targets placed at random) said 1e-170 (frames 17, 20, 21, 23, 25, 26 and 29, with no
+    prediction, the last frame's pose or one five frames old). Now a pose more than 0.1 mm or 0.02 degree off is never
+    given unless it says the prediction chose it (which the tracker refuses); measured: none given at all."""
+    rng = np.random.default_rng(seed)
+    C, N = _exact_grid(scatter, seed)
+    poses = sweep(30, -150.0, 150.0)
+    _, _, il, ir = simulate_detections(C, N, 6.0, poses[0], K, B, sigma_px=0.0)
+    M = C[np.intersect1d(il, ir)]
+    for k in (17, 20, 21, 23, 25, 26, 29):
+        st, _, _ = _frame_points(C, N, poses[k], rng)
+        cov_M = np.repeat(np.median(st.cov, axis=0)[None], len(M), axis=0)
+        for T_pred in (None, poses[k - 1], poses[k - 5]):
+            mm = match_to_map(st.X, st.cov, M, T_pred, cov_M=cov_M, K=K, baseline_mm=B, image_size=(1280, 800))
+            if mm.ok:
+                d = pose_delta(mm.T_wc, poses[k])
+                bad = np.linalg.norm(d[3:]) > 0.1 or np.degrees(np.linalg.norm(d[:3])) > 0.02
+                assert not bad or mm.resolved_by_prediction, (scatter, seed, k, T_pred is None, d)
+
+def test_the_tracker_never_carries_an_exact_grid_into_another_world():
+    """The tracker over the sweep of an exact 50 mm grid, five frames in the middle without targets (the prediction after
+    them several frames old): every pose it accepts is within 0.1 mm and 0.02 degree of the truth in the world of its
+    first frame, and a frame it refuses adds no target to the map and moves the prediction on neither way (``_T_last``,
+    ``_T_prev``). Nothing off the pattern is in view, so every frame after the first is refused by the repeat rule."""
+    rng = np.random.default_rng(3)
+    C, N = _exact_grid()
+    poses = sweep(30, -150.0, 150.0)
+    tr = DotTracker(K, B, image_size=(1280, 800))
+    k0, why = None, []
+    for k, T in enumerate(poses):
+        dl, dr, _, _ = simulate_detections(C, N, 6.0, T, K, B, sigma_px=SIG, rng=rng)
+        if 10 <= k < 15:
+            dl, dr = TargetDetections.empty(), TargetDetections.empty()
+        n_map, T_last = len(tr.map), tr._T_last.copy()
+        T_prev = None if tr._T_prev is None else tr._T_prev.copy()
+        r = tr.track_detections(dl, dr, k / 30.0)
+        if r.ok:
+            k0 = k if k0 is None else k0
+            d = pose_delta(r.T_wc, invert_se3(poses[k0]) @ T)
+            assert np.linalg.norm(d[3:]) < 0.1 and np.degrees(np.linalg.norm(d[:3])) < 0.02, (k, d)
+        else:
+            why.append(r.info["reason"])
+            assert len(tr.map) == n_map and np.array_equal(tr._T_last, T_last), k
+            assert (T_prev is None and tr._T_prev is None) or np.array_equal(tr._T_prev, T_prev), k
+    assert k0 == 0 and len(why) == 29 and why.count("no_targets") == 5, why
+    assert set(why) <= {"repeating_layout", "ambiguous", "no_targets"} and why.count("repeating_layout") >= 10, why
+
+
+def test_a_pose_only_the_prediction_chose_moves_nothing_on():
+    """An equilateral triangle of targets (no pattern to find: three targets) seen again from where the map began: its
+    three placings turned by 120 degrees fit as well and only the prediction tells them apart. The tracker refuses the
+    frame ("ambiguous", ``ambiguous_resolved`` in its info): no target enters the map and neither ``_T_last`` nor
+    ``_T_prev`` moves (before x23g the frame was taken, grew the map and moved the prediction on). With
+    ``prediction_breaks_ties`` on, as before x23g, it is taken."""
+    tri = np.array([[0.3, 40, 0], [34.64, -20.2, 0], [-34.64, -20, 0.0]])
+    Nt = np.tile([0.0, 0.0, 1.0], (3, 1))
+    T1 = look_at([0.0, 0.0, 250.0], [0.0, 0.0, 0.0])
+    for breaks, want_ok in ((False, False), (True, True)):
+        rng = np.random.default_rng(1)
+        tr = DotTracker(K, B, DotParams(min_init_targets=3, prediction_breaks_ties=breaks))
+        dl, dr, _, _ = ind_detect(tri, Nt, 6.0, T1, rng, SIG)
+        assert tr.track_detections(dl, dr, 0.0).ok
+        for k in (1, 2):
+            T = look_at([0.5 * k, 0.3 * k, 250.0], [0.5 * k, 0.3 * k, 0.0])
+            dl, dr, _, _ = ind_detect(tri, Nt, 6.0, T, rng, SIG)
+            n_map, T_last = len(tr.map), tr._T_last.copy()
+            T_prev = None if tr._T_prev is None else tr._T_prev.copy()
+            r = tr.track_detections(dl, dr, float(k))
+            assert r.info["ambiguous_resolved"] and r.ok == want_ok, (breaks, k, r.info)
+            if not want_ok:
+                assert r.info["reason"] == "ambiguous" and len(tr.map) == n_map
+                assert np.array_equal(tr._T_last, T_last)
+                assert (T_prev is None and tr._T_prev is None) or np.array_equal(tr._T_prev, T_prev)
+
+
+def test_a_search_has_a_bound_on_its_work():
+    """An exact 20 mm grid, the map what the sweep's first frame saw (201 targets), frame 25 searched without a
+    prediction: with ``max_search_hypotheses`` 50 the search stops at 50 placings tested and gives no pose
+    ("search_limit"), never a pose."""
+    C, N = _exact_grid(pitch=20.0, hx=200.0, hy=140.0)
+    poses = sweep(30, -150.0, 150.0)
+    _, _, il, ir = simulate_detections(C, N, 6.0, poses[0], K, B, sigma_px=0.0)
+    M = C[np.intersect1d(il, ir)]
+    st, _, _ = _frame_points(C, N, poses[25], np.random.default_rng(0))
+    kw = dict(cov_M=np.repeat(np.median(st.cov, 0)[None], len(M), 0), K=K, baseline_mm=B, image_size=(1280, 800))
+    mm = match_to_map(st.X, st.cov, M, None, DotParams(max_search_hypotheses=50), **kw)
+    assert not mm.ok and mm.reason == "search_limit" and mm.n_hypotheses == 50, (mm.reason, mm.n_hypotheses)
+    # with a prediction too: a search cut short never lets the predicted placing stand
+    mm = match_to_map(st.X, st.cov, M, poses[24], DotParams(max_search_hypotheses=50), **kw)
+    assert not mm.ok and mm.reason == "search_limit", mm.reason
+
+
+def test_a_placing_the_targets_off_the_pattern_place_elsewhere_is_refused(monkeypatch):
+    """When the match on the targets off the pattern alone gives another pose than the whole frame's placing (1 mm
+    apart), the placing is refused ("repeating_layout", ``cert_reason`` "disagrees"): it leans on the pattern and what
+    the pattern cannot imitate says it is elsewhere."""
+    from ohs.track import dot_targets as dtm
+
+    C, N = _exact_grid(hx=150.0, hy=100.0)
+    off = np.array([[17.0, 21.0, 0.0], [-88.0, 63.0, 0.0], [113.0, -59.0, 0.0], [-61.0, -86.0, 0.0]])
+    Cx = np.vstack([C, off])
+    Nx = np.tile([0.0, 0.0, 1.0], (len(Cx), 1))
+    T = look_at([0.0, -20.0, 250.0], [0.0, 0.0, 0.0], up=(0.35, 1.0, 0.0))  # turned: rows off the epipolar lines
+    st, _, _ = _frame_points(Cx, Nx, T, np.random.default_rng(2))
+    real, calls = dtm._match, []
+
+    def shifted(*a, **k):
+        r = real(*a, **k)
+        calls.append(r)
+        if len(calls) == 2 and r.ok:  # the match on the targets off the pattern
+            r.T_wc = r.T_wc @ make_se3(np.eye(3), [1.0, 0.0, 0.0])
+        return r
+
+    monkeypatch.setattr(dtm, "_match", shifted)
+    full = real(st.X, st.cov, Cx, T, DotParams(), None, 0, None, K, B, (1280, 800))
+    assert full.ok and dtm.find_pattern(Cx).on[full.pairs[:, 1]].sum() >= 3, full.reason
+    mm = match_to_map(st.X, st.cov, Cx, T, K=K, baseline_mm=B, image_size=(1280, 800))
+    assert not full.resolved_by_prediction and len(calls) == 2 and calls[1].ok and not mm.ok and mm.cert_reason == "disagrees", (mm.reason, mm.cert_reason)
+
+
+
+def test_find_pattern():
+    """``find_pattern``: an exact grid, one 0.05 or 0.1 mm off, a ring, a random patch printed twice 400 mm apart have
+    repeats and every target on them; on a grid with targets stuck 15 mm or more off its nodes those are off it and
+    the nodes beside them on it; targets stuck by hand (dart-thrown 50 to 100 mm apart; a grid with 0.3 or 1 mm of
+    scatter) have no repeat."""
+    from ohs.track.dot_targets import find_pattern
+
+    for s in (0.0, 0.05, 0.1):
+        C, _ = _exact_grid(s)
+        pat = find_pattern(C)
+        assert pat.repeats and pat.on.all(), (s, len(pat.repeats), pat.on.mean())
+        assert max(pat.rms) < {0.0: 0.05, 0.05: 0.15, 0.1: 0.3}[s], (s, pat.rms)  # each repeat fitted to all it carries
+        # (measured 0.10 to 0.11 mm at 0.05 mm of scatter; one triangle's motion gave up to 0.23)
+    th = np.arange(12) * 2 * np.pi / 12
+    ring = np.c_[150 * np.cos(th), 150 * np.sin(th), np.zeros(12)]
+    assert find_pattern(ring).on.all()
+    patch, _ = table(5, half=(150.0, 120.0))
+    assert find_pattern(np.vstack([patch, patch + [400.0, 0.0, 0.0]])).on.all()
+    C, _ = _exact_grid()
+    off = np.array([[17.0, 21.0, 0.0], [-128.0, 72.0, 0.0], [233.0, -109.0, 0.0], [-311.0, -186.0, 0.0]])
+    pat = find_pattern(np.vstack([C, off]))
+    assert pat.on[:len(C)].all() and not pat.on[len(C):].any(), pat.on[len(C):]
+    for s in (3, 4, 5):
+        Ct, _ = table(s)
+        assert not find_pattern(Ct).repeats, s
+    for s in (0.3, 1.0):
+        C, _ = _exact_grid(s)
+        assert not find_pattern(C).repeats, s
+
+
+def test_targets_off_an_exact_grid_settle_a_frame_and_too_few_do_not():
+    """An exact 50 mm grid (7 x 5) with targets stuck by hand 15 mm or more off its nodes, the whole map known: a frame whose
+    view holds four of them is placed right, the placing certified by them alone (``certified_by``); one whose view
+    holds one of them gets no pose ("repeating_layout"). With the last pose as the prediction (where it alone chooses,
+    the answer says so and the tracker refuses it); without one, the search
+    over the whole known grid is refused for want of evidence or placed right, never wrong."""
+    C, N = _exact_grid(hx=150.0, hy=100.0)  # the whole sheet in view
+    T = look_at([0.0, -20.0, 250.0], [0.0, 0.0, 0.0], up=(0.35, 1.0, 0.0))  # turned: rows off the epipolar lines
+    for xs, want in (([[17.0, 21.0], [-88.0, 63.0], [113.0, -59.0], [-61.0, -86.0]], True), ([[17.0, 21.0]], False)):
+        Cx = np.vstack([C, np.c_[np.array(xs), np.zeros(len(xs))]])
+        Nx = np.tile([0.0, 0.0, 1.0], (len(Cx), 1))
+        st, _, _ = _frame_points(Cx, Nx, T, np.random.default_rng(2))
+        for T_pred in (None, T):
+            mm = match_to_map(st.X, st.cov, Cx, T_pred, cov_M=np.repeat(np.median(st.cov, 0)[None], len(Cx), 0), K=K,
+                              baseline_mm=B, image_size=(1280, 800))
+            if T_pred is None:
+                assert not mm.ok or np.linalg.norm(pose_delta(mm.T_wc, T)[3:]) < 0.2, (len(xs), mm.reason)
+                continue
+            if mm.ok and mm.resolved_by_prediction:
+                continue  # the prediction alone chose (the whole grid known, a shift fits as well): the tracker refuses
+            assert mm.ok == want, (len(xs), mm.reason, mm.cert_reason)
+            if want:
+                d = pose_delta(mm.T_wc, T)
+                assert np.linalg.norm(d[3:]) < 0.2 and (mm.n_pattern < 3 or mm.certified_by >= 4), (d, mm.certified_by)
+            else:
+                assert mm.reason in ("repeating_layout", "not_enough_targets"), mm.reason  # (the predicted fit kept
+                # too few of the frame's points on a grid known everywhere: refused either way)
+
+
+def test_a_ring_sliding_off_its_map_is_never_placed_wrong():
+    """The review's match-level case: three exact rings of 12 targets (150 mm radius, 300 mm apart), the map the 12
+    targets the first frame saw, frames sliding off it in 8 mm steps, matched without a prediction, with the last
+    frame's pose and with one five frames old. Before the repeat rule frame 19 was placed 587 mm off on 4 pairs and frame
+    28 491 mm off on 7, by the search, with no rival. Now no frame is placed more than 0.3 mm or 0.05 degree off unless
+    it says the prediction chose it (which the tracker refuses)."""
+    th = np.arange(12) * 2 * np.pi / 12
+    C = np.vstack([np.c_[150 * np.cos(th) + x0, 150 * np.sin(th), np.zeros(12)] for x0 in (-300.0, 0.0, 300.0)])
+    N = np.tile([0.0, 0.0, 1.0], (len(C), 1))
+    poses = sweep(76, -150.0, 450.0)
+    _, _, il, ir = simulate_detections(C, N, 6.0, poses[0], K, B, sigma_px=0.0)
+    M = C[np.intersect1d(il, ir)]
+    rng = np.random.default_rng(0)
+    for k in range(1, 76):
+        st, _, _ = _frame_points(C, N, poses[k], rng)
+        if len(st) < 4:
+            continue
+        for T_pred in (None, poses[k - 1], poses[max(k - 5, 0)]):
+            mm = match_to_map(st.X, st.cov, M, T_pred, cov_M=np.repeat(np.median(st.cov, 0)[None], len(M), 0), K=K,
+                              baseline_mm=B, image_size=(1280, 800))
+            if mm.ok and not mm.resolved_by_prediction:
+                d = pose_delta(mm.T_wc, poses[k])
+                assert np.linalg.norm(d[3:]) < 0.3 and np.degrees(np.linalg.norm(d[:3])) < 0.05, (k, d, len(mm.pairs))
 
 def test_degenerate_inputs_are_flagged_not_propagated():
     """A detection claiming a sigma of 0 gives a finite pose and covariance; a target seen in one eye of one frame

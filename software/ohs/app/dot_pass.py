@@ -10,7 +10,11 @@ today's pass are turned round:
    with a laser line along its edge is distrusted; then one joint solve (:meth:`DotTracker.solve`) of the keyframes and
    the targets, every frame placed again on the solved map. A frame the tracker refuses carries no pose, with the
    tracker's reason (``no_targets``, ``not_initialized``, ``not_enough_targets``, ``targets_in_a_line``,
-   ``not_enough_evidence``, ``ambiguous``, a pose's own refusals). **A pose marked ``ambiguous_resolved``** (two
+   ``not_enough_evidence``, ``ambiguous``, a pose's own refusals). *A layout that repeats exactly* (x23g; a printed
+   sheet, a ruled grid, a ring: ``dot_targets`` docstring 2): a frame whose placing leans on the pattern and that the
+   targets off the pattern do not place the same is refused (``repeating_layout``), counted in
+   ``laser_frames["repeating_layout"]`` (exactly those) and warned of in plain words; a search cut short by its bound on
+   the work per frame is refused too (``search_limit``), counted and warned of. **A pose marked ``ambiguous_resolved``** (two
    placings fit as well and the prediction chose: physically indistinguishable, ``dot_targets`` docstring) is low
    trust: it carries no pose either (reason ``ambiguous_resolved``), and it is taken out of the joint solve. Targets
    marked moved, merged duplicates, weak targets and the solve's warnings are counted and reported.
@@ -284,7 +288,7 @@ def position_laser_frames(frames: Iterable[Any], pipe: Any, params: DotParams | 
 #: the tracker's refusals the second pass tries again (module docstring, 1b): not a low-trust pose, a frame without
 #: targets, or a frame after the tracker failed
 RETRY = frozenset({"not_initialized", "no_match", "not_enough_evidence", "not_enough_targets", "targets_in_a_line",
-                   "ambiguous", "high_reprojection", "behind_camera"})
+                   "ambiguous", "high_reprojection", "behind_camera", "repeating_layout"})
 #: the reason of a laser frame positioned in a map segment of its own that could not be joined to the scan's map
 SEGMENT_NOT_JOINED = "segment_not_joined"
 #: a segment needs this many laser frames positioned in it before a join is tried
@@ -618,6 +622,9 @@ def dot_report(pos: DotPositions, placed: list[Placed], dots: Sequence[tuple[int
         "laser_frames": {"tracked": len(pos.index), "positioned": int(sum(ok)),
                          "refused": {k: int(v) for k, v in sorted(refused.items())},
                          "ambiguous_resolved": int(refused.get("ambiguous_resolved", 0)),
+                         # frames refused by the repeat rule: their placing leaned on a pattern the map repeats and the
+                         # targets off the pattern did not give it (dot_targets docstring 2)
+                         "repeating_layout": int(refused.get("repeating_layout", 0)),
                          "stretches_without_pose": runs,
                          "ms_per_frame": _stats(pos.ms),
                          "second_pass": {
@@ -683,6 +690,19 @@ def dot_report(pos: DotPositions, placed: list[Placed], dots: Sequence[tuple[int
         b = float((trk.params if trk is not None else DotParams()).max_view_sigma_mm)
         warnings.append(f"Positioning on targets: {n_unsure} laser frame(s) were placed less surely than {b:g} mm where "
                         "the work is (too few targets, or targets nearly in a line): they carry no pose.")
+    n_rep = refused.get("repeating_layout", 0)
+    if n_rep:
+        warnings.append(
+            f"Positioning on targets: {n_rep} laser frame(s) carry no pose because most of the targets they saw lie on "
+            "an exact pattern (a printed sheet, a ruled grid, a ring), where a view looks the same a pitch further on, "
+            "and the few targets off the pattern in those views did not tell where they are. What helps: three or more "
+            "targets off the pattern in every view (stuck by hand, not in a row), or no pattern at all (in the "
+            "simulator, a 50 mm grid with 0.2 mm or less of scatter in where the targets sit still counted as a "
+            "pattern; with 0.5 mm or more every frame was positioned).")
+    n_lim = refused.get("search_limit", 0)
+    if n_lim:
+        warnings.append(f"Positioning on targets: for {n_lim} laser frame(s) the search for their place on the targets "
+                        "was cut short (too many placings to test, as on a dense regular pattern): they carry no pose.")
     n_nr = refused.get("not_re_placed", 0)
     if n_nr:
         warnings.append(f"Positioning on targets: {n_nr} laser frame(s) could not be placed again on the solved map "

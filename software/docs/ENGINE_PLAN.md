@@ -1689,11 +1689,13 @@ only when it is really hard.
    refused, with a warning. Map segments (a stretch that begins its own map, joined later) are written,
    not validated, and off.
    *Task 4b, open, in this order:*
-   (a) **a target layout that repeats exactly** (found in the review, older than task 4b): on a perfect
-   or printed grid, or a ring, the first pass gives frames from several worlds that do not agree as
-   good (100 to 386 mm off). With 0.2 mm or more of scatter in the placing it does not happen. Refuse
-   or flag such a layout, and let the second pass add nothing there; start from the reviewer's probes
-   (`x23e_review\p1_grid.py`, `p1b_worlds.py`, `p3_layout.py`). Before task 5.
+   (a) **done 2026-11-30** (`VALIDATION.md`, "Task 4b (a)"): a target layout that repeats (a printed
+   sheet, a ruled grid, a ring) gave frames from several worlds as good. Now a frame whose placing
+   leans on the pattern stands only when the targets off the pattern place it the same; otherwise it
+   is refused, counted and warned of (`repeating_layout`), and a search is cut at 500 placings
+   (`search_limit`). No wrong world on any probe; hand-stuck layouts and the 13 recordings unchanged.
+   The price: such a pattern is not usable without three or more targets off it in every view, and a
+   grid good to 0.2 mm is refused although it was read right before. A first mend failed its review.
    (b) **done 2026-11-30** (`VALIDATION.md`, "Task 4b (b)"): the simulated ball bar at 60 and 150 mm
    camera spacing, three seeds. With six or more targets in view dots mode reads the bar within 0.03 mm
    of what the true poses read (11 of 12 runs); with 4 or 5 it refuses. The scale bar from the map:

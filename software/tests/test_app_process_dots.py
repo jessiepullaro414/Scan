@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import shutil
 import sys
 from pathlib import Path
@@ -912,3 +913,213 @@ def test_a_tracker_exception_on_one_frame_is_survived(rec, tmp_path, monkeypatch
     assert df["placed"] == 3 and df["left_out_by_cause"].get("laser_frame_refused") == N // 2 - 4
     assert rep["dot_targets"]["ground_truth"]["dot_frames"]["trans_mm"]["max"] < DOT_MAX_MM
     _counts_add_up(rep, rec)
+
+
+# --------------------------------------------------------------------------- a layout that repeats exactly (x23g)
+def _repeat_layout(kind: str, seed: int, nf: int = 30):
+    """Targets on the table (z = 0, facing up) and the sweep over them (``sweep(nf, -150, 150)``). ``grid``: an exact
+    50 mm grid over 800 x 600 mm; ``grid<s>``: each target ``s`` mm off it (1 sigma per axis); ``ring``: three rings
+    of 12 at 150 mm radius, 300 mm apart, exact (``ring<s>``: ``s`` mm off); ``sparse<s>``: a 100 mm grid ``s`` mm
+    off, the camera low (140 mm) so that 4 to 6 are in view; ``gridoff``: the exact grid and 6 targets well off it (15
+    mm or more from a node); ``sheet2``: a printed sheet, 12 x 8 targets 25 mm apart, with targets stuck by hand round
+    it (the review's layout); ``mixed``: an exact grid where the scan begins (x < -50) and targets stuck by hand beyond
+    (x > 0), the sweep from one to the other; ``hand<s>``: the grid with ``s`` mm of scatter (a careful hand);
+    ``table``: dart-thrown, 50 to 100 mm apart (stickers put on by hand). The scatter and the rings as the review's
+    ``pr.py`` makes them (x23g_review). Returns (C, Nn, poses)."""
+    from test_track_dot_targets import look_at, sweep, table  # noqa: PLC0415
+
+    rng = np.random.default_rng(100 + seed)
+
+    def grid(pitch=50.0, hx=400.0, hy=300.0):
+        gx, gy = np.meshgrid(np.arange(-hx, hx + 1e-6, pitch), np.arange(-hy, hy + 1e-6, pitch))
+        return np.c_[gx.ravel(), gy.ravel()]
+
+    def scat(xy, s):
+        return xy + rng.normal(0.0, s, xy.shape) if s > 0 else xy
+
+    poses = sweep(nf, -150.0, 150.0)
+    if kind == "grid":
+        xy = grid()
+    elif kind.startswith("grid") and kind[4:].replace(".", "").isdigit():
+        xy = scat(grid(), float(kind[4:]))
+    elif kind.startswith("hand"):
+        xy = scat(grid(), float(kind[4:]))
+    elif kind.startswith("ring"):
+        th = np.arange(12) * 2 * np.pi / 12
+        xy = np.vstack([np.c_[150 * np.cos(th) + x0, 150 * np.sin(th)] for x0 in (-300.0, 0.0, 300.0)])
+        xy = scat(xy, float(kind[4:]) if len(kind) > 4 else 0.0)
+    elif kind.startswith("sparse"):
+        xy = scat(grid(100.0), float(kind[6:]))
+        poses = []
+        for k in range(nf):
+            u = k / max(nf - 1, 1)
+            x = -200.0 + 400.0 * u
+            poses.append(look_at([x, -30.0 + 20 * math.sin(6 * u), 140.0 + 10 * math.cos(5 * u)],
+                                 [0.8 * x, 5 * math.sin(3 * u), 0.0]))
+    elif kind == "gridoff":
+        off = []
+        r2 = np.random.default_rng(900 + seed)
+        while len(off) < 6:
+            q = np.array([r2.uniform(-380, 380), r2.uniform(-280, 280)])
+            f = q / 50.0 - np.round(q / 50.0)
+            if np.min(np.abs(f)) * 50.0 >= 15.0 and all(np.linalg.norm(q - o) > 30 for o in off):
+                off.append(q)
+        xy = np.vstack([grid(), off])
+    elif kind == "sheet2":
+        Ct, _ = table(3 + seed)
+        hand = Ct[:, :2][(np.abs(Ct[:, 0]) > 160.0) | (np.abs(Ct[:, 1]) > 110.0)]
+        xy = np.vstack([grid(25.0, 137.5, 87.5), hand])
+    elif kind == "mixed":
+        mx, my = np.meshgrid(np.arange(-600.0, -49.0, 50.0), np.arange(-300.0, 301.0, 50.0))
+        Ct, _ = table(3 + seed, half=(500.0, 300.0))
+        xy = np.vstack([np.c_[mx.ravel(), my.ravel()], Ct[Ct[:, 0] > 0.0, :2]])
+        poses = sweep(40, -350.0, 250.0)
+    elif kind == "table":
+        Ct, _ = table(3 + seed)
+        xy = Ct[:, :2]
+    else:
+        raise ValueError(kind)
+    C = np.c_[xy, np.zeros(len(xy))]
+    return C, np.tile([0.0, 0.0, 1.0], (len(C), 1)), poses
+
+
+def _lost_stretch(n: int, lo: int = 10, hi: int = 15):
+    """Laser frames ``lo`` to ``hi - 1`` see no target (an arm in the way): the frames after them are predicted from a
+    pose several frames old."""
+    def edit(k, dl, dr, il, ir):
+        if lo <= k < hi:
+            return _only(dl, il, set()), _only(dr, ir, set())
+        return dl, dr
+    return edit
+
+
+def _dropped(share: float = 0.1):
+    """The detector misses about ``share`` of the targets, in each eye on its own."""
+    rng = np.random.default_rng(77)
+
+    def edit(k, dl, dr, il, ir):
+        return (_only(dl, il, set(il[rng.random(len(il)) > share].tolist())),
+                _only(dr, ir, set(ir[rng.random(len(ir)) > share].tolist())))
+    return edit
+
+
+def _edit_for(how: str, n: int):
+    return {"": None, "lost": _lost_stretch(n), "drop": _dropped()}[how]
+
+
+def _worst(pos, poses, lf):
+    """The worst pose error (mm, degree) of the frames given as good, all of them fitted to the truth together; one
+    frame alone is in one world (and the fit to the truth of one camera turns freely about its line of sight)."""
+    e = _errors(pos, poses) if lf["positioned"] >= 2 else {}
+    return max((v[1] for v in e.values()), default=0.0), max((v[0] for v in e.values()), default=0.0)
+
+
+#: frames given as good on a repeating layout: no more off than this after the whole path is fitted to the truth
+#: (measured, x23g: see REPEAT_MEASURED in the test's docstring)
+REPEAT_MAX_MM, REPEAT_MAX_DEG = 0.08, 0.02
+#: the review's sheet2: laser frames positioned at least (seed, second pass) -> n of 30 (measured, x23g: 30 of 30 on every seed, both passes)
+SHEET2_MIN = {(0, False): 30, (0, True): 30, (1, False): 30, (1, True): 30, (2, False): 30, (2, True): 30}
+_REPEAT_CASES = [f"{k}:{s}:30" for k in ("grid", "grid0.05", "ring", "ring0.05", "gridoff", "grid_lost", "mixed_lost",
+                                          "grid_drop") for s in (0, 1)]
+# the review's cases that were still wrong after the first mend (x23g_review: ring exact seed 2 nf 60, 9 nf 45, 12 nf
+# 60, 15 nf 45; ring 0.05 mm seed 5 nf 60; the sparse 100 mm grid 0.05 mm seed 6 nf 45)
+_REPEAT_CASES += ["ring:2:60", "ring:9:45", "ring:12:60", "ring:15:45", "ring0.05:5:60", "sparse0.05:6:45"]
+
+
+@pytest.mark.parametrize("recover", [False, True], ids=["first_pass", "second_pass"])
+@pytest.mark.parametrize("case", _REPEAT_CASES)
+def test_a_layout_that_repeats_exactly_never_gives_a_pose_in_another_world(monkeypatch, case, recover):
+    """Targets on a pattern that repeats to better than 0.1 mm (a printed or ruled grid, a ring, a sparse grid seen 4 to
+    6 at a time, a grid with a few targets off it, a grid next to targets stuck by hand; with a stretch of frames that
+    see no target, after which the prediction is several frames old; with one detection in ten missed): a view fits the
+    map as well a pitch further on, and before x23g the first pass gave frames of up to twelve such worlds as good, 46 to
+    490 mm apart. Now no frame given as good is more than REPEAT_MAX_MM / REPEAT_MAX_DEG off the truth (all of them
+    fitted to it together: frames of two worlds cannot both fit), with the second pass off and on; the frames refused
+    for it are counted (``repeating_layout``, exactly the frames with that reason) and the scan says in plain words
+    what is the matter and what helps."""
+    kind, seed, nf = case.split(":")
+    base, _, how = kind.partition("_")
+    C, Nn, poses = _repeat_layout(base, int(seed), int(nf))
+    pos, b, warns = _sim_pass(monkeypatch, C, Nn, poses, _edit_for(how, len(poses)), recover=recover, seed=int(seed))
+    lf = b["laser_frames"]
+    worst = _worst(pos, poses, lf)
+    assert worst[0] < REPEAT_MAX_MM and worst[1] < REPEAT_MAX_DEG, (case, recover, worst, lf["refused"])
+    assert lf["repeating_layout"] == lf["refused"].get("repeating_layout", 0) >= 1, lf
+    assert any("exact pattern" in w and "off the pattern" in w for w in warns), warns
+
+
+@pytest.mark.parametrize("recover", [False, True], ids=["first_pass", "second_pass"])
+@pytest.mark.parametrize("case", [f"grid{s}:{k}:45" for s in ("0.1", "0.15", "0.2") for k in (0, 1)])
+def test_a_grid_nearly_exact_never_gives_a_pose_in_another_world(monkeypatch, case, recover):
+    """A 50 mm grid with 0.1, 0.15 or 0.2 mm of scatter: the map's repeat is measured at about 0.2, 0.27 and 0.27 to
+    0.3 mm RMS against the 0.3 mm that makes it a pattern, so at 0.15 and 0.2 mm it may count as one or not. Either
+    way no frame given as good is more than REPEAT_MAX_MM / REPEAT_MAX_DEG off."""
+    kind, seed, nf = case.split(":")
+    C, Nn, poses = _repeat_layout(kind, int(seed), int(nf))
+    pos, b, _ = _sim_pass(monkeypatch, C, Nn, poses, None, recover=recover, seed=int(seed))
+    lf = b["laser_frames"]
+    worst = _worst(pos, poses, lf)
+    assert worst[0] < REPEAT_MAX_MM and worst[1] < REPEAT_MAX_DEG, (case, recover, worst, lf["refused"])
+    assert lf["repeating_layout"] == lf["refused"].get("repeating_layout", 0)
+
+
+@pytest.mark.parametrize("recover", [False, True], ids=["first_pass", "second_pass"])
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_a_printed_sheet_with_stickers_round_it_is_positioned_where_they_are_in_view(monkeypatch, seed, recover):
+    """The review's ``sheet2``: a printed sheet of 12 x 8 targets 25 mm apart, exact, and targets stuck by hand round
+    it. The old rules positioned all 30 frames right; the first mend refused 2, 14 and 6 of them in the first pass.
+    Now a frame that sees stickers off the sheet is placed by them and given (measured: all 30 on seeds 0 to 2, both passes, at most 0.008 mm off), and none is
+    more than REPEAT_MAX_MM off."""
+    C, Nn, poses = _repeat_layout("sheet2", seed)
+    pos, b, warns = _sim_pass(monkeypatch, C, Nn, poses, None, recover=recover, seed=seed)
+    lf = b["laser_frames"]
+    worst = _worst(pos, poses, lf)
+    assert worst[0] < REPEAT_MAX_MM and worst[1] < REPEAT_MAX_DEG, (seed, recover, worst, lf["refused"])
+    assert lf["positioned"] >= SHEET2_MIN[(seed, recover)], lf
+
+
+def test_the_repeat_count_holds_only_the_frames_the_repeat_rule_refused():
+    """``laser_frames["repeating_layout"]`` and its warning count the frames refused with "repeating_layout" and no
+    other (not "ambiguous", not "ambiguous_resolved"); "search_limit" has its own count and warning."""
+    pos = dot_pass.DotPositions()
+    why = ["repeating_layout", "repeating_layout", "ambiguous", "ambiguous_resolved", "search_limit", None]
+    for k, r in enumerate(why):
+        pos.index.append(2 * k + 1)
+        pos.t.append((2 * k + 1) / 60.0)
+        pos.T_wc.append(np.eye(4) if r is None else None)
+        pos.reason.append(r)
+        pos.n_targets.append(10)
+    block, warns = dot_pass.dot_report(pos, [], [], float("inf"), None, None, None)
+    lf = block["laser_frames"]
+    assert lf["repeating_layout"] == 2 and lf["refused"]["ambiguous_resolved"] == 1, lf
+    assert sum("2 laser frame(s) carry no pose because most of the targets they saw lie on an exact pattern" in w
+               for w in warns) == 1, warns
+    assert sum("for 1 laser frame(s) the search for their place" in w for w in warns) == 1, warns
+
+
+@pytest.mark.parametrize("recover", [False, True], ids=["first_pass", "second_pass"])
+@pytest.mark.parametrize("seed", [0, 1])
+@pytest.mark.parametrize("kind", ["hand0.5", "hand1", "hand3", "table", "table_lost", "hand1_drop"])
+def test_targets_stuck_by_hand_lose_nothing_to_the_repeat_rules(monkeypatch, kind, seed, recover):
+    """Stickers put on by hand (a grid with 0.5, 1 or 3 mm of scatter; dart-thrown 50 to 100 mm apart; also with a
+    stretch of frames without targets, or one detection in ten missed): the rules for a layout that repeats exactly
+    change nothing. The poses and the reasons are those of the rules before x23g (``repeat_guard`` off, the prediction
+    breaking ties) to the last digit; every frame that sees targets is positioned, none more than 0.03 mm or 0.01
+    degree off (measured 0.011 mm, 0.002 degree at most), and no repeat is warned of."""
+    from ohs.track.dot_targets import DotParams  # noqa: PLC0415
+
+    base, _, how = kind.partition("_")
+    C, Nn, poses = _repeat_layout(base, seed)
+    lost = how == "lost"
+    pos, b, warns = _sim_pass(monkeypatch, C, Nn, poses, _edit_for(how, len(poses)), recover=recover, seed=seed)
+    old = DotParams(repeat_guard=False, prediction_breaks_ties=True)
+    pos0, b0, _ = _sim_pass(monkeypatch, C, Nn, poses, _edit_for(how, len(poses)), recover=recover, seed=seed,
+                            params=old)
+    assert pos.reason == pos0.reason
+    assert all((T is None and T0 is None) or np.array_equal(T, T0) for T, T0 in zip(pos.T_wc, pos0.T_wc))
+    lf = b["laser_frames"]
+    assert lf["positioned"] == len(poses) - (5 if lost else 0), lf
+    assert set(lf["refused"]) <= {"no_targets"}, lf
+    e = _errors(pos, poses)
+    assert max(v[1] for v in e.values()) < 0.03 and max(v[0] for v in e.values()) < 0.01, e
+    assert lf["repeating_layout"] == 0 and not any("exact pattern" in w for w in warns), warns

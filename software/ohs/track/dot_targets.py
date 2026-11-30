@@ -44,7 +44,30 @@ above the points' noise) and differ by more than ``distinct_deg`` / ``distinct_m
 ``tie_mm_per_deg`` times the angle under ``predict_gate_mm``) and every rival is ``tie_ratio`` times farther; the
 answer then says so (``resolved_by_prediction``; ``ambiguous_resolved`` in the tracker's info). Physically
 indistinguishable cases (a symmetric grid turned by its own symmetry) are then answered as the prediction says,
-and flagged.
+and flagged. **The tracker refuses such an answer** (``DotParams.prediction_breaks_ties`` off; reason "ambiguous",
+``ambiguous_resolved`` in its info): the frame neither grows the map nor moves the prediction on.
+
+*A layout that repeats exactly* (x23g: a printed sheet, a ruled grid, a ring, placed to better than about 0.15 mm).
+A view of it fits the map as well a pitch further on, and the map's edge lets the wrong placing hold *more* pairs
+than the true one (the view laid back onto the part of the pattern already mapped while the true placing looks past
+the map's edge: 44 pairs against 42 on the review's grid; on a ring the true placing held 3 and the wrong one 4).
+Before x23g a rival had to hold as many pairs as the best, the search stopped once a placing held 80 % of the frame
+(so the true one was often never tried), the evidence's ``chance`` (made for targets placed at random) said 1e-176,
+and frames of up to twelve worlds, 100 to 490 mm apart, were given as good. No test of rivals can be complete there:
+a frame that looks past the map's edge always has a placing in the unmapped part of the pattern that nothing
+contradicts. So the answer comes from what the pattern cannot imitate, *the targets off it*:
+:func:`find_pattern` finds the map's own repeats (rigid motions that carry ``pattern_min_support`` or more map
+targets onto others to ``pattern_rms_mm``, from targets with alike nearest-neighbour distances), and the targets on
+the pattern (a repeat or its inverse carries them onto another target within three times the repeat's RMS, at least
+0.3 mm; a target stuck off it by a millimetre or more is off). A placing whose pairs hold ``min_targets`` or more
+targets on the pattern stands only when the frame matched to the targets *off* the pattern alone (the same search,
+with its evidence and no prediction, the frame's points paired with pattern targets left out) gives the same pose
+within ``cert_agree_mm`` / ``cert_agree_deg``; otherwise no pose, reason "repeating_layout". A wrong placing cannot
+pair targets off the pattern (their repeats land on nothing, so its residuals there are a millimetre or more), so
+that match is one on targets placed at random, with the evidence that holds for hand-stuck targets. Measured why
+scatter matters (a 50 mm grid, the true pose against one a pitch off, this module's trimmed fit): with 0.05 mm of
+scatter per axis the wrong placing keeps 36 of 36 pairs at 0.095 mm RMS against 0.034; 0.1 mm 27 at 0.13; 0.2 mm 11
+at 0.13; 0.5 mm 5. A layout with 0.2 mm or more is not a pattern by ``pattern_rms_mm`` and is matched as before.
 
 *The evidence* (a search's answer without a prediction near it): the expected number of equally good matches that
 chance would give, ``chance = E_tri * C(n - 3, k - 3) * p ** (k - 3)``: ``E_tri`` the expected number of map
@@ -199,6 +222,8 @@ __all__ = [
     "simulate_detections",
     "pose_delta",
     "view_sigma_mm",
+    "Pattern",
+    "find_pattern",
 ]
 
 log = logging.getLogger(__name__)
@@ -249,6 +274,21 @@ class DotParams:
     weak_cov_mm2: float = 1.0  # joint solve: a target whose covariance's trace exceeds this is flagged weak
     max_chance: float = 0.01  # a search's match: at most this many as good expected by accident in this map ...
     min_seen_share: float = 0.3  # ... and at least this share of the map targets it should see, seen
+    max_search_hypotheses: int = 500  # a search that has tested this many placings stops: no pose ("search_limit");
+    # about 4 s on this PC where a placing costs 7 ms (a 50 mm grid with 0.1 mm of scatter: 4000 took 30 s a frame)
+    # a layout that repeats exactly (x23g, module docstring 2): the map's own repeats (find_pattern) ...
+    repeat_guard: bool = True
+    pattern_assoc_mm: float = 1.0  # ... a repeat carries a target onto another within this ...
+    pattern_rms_mm: float = 0.3  # ... and over the whole map to this RMS (0.1 mm of scatter: about 0.2; 0.2 mm: 0.4)
+    pattern_min_support: int = 6  # ... for this many targets at least
+    pattern_small_map: int = 12  # a map of fewer targets cannot show a repeat: there, matched targets that look alike
+    # (_alike) give no pose
+    pattern_twins: int = 8  # twins (nearest-neighbour distances alike) tried per target to find a repeat
+    cert_agree_mm: float = 0.5  # a placing that leans on the pattern needs one from the targets off it, this close ...
+    cert_agree_deg: float = 0.1  # ... and turned by no more than this
+    prediction_breaks_ties: bool = False  # the tracker takes a pose the prediction chose among placings that fit as
+    # well (``ambiguous_resolved``; before x23g: True). Off: such a frame is refused ("ambiguous") and neither grows the
+    # map nor moves the prediction on, so a stale prediction can never carry the scan into another world
     # 3. pose
     huber_k: float = 3.0
     outlier_k: float = 5.0
@@ -585,6 +625,9 @@ class MapMatch:
     n_rivals: int = 0
     resolved_by_prediction: bool = False
     n_missing: int = 0
+    n_pattern: int = 0  # pairs whose map target lies on a pattern the map repeats (x23g)
+    certified_by: int = 0  # ... and the pairs off it that gave the same pose (0: not needed, or refused)
+    cert_reason: str | None = None  # why the targets off the pattern did not give it ("repeating_layout")
 
 
 def _agree(views: Sequence[tuple], chi2: float) -> bool:
@@ -694,13 +737,55 @@ def _pose_distance(T1, T2) -> tuple[float, float]:
 def match_to_map(P: np.ndarray, cov_P: np.ndarray | None, M: np.ndarray, T_pred: np.ndarray | None = None,
                  params: DotParams | None = None, index: _PairIndex | None = None, seed: int = 0,
                  cov_M: np.ndarray | None = None, K: np.ndarray | None = None, baseline_mm: float | None = None,
-                 image_size: tuple[int, int] | None = None) -> MapMatch:
+                 image_size: tuple[int, int] | None = None, pattern: "Pattern | None" = None) -> MapMatch:
     """Match a frame's stereo points ``P`` (k,3, camera frame) to the map's targets ``M`` (m,3, world) by the
     distances between them (module docstring, 2). ``cov_M`` (m,3,3) the map's covariances (a pair is an inlier
     only when its residual is within ``match_chi2`` of the two covariances and ``match_floor_mm``); with ``K``,
     ``baseline_mm`` and ``image_size`` the map targets that should be in view and are not seen count against a
-    pose. ``index``: a :class:`_PairIndex` of ``M`` (built here when not given or too short)."""
+    pose. ``index``: a :class:`_PairIndex` of ``M`` (built here when not given or too short). On a map that repeats
+    (``pattern``, :func:`find_pattern` of ``M`` when not given) a placing that leans on the pattern needs the targets
+    off it to agree (module docstring 2, x23g), else reason "repeating_layout"."""
     p = params or DotParams()
+    res = _match(P, cov_P, M, T_pred, p, index, seed, cov_M, K, baseline_mm, image_size)
+    if not (res.ok and p.repeat_guard) or res.resolved_by_prediction:
+        return res  # (a pose only the prediction chose is flagged; the tracker refuses it, "ambiguous")
+    M = np.asarray(M, np.float64).reshape(-1, 3)
+    pat = pattern if pattern is not None else find_pattern(M, p)
+    if not pat.repeats:
+        if len(M) < p.pattern_small_map and _alike(M, res.pairs[:, 1], 0.3, share=0.5):
+            # too few targets to show a repeat (a 100 mm grid seen 4 to 6 at a time): one that looks regular is
+            # refused, since its repeat cannot be ruled out (x23g)
+            return MapMatch(np.zeros((0, 2), int), np.eye(4), False, res.method, "repeating_layout", res.n_hypotheses,
+                            True, chance=res.chance, cert_reason="small_regular_map")
+        return res
+    on = pat.on[res.pairs[:, 1]]
+    res.n_pattern = int(on.sum())
+    if res.n_pattern < p.min_targets:
+        return res  # the placing does not lean on the pattern
+    refused = MapMatch(np.zeros((0, 2), int), np.eye(4), False, res.method, "repeating_layout", res.n_hypotheses, True,
+                       chance=res.chance, n_rivals=res.n_rivals, n_pattern=res.n_pattern)
+    off = np.flatnonzero(~pat.on)
+    if len(off) < p.min_targets:
+        return refused
+    P = np.asarray(P, np.float64).reshape(-1, 3)
+    keep = np.setdiff1d(np.arange(len(P)), res.pairs[on, 0])
+    if len(keep) < p.min_targets:
+        return refused
+    sub = _match(P[keep], None if cov_P is None else np.asarray(cov_P)[keep], M[off], None, p, None, seed,
+                 None if cov_M is None else np.asarray(cov_M)[off], K, baseline_mm, image_size)
+    if not sub.ok:
+        refused.cert_reason = sub.reason
+        return refused
+    deg, mm = _pose_distance(res.T_wc, sub.T_wc)
+    if deg > p.cert_agree_deg or mm > p.cert_agree_mm:
+        refused.cert_reason = "disagrees"
+        return refused
+    res.certified_by = int(len(sub.pairs))
+    return res
+
+
+def _match(P, cov_P, M, T_pred, p: DotParams, index, seed, cov_M, K, baseline_mm, image_size) -> MapMatch:
+    """:func:`match_to_map` without the pattern's test."""
     P = np.asarray(P, np.float64).reshape(-1, 3)
     M = np.asarray(M, np.float64).reshape(-1, 3)
     none = np.zeros((0, 2), int)
@@ -798,8 +883,8 @@ def match_to_map(P: np.ndarray, cov_P: np.ndarray | None, M: np.ndarray, T_pred:
         if len(srch.pairs) > len(pred.pairs):
             return srch  # the search found a pose that explains more of the frame
         return _tie(pred, [srch], T_pred, p)
-    if srch.reason == "ambiguous":
-        return srch  # the search's own tie rule, with the prediction, decided: no
+    if srch.reason in ("ambiguous", "search_limit"):
+        return srch  # the search's own tie rule, with the prediction, decided: no (or it was cut short: no pose)
     pred.chance = srch.chance
     return pred  # the search found no other pose: the prediction is the evidence
 
@@ -818,7 +903,7 @@ def _regular(P, M, tree: cKDTree, kept, T_pred, p: DotParams) -> bool:
     return _alike(M, kept[:, 1], p.regular_tol_mm)
 
 
-def _alike(M: np.ndarray, idx: np.ndarray, tol: float) -> bool:
+def _alike(M: np.ndarray, idx: np.ndarray, tol: float, share: float = 1.0 / 3.0) -> bool:
     """Whether the targets ``M[idx]`` look alike (as :func:`_regular`'s second test): more than a third of them have
     their two nearest neighbours in ``M`` at the same distances within ``tol`` as another of them (a grid, a ring)."""
     if len(M) < 3 or len(idx) < 2:
@@ -827,7 +912,137 @@ def _alike(M: np.ndarray, idx: np.ndarray, tol: float) -> bool:
     a = nn[:, 1:3]
     same = (np.abs(a[:, None, 0] - a[None, :, 0]) < tol) & (np.abs(a[:, None, 1] - a[None, :, 1]) < tol)
     np.fill_diagonal(same, False)
-    return bool(np.mean(same.any(axis=1)) > 1.0 / 3.0)
+    return bool(np.mean(same.any(axis=1)) > share)
+
+
+@dataclass
+class Pattern:
+    """A map's own repeats (x23g, module docstring 2): ``repeats`` (4,4) rigid motions that carry the map onto itself,
+    each with its ``rms`` (mm) and ``support`` (targets carried); ``on`` (m,) the targets on the pattern."""
+
+    repeats: list = field(default_factory=list)
+    rms: list = field(default_factory=list)
+    support: list = field(default_factory=list)
+    on: np.ndarray = field(default_factory=lambda: np.zeros(0, bool))
+
+
+def _carry(S: np.ndarray, M: np.ndarray, tree: cKDTree, which: bool = False):
+    """(m,) the distance from each target, carried by ``S``, to the nearest *other* target (and that target)."""
+    Q = M @ S[:3, :3].T + S[:3, 3]
+    d, j = tree.query(Q, k=2)
+    own = j[:, 0] == np.arange(len(M))
+    dd = np.where(own, d[:, 1], d[:, 0])
+    return (dd, np.where(own, j[:, 1], j[:, 0])) if which else dd
+
+
+def _on_radius(q: float) -> float:
+    """How near a repeat must carry a target to another for it to be on the pattern: three times the repeat's RMS,
+    at least 0.3 mm (a pair a wrong placing could hold lies within the match's gate, about 0.2 to 0.3 mm)."""
+    return max(0.3, 3.0 * q)
+
+
+def find_pattern(M: np.ndarray, params: DotParams | None = None, try_idx=None, known: Pattern | None = None) -> Pattern:
+    """The map's own repeats and the targets on them (x23g, module docstring 2). For each target not yet carried by a
+    known repeat (``try_idx``: only these are tried, ``known``: repeats found before), its two nearest neighbours not in
+    a line make a triangle; a congruent one round a twin (a target whose two nearest-neighbour distances are the same
+    within ``pattern_assoc_mm``, the nearest ``pattern_twins`` of them) gives a rigid motion, kept as a repeat when it
+    carries ``pattern_min_support`` or more map targets onto others within ``pattern_assoc_mm`` at an RMS of at most
+    ``pattern_rms_mm``. A target is on the pattern when a repeat or its inverse carries it onto another target within
+    :func:`_on_radius`. Targets placed at random have no repeats: the motion of one triangle onto a congruent one
+    carries nothing else."""
+    p = params or DotParams()
+    M = np.asarray(M, np.float64).reshape(-1, 3)
+    m = len(M)
+    reps = list(zip(known.repeats, known.rms, known.support)) if known is not None else []
+    if m < max(p.pattern_min_support, 4):
+        return Pattern([r[0] for r in reps], [r[1] for r in reps], [r[2] for r in reps], np.zeros(m, bool))
+    tol = p.pattern_assoc_mm
+    tree = cKDTree(M)
+    nd, ni = tree.query(M, k=min(m, 9))
+    sig = nd[:, 1:3]
+    stree = cKDTree(sig)
+    ctr = M.mean(axis=0)
+
+    def carried(i: int) -> bool:
+        for S, q, _ in reps:
+            for T in (S, invert_se3(S)):
+                d, j = tree.query(T[:3, :3] @ M[i] + T[:3, 3], k=2)
+                if (d[1] if j[0] == i else d[0]) <= _on_radius(q):
+                    return True
+        return False
+
+    def known_already(S: np.ndarray) -> bool:
+        for R, _, _ in reps:
+            deg, mm = _pose_distance(R, S)
+            if deg < 0.5 and float(np.linalg.norm(R[:3, :3] @ ctr + R[:3, 3] - S[:3, :3] @ ctr - S[:3, 3])) < 1.0:
+                return True
+        return False
+
+    n_eval = 0
+    for i in (range(m) if try_idx is None else try_idx):
+        i = int(i)
+        if len(reps) >= 32 or n_eval >= 400:
+            break
+        if reps and carried(i):
+            continue
+        a = int(ni[i, 1])
+        va = M[a] - M[i]
+        c = None
+        for q in ni[i, 2:]:
+            vc = M[int(q)] - M[i]
+            if np.linalg.norm(np.cross(va, vc)) > 0.3 * np.linalg.norm(va) * np.linalg.norm(vc):
+                c = int(q)
+                break
+        if c is None:
+            continue
+        da, dc, dac = np.linalg.norm(va), np.linalg.norm(M[c] - M[i]), np.linalg.norm(M[c] - M[a])
+        twins = [int(j) for j in stree.query_ball_point(sig[i], tol * math.sqrt(2.0))
+                 if int(j) != i and np.all(np.abs(sig[int(j)] - sig[i]) <= tol)]
+        twins.sort(key=lambda j: float(np.linalg.norm(M[j] - M[i])))
+        rest = [int(q) for q in ni[i, 1:] if int(q) not in (a, c)]
+        found = False
+        for j in twins[:p.pattern_twins]:
+            nb = [int(x) for x in ni[j, 1:]]
+            for b in nb:
+                if abs(np.linalg.norm(M[b] - M[j]) - da) > tol:
+                    continue
+                for d in nb:
+                    if d == b or abs(np.linalg.norm(M[d] - M[j]) - dc) > tol or abs(np.linalg.norm(M[d] - M[b]) - dac) > tol:
+                        continue
+                    S = _fit(M[[i, a, c]], M[[j, b, d]])
+                    if rest:  # the triangle's other neighbours first (cheap): two carried, or the motion is no repeat
+                        dq, _ = tree.query(M[rest] @ S[:3, :3].T + S[:3, 3])
+                        if int(np.sum(dq < tol)) < min(2, len(rest)):
+                            continue
+                    n_eval += 1
+                    dd, jj = _carry(S, M, tree, which=True)
+                    sup = dd < 3.0 * tol  # every target carried near another counts in the RMS: a motion that carries
+                    # a few of a scattered grid's targets well and the rest 0.5 mm off is no repeat (measured, x23g)
+                    for _ in range(2):  # the motion fitted to all it carries (one triangle's is turned by its scatter)
+                        if int(sup.sum()) < 3:
+                            break
+                        S = _fit(M[sup], M[jj[sup]])
+                        dd, jj = _carry(S, M, tree, which=True)
+                        sup = dd < 3.0 * tol
+                    if int(sup.sum()) < max(p.pattern_min_support, min(20.0, 0.2 * m)):  # a share of a large map: a
+                        # motion that carries six of a scattered grid's 221 by chance is no repeat (measured, x23g)
+                        continue
+                    q = float(np.sqrt(np.mean(dd[sup] ** 2)))
+                    if q > p.pattern_rms_mm:
+                        continue
+                    if not known_already(S):
+                        reps.append((S, q, int(sup.sum())))
+                    found = True
+                    break
+                if found:
+                    break
+            if found:
+                break
+    on = np.zeros(m, bool)
+    for S, q, _ in reps:
+        for T in (S, invert_se3(S)):
+            on |= _carry(T, M, tree) <= _on_radius(q)
+    return Pattern([r[0] for r in reps], [r[1] for r in reps], [r[2] for r in reps], on)
 
 
 def _tie(chosen: MapMatch, others: list, T_pred, p: DotParams) -> MapMatch:
@@ -883,6 +1098,8 @@ def _search(P, M, T_pred, p: DotParams, index, seed, tree, sig, w, robust, resul
             key = (a, b, c, int(A[k]), int(Bm[k]), int(cc))
             if key in tested or cc == A[k] or cc == Bm[k]:
                 continue
+            if len(tested) >= p.max_search_hypotheses:  # a bound on the work per frame (x23g): no pose, counted
+                return MapMatch(none, np.eye(4), False, "search", "search_limit", len(tested))
             tested.add(key)
             T0 = _fit(P[[a, b, c]], M[[A[k], Bm[k], cc]])
             T, kept, lost = robust(T0, p.verify_gate_mm)
@@ -1654,6 +1871,9 @@ class DotTracker:
         self.one_eye_off: list[tuple[int, int, int]] = []  # (frame in frames, target, eye 0/1): views cut in one eye
         self.replaced: list[int] = []  # left the map like a moved target, but its place was wrong (module docstring, 4)
         self._suspect: dict[int, list] = {}  # target -> its last views off its place (world point, covariance, one eye)
+        self._pat = Pattern()  # the map's repeats (find_pattern), for the active targets ``_pat_key``
+        self._pat_key: tuple | None = None
+        self._pat_tried: set = set()  # targets a repeat was looked for from
 
     @property
     def initialized(self) -> bool:
@@ -1690,6 +1910,20 @@ class DotTracker:
 
     def _active_ids(self) -> np.ndarray:
         return np.array([i for i in range(len(self._X)) if self._state[i] == "active"], int)
+
+    def _pattern(self, ids: np.ndarray, M: np.ndarray) -> Pattern | None:
+        """The map's repeats and the targets on them (:func:`find_pattern`), the active targets ``ids`` at ``M``: a
+        repeat is looked for from each target once (when it enters), the targets on the pattern found again whenever
+        the active set changes. None when ``repeat_guard`` is off."""
+        if not self.params.repeat_guard:
+            return None
+        key = tuple(int(i) for i in ids)
+        if key != self._pat_key:
+            new = [k for k, i in enumerate(key) if i not in self._pat_tried]
+            self._pat = find_pattern(M, self.params, try_idx=new, known=self._pat)
+            self._pat_tried.update(key)
+            self._pat_key = key
+        return self._pat
 
     # ------------------------------------------------------------------ map bookkeeping
     def _new_target(self, X_w, cov_w, n_w, diam) -> int:
@@ -1831,11 +2065,18 @@ class DotTracker:
         size = self.image_size if self.image_size is not None else (int(2 * self.K[0, 2] + 1), int(2 * self.K[1, 2] + 1))
         mm = match_to_map(st.X, st.cov, M, T_pred, p, None, seed=len(self._frames),
                           cov_M=np.array([self._cov(i) for i in ids]), K=self.K, baseline_mm=self.baseline,
-                          image_size=size)
+                          image_size=size, pattern=self._pattern(ids, M))
         info.update({"method": mm.method, "n_hypotheses": mm.n_hypotheses, "chance": mm.chance, "n_rivals": mm.n_rivals,
-                     "ambiguous_resolved": bool(mm.resolved_by_prediction), "n_missing": mm.n_missing})
+                     "ambiguous_resolved": bool(mm.resolved_by_prediction), "n_missing": mm.n_missing,
+                     "n_pattern": mm.n_pattern, "certified_by": mm.certified_by})
+        if mm.cert_reason:
+            info["cert_reason"] = mm.cert_reason
         if not mm.ok:
             return self._finish(False, self._T_last, info, t, mm.reason)
+        if mm.resolved_by_prediction and not p.prediction_breaks_ties:
+            # placings that fit as well, the prediction choosing: refused here, so that the frame neither grows the map
+            # nor moves the prediction on (a stale prediction would carry the scan into another world, x23g)
+            return self._finish(False, self._T_last, info, t, "ambiguous")
         pairs = mm.pairs
         mids = ids[pairs[:, 1]]
         rejected_ids = set(int(ids[j]) for j in mm.rejected[:, 1]) if len(mm.rejected) else set()
