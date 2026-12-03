@@ -1702,7 +1702,13 @@ only when it is really hard.
    0.016 mm at most at 60 mm, 0.007 at 150 mm. What is left (0.15 mm on the laser points, 0.5 mm on the
    mesh) is the surface on a small ball, not the positioning. Found on the way, open: (g) 5 targets said
    to have moved in 4 of 18 runs where none did; (h) today's positioning, without dots, is 5 to 20 mm off
-   at 150 mm on this scene;
+   at 150 mm on this scene: **diagnosed 2026-12-03** (`VALIDATION.md`, "Task 4b (h)"). The 150 mm runs
+   had fallen back to the processor's matcher (the graphics card's needs 496 work-items a group, this
+   PC's card allows 256), and at 150 mm the matcher loses the near, sloped and edge-of-view surfaces
+   that hold the registration: with true depth the same tracker holds 0.2 to 0.3 mm. The head more than
+   the scene (the bracket is lost too). No small mend found. Next: `GpuTuning.lines_v` 8 when the
+   disparity count needs it, then measure the graphics card's matcher at 150 mm; if that does not keep
+   those surfaces, matcher work for a wide pair or toe-in;
    (c) a merge of two scans that share targets; (d) the panel's three-pass sweep; (e) Straighten's
    anchors from targets (justify or drop); (f) map segments, validated or removed.
 5. *The app, the guide, the firmware's third light* (Sonnet, later, and only after task 4 shows the

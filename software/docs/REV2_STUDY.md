@@ -214,6 +214,12 @@ Artec's Neo uses them only where tolerances matter [S62]; Creality requires them
 
   With rev1's 83° lens the two views still overlap over 444 − 150 = 294 mm of the 444 mm wide field at 250 mm
   (inferred, from the field width 1280 / 720 × 250), so 150 mm needs no toe-in.
+  **Measured in the simulator since (2026-12-03, `VALIDATION.md`, "Task 4b (h)"):** that holds for the middle
+  of the view only. At 150 mm the stereo matcher loses near, sloped and edge-of-view surfaces (on a bracket
+  its cover of the visible surface falls from 91 to 49 %), and scanning without targets loses its hold:
+  with true depth the tracker holds 0.2 to 0.3 mm at 150 mm, with the matcher's depth it jumps by
+  millimetres or is lost. Positioning on targets is not touched by this. A wide pair therefore needs
+  matcher work, toe-in, or targets; which, is open.
 - The cost of a wide baseline (inferred): inside a hole or close beside a standing wall, fewer points are seen
   by both cameras. The professional answer is a separate single-line mode for deep holes [R13][R14][R15]
   (read).

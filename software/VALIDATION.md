@@ -8369,6 +8369,12 @@ the graphics card: seeds 0 to 2, the cameras 60 and 150 mm apart, targets every 
 true poses. Measured with `tools/verify_scan.py`. The code is ede5961 with the scan's cleaning at its default
 (X24), so the mesh keeps the balls.
 
+**Correction (2026-12-03).** Every run at 150 mm took its depth from the processor's matcher, not the graphics
+card's: this PC's graphics card allows 256 work-items per group and its matcher needs 496 for the wider
+disparity range. Each of those reports said so in a warning; this write-up did not. Positioning on targets, the
+laser points and the scale bar do not use the depth map and stand as written. The "today" column and the mesh
+figures at 150 mm compare two matchers as well as two camera spacings: read them with "Task 4b (h)" below.
+
 **Ball to ball, from the laser points** (error in mm; seeds 0 / 1 / 2):
 
 | cameras | targets in view | today | dots mode | true poses |
@@ -8507,6 +8513,86 @@ caught (the agent's runs). Graphics path 230 passed, 3 skipped (9 files); proces
 
 Work files: `D:\OpenHandScan-work\scratch\x23g` (the agent's), `x23g_review` (the reviewer's), `x23g_check`
 (the planner's check).
+
+### Task 4b (h): scanning without targets at 150 mm camera spacing, a diagnosis (2026-12-03)
+
+Why the path without dots mode was 5 to 20 mm off at 150 mm on the ball bar (0.8 to 1.6 mm at 60 mm). An agent
+followed 150 mm recordings beside their 60 mm twins through the pipeline, on the processor: the stored seed-0
+recordings at 1280 x 800 over 60 frames, and twins at 640 x 400 rendered with their true depth (the ball bar, the
+bracket, the car panel). Nothing in the repository changed. Not reviewed by a second agent; the planner checked
+one claim (the stored reports do carry the matcher's fallback warning).
+
+**Two causes.**
+1. **The stored comparison was not like for like** (the correction above): 60 mm ran the graphics card's
+   matcher, 150 mm the processor's, with the graphics card's tracking model and without the processor path's
+   own defaults (the flip average, the velocity guard), which apply only when matcher and model are both on
+   the processor (`ohs/app/pipeline.py`). On the processor path alone the ball bar at 1280 x 800 is poor at
+   60 mm too: 15.9 mm, with an 8 mm jump at the start.
+2. **At 150 mm the matcher loses the near, sloped and edge-of-view surfaces,** and those are what hold the
+   frame-to-frame registration. Shown by feeding depth into the same pipeline at 150 mm (ball bar, 640 x 400):
+
+   | depth fed in | path error, median |
+   |---|---|
+   | the true depth, where both cameras see the surface | 0.28 mm |
+   | the true depth, only on the pixels where the matcher had depth | 16.2 mm |
+   | the same, with the two balls' true depth added back | 0.60 mm |
+   | the true depth without the balls | 6.3 mm |
+
+   The tracker, the overlap of the two views, the disparity range and the near limit are therefore not the
+   cause: with good depth it tracks to 0.2 to 0.3 mm at 150 mm (the bracket 0.30 mm). On the ball bar the near
+   ball is the shape that holds the registration, and at 150 mm it sits at the edge of the right camera's
+   view: the matcher has depth on 0.2 % of it at 640 x 400 (99 % at 60 mm) and on 18 to 29 % at 1280 x 800
+   (70 to 96 %).
+
+**By stage, 60 mm against 150 mm** (processor path; `x23i\a2_stage.jsonl`, `a1_path.json`):
+
+| | ball bar 640 | ball bar 1280 | bracket 640 | car panel 640 |
+|---|---|---|---|---|
+| area both cameras see, share of the picture | 86 / 66 % | 87 / 67 % (geometry) | 85 / 64 % | 90 / 75 % |
+| matcher's depth on the visible surface | 97.6 / 92 % | | 91 / 49 % | 79 / 68 % of the shared area |
+| depth error against the truth, median mm | 0.54 / 0.34 | | 0.53 / 0.89 | 0.61 / 0.36 |
+| registration inliers, median | 9297 / 5767 | 8547 / 3330 | 6439 / about 180 | 5438 / 1784 |
+| frames flagged weak | 0 / 0 % | 0 / 76 % | 0 % / refused | 0 / 77 % |
+| path error, median mm | 1.65 / 16.8 | 15.9 / 37, lost | 2.5 / lost after frame 0 | 0.83 / 1.40 |
+
+- **It is the head more than the scene.** The bracket is lost outright at 150 mm and the car panel goes from
+  0.83 to 1.40 mm (its last frame 0.99 to 4.87). The ball bar makes it worse: its only shape off the table is
+  two balls.
+- The error comes as jumps, not as slow drift: one large jump at the first registration, or a run of 2 to 3 mm
+  slides and jumps back.
+- Laser points: about as many (20,100 against 19,431 at 640 x 400).
+- Where the depth is kept its error is not worse at 150 mm (ball bar and panel better, the bracket worse).
+
+**What assumes rev1's spacing** (files as in ede5961):
+- `ohs/vision/depth_gpu.py`, `GpuTuning.lines_v = 16`: the graphics card's matcher needs disparities / 16 x
+  `lines_v` work-items in a group, 496 at 150 mm and 1280 x 800. Cards that allow 256 (this PC's Radeon) then
+  fall back to the processor's matcher.
+- `ohs/vision/depth.py`: the depth range 150 to 450 mm is fixed in mm and the disparity range follows from the
+  calibration (496 against 208 disparities at 1280, 256 against 112 at 640); block size, speckle range, the
+  left-right check, uniqueness and P1/P2 are fixed in pixels, tuned at 60 mm, while slopes in disparity grow
+  with the spacing.
+- Derived from the calibration, so fine: the mesh check, the laser code, dots mode. The tracker has no
+  spacing constant.
+
+**No small mend found.** On the bracket at 150 mm a smaller block with P1 18 and P2 288 raised the matcher's
+cover from 49 to 77 % and brought its error from 0.89 to 0.61 mm, and tracking still failed (a 36 mm jump at
+frame 2). Lower uniqueness, a wider speckle range, a looser left-right check, other depth ranges, other matcher
+modes and larger blocks did not help the cover; shifting the right picture to make every disparity 100 px
+smaller changed nothing, so the size of the disparity is not it.
+
+**Open, in this order.**
+- Let the graphics card's matcher run at 150 mm on a 256-item card (`lines_v` 8 when the disparity count
+  needs it: 31 x 8 = 248) and measure whether it keeps the near and sloped surfaces. Not tried: it means
+  longer runs on the graphics card than this PC has done.
+- If it does not: matcher work for a wide pair (slanted windows, coarse to fine), or toe-in on the head.
+- The fallback case (processor matcher with the graphics card's model) gets neither path's defaults.
+
+**Not checked.** The graphics card's matcher at 150 mm. Why exactly the processor's matcher loses the near,
+sloped surfaces (window distortion fits, not proven). The scorecard scenes at 1280 x 800, longer runs, other
+seeds. Simulation only.
+
+Work files: `D:\OpenHandScan-work\scratch\x23i` (NOTES.md; depth pictures `e1\s0-cam60\valid_000020.png` and
+`e1\s0-cam150\valid_000020.png`).
 
 ## A scan's cleaning removed small objects without a word (ENGINE_PLAN X24, 2026-11-29): mended for a single scan
 
