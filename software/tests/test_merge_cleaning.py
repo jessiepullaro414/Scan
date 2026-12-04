@@ -206,7 +206,7 @@ def test_a_low_part_the_table_finder_did_not_call_thin_is_never_treated_worse_th
         else:  # never worse than today: the same mesh, and now said
             assert np.array_equal(ic, it) and np.array_equal(Fc, Ft)
             assert info["table_pieces_removed"] == 1 and info["area_table_removed_mm2"] == pytest.approx(a_block)
-            assert f"1 loose piece of 50 mm² or more ({a_block:,.0f} mm²) was left out as left-over table" in \
+            assert f"1 loose bit of 50 mm² or more ({a_block:,.0f} mm²) was left out as left-over table" in \
                 M._cleaning_summary(info, True)
 
 
@@ -327,7 +327,7 @@ def test_no_large_table_piece_goes_unsaid_at_any_limits():
     assert info["area_table_removed_mm2"] == pytest.approx(80.0) and info["table_limit_mm2"] == 50.0
     assert cleaning_warning(info) is None  # table: counted, not named
     assert _cleaning_summary(info, True) == (
-        "No loose bit was left out as too small; 1 loose piece of 50 mm² or more (80 mm²) was left out as left-over "
+        "No loose bit was left out as too small; 1 loose bit of 50 mm² or more (80 mm²) was left out as left-over "
         "table (lying on a moved scan's table, where the merge leaves it out); 0 small bits over a thin part were kept.")
     # the other way round (keep 50, warn 120): counted from 50 as before
     info = clean_merged(V, F, [(_map(), np.eye(4))], 0.01, keep_area_mm2=50.0, warn_area_mm2=120.0)[3]
@@ -387,14 +387,14 @@ def test_the_merge_says_what_it_removed_and_kept():
     info = clean_merged(V, F, [(_map(), np.eye(4))], 0.01)[3]
     assert _cleaning_summary(info, True) == (
         f"20 small loose bits ({_mm2(specks, [])} mm²) were left out as too small (under 1 % of the triangles and "
-        f"under 50 mm² each); 1 loose piece of 50 mm² or more ({ball:,.0f} mm²) was kept for its size; 1 loose piece of "
+        f"under 50 mm² each); 1 loose bit of 50 mm² or more ({ball:,.0f} mm²) was kept for its size; 1 loose bit of "
         "50 mm² or more (120 mm²) was left out as left-over table (lying on a moved scan's table, where the merge "
         "leaves it out); 1 small bit over a thin part was kept.")
     assert cleaning_warning(info) is None
     info = clean_merged(V, F, [], 0.01)[3]
     assert _cleaning_summary(info, False) == (
         f"21 small loose bits ({_mm2(specks + 20.0, [])} mm²) were left out as too small (under 1 % of the triangles "
-        f"and under 50 mm² each); 2 loose pieces of 50 mm² or more ({ball + 120.0:,.0f} mm² in all) were kept for their "
+        f"and under 50 mm² each); 2 loose bits of 50 mm² or more ({ball + 120.0:,.0f} mm² in all) were kept for their "
         "size.")
     # nothing removed, nothing kept for its size
     V, F, _, _ = _mesh(("part",))
@@ -405,12 +405,12 @@ def test_the_merge_says_what_it_removed_and_kept():
     V, F, _, _ = _mesh(("ghost", "part"))
     info = clean_merged(V, F, [(_map(), np.eye(4))], 0.01)[3]
     assert _cleaning_summary(info, True) == (
-        "No loose bit was left out as too small; 1 loose piece of 50 mm² or more (120 mm²) was left out as left-over "
+        "No loose bit was left out as too small; 1 loose bit of 50 mm² or more (120 mm²) was left out as left-over "
         "table (lying on a moved scan's table, where the merge leaves it out); 0 small bits over a thin part were kept.")
     # two of them
     two = join(_pieces()["part"][0], grid(6, 5, 2.0, 3.5, (80.0, -90.0)), grid(6, 5, 2.0, 3.0, (80.0, -60.0)))
     info = clean_merged(two[0], two[1], [(_map(), np.eye(4))], 0.01)[3]
-    assert "; 2 loose pieces of 50 mm² or more (240 mm² in all) were left out as left-over table" in _cleaning_summary(info, True)
+    assert "; 2 loose bits of 50 mm² or more (240 mm² in all) were left out as left-over table" in _cleaning_summary(info, True)
 
 
 def test_a_removed_piece_of_some_size_is_named(monkeypatch):

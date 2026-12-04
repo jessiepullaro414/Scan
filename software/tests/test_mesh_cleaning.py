@@ -315,12 +315,12 @@ def test_the_words_follow_the_numbers():
     ball = cap(12.7, (0.0, -45.0, 27.2))
     V, F, _ = join(table(), ball)
     s = cleaning_summary(clean_scan_mesh(V, F, 0.01)[3])
-    assert s == (f"No loose bit was left out as too small; 1 loose piece of 50 mm² or more ({area(*ball):,.0f} mm²) "
+    assert s == (f"No loose bit was left out as too small; 1 loose bit of 50 mm² or more ({area(*ball):,.0f} mm²) "
                  "was kept for its size.")
     ball2 = cap(12.7, (100.0, -45.0, 27.2))
     V, F, _ = join(table(), ball, ball2)
     s = cleaning_summary(clean_scan_mesh(V, F, 0.01)[3])
-    assert s.endswith(f"2 loose pieces of 50 mm² or more ({area(*ball) + area(*ball2):,.0f} mm² in all) were kept for "
+    assert s.endswith(f"2 loose bits of 50 mm² or more ({area(*ball) + area(*ball2):,.0f} mm² in all) were kept for "
                       "their size.")
     # a named piece centred at x = -0.3: "0", never "-0"
     V, F, _ = join(table(), rect(-5.3, 150.0, 3.0, 10.0, 7.5))

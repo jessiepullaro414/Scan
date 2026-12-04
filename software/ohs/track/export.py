@@ -676,7 +676,7 @@ def cleaning_summary(c: dict) -> str:
          f"{'was' if n == 1 else 'were'} left out as too small ({_rule(c)}{'' if n == 1 else ' each'})"
          if n else "No loose bit was left out as too small")
     if kept:
-        s += (f"; {kept:,} loose piece{'' if kept == 1 else 's'} of {c['keep_area_mm2']:g} mm² or more "
+        s += (f"; {kept:,} loose bit{'' if kept == 1 else 's'} of {c['keep_area_mm2']:g} mm² or more "
               f"({_mm2(c['area_kept_by_area_mm2'], [c['keep_area_mm2']])} mm²{'' if kept == 1 else ' in all'}) "
               f"{'was' if kept == 1 else 'were'} kept for {'its' if kept == 1 else 'their'} size")
     if c.get("largest_kept_anyway"):

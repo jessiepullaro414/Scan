@@ -802,7 +802,7 @@ export class MockAlign {
           shared,
           caution: shared.warnings.length ? shared.warnings.join(" ") : null,
           // R7: a merge always says what its cleaning took, also when the part was not moved
-          cleaning: sameSetup ? "285 small loose bits (783 mm²) were left out as too small (under 1 % of the triangles and under 50 mm² each); 10 loose pieces of 50 mm² or more (4,652 mm² in all) were kept for their size." : "268 small loose bits (1,700 mm²) were left out as too small (under 1 % of the triangles and under 50 mm² each); 3 loose pieces of 50 mm² or more (175 mm² in all) were kept for their size; 21 loose pieces of 50 mm² or more (3,339 mm² in all) were left out as left-over table (lying on a moved scan's table, where the merge leaves it out); 7 small bits over a thin part were kept.",
+          cleaning: sameSetup ? "285 small loose bits (783 mm²) were left out as too small (under 1 % of the triangles and under 50 mm² each); 10 loose bits of 50 mm² or more (4,652 mm² in all) were kept for their size." : "268 small loose bits (1,700 mm²) were left out as too small (under 1 % of the triangles and under 50 mm² each); 3 loose bits of 50 mm² or more (175 mm² in all) were kept for their size; 21 loose bits of 50 mm² or more (3,339 mm² in all) were left out as left-over table (lying on a moved scan's table, where the merge leaves it out); 7 small bits over a thin part were kept.",
         };
         return result;
       };

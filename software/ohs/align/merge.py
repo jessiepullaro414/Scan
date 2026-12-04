@@ -186,7 +186,7 @@ def _cleaning_summary(c: dict, moved: bool) -> str:
                 "area_removed_mm2": max(0.0, float(c["area_removed_mm2"]) - float(c["area_table_removed_mm2"]))}
         s = cleaning_summary(rest)[:-1]
         lim = float(c.get("table_limit_mm2") or c["keep_area_mm2"])  # the limit the count was taken from
-        s += (f"; {_count(t, 'loose piece')} of {lim:g} mm² or more "
+        s += (f"; {_count(t, 'loose bit')} of {lim:g} mm² or more "
               f"({_mm2(c['area_table_removed_mm2'], [lim])} mm²{'' if t == 1 else ' in all'}) "
               f"{'was' if t == 1 else 'were'} left out as left-over table (lying on a moved scan's table, "
               f"where the merge leaves it out)")
