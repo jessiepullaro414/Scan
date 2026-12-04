@@ -126,6 +126,70 @@ def test_a_scan_stops_by_itself_when_the_disk_cannot_keep_up(env, monkeypatch):
     assert _scan_entry(url, pid, sid) == entry
 
 
+def test_the_reason_reaches_a_client_whose_sender_is_late(env, monkeypatch):
+    """Guard (review 2026-12-04, a whole-suite run got no ``record_stopped`` in any status): the status slot
+    keeps only the newest status, so a client whose sender wakes late gets whatever status came last. Here the
+    sender is held from the moment the status with the reason is waiting until a status is published while
+    the scan is stopping, after the session let its recorder go: that status must still carry the reason, and
+    the client gets it before the session goes idle. The order is forced, not timed: the recorder's close (which
+    the stop calls after letting it go) publishes that status itself, as the status loop would, then frees the
+    sender."""
+    url, studio = env["url"], env["studio"]
+    hub = studio.hub
+    monkeypatch.setattr(live, "RECORD_MAX_BYTES", 4 * PAIR)
+    _slow_disk(monkeypatch, 0.3)
+    later = threading.Event()
+    real_take, real_close = hub._take, live.Recorder.close
+
+    def close(rec, *a, **kw):
+        s = studio.session
+        if s is not None and s.state == "stopping" and s._recorder is None:
+            hub.publish_json(studio.status_message())  # a status while the scan stops, recorder let go
+            later.set()
+        return real_close(rec, *a, **kw)
+
+    def take(client, now):
+        with hub._lock:
+            waiting = any(isinstance(v, str) and '"record_stopped":"Recording stopped' in v for v in client.slots.values())
+        if waiting and not later.is_set():
+            later.wait(10.0)  # the sender is late (this blocks the server's loop, as a busy one would)
+        return real_take(client, now)
+
+    monkeypatch.setattr(live.Recorder, "close", close)
+    monkeypatch.setattr(hub, "_take", take)
+    pid = _post(url, "/api/projects", {"name": "Late client"}).json()["id"]
+    order: list = []
+    with ws_connect(env["srv"].ws_url, max_size=None, open_timeout=5) as ws:
+        r = _post(url, "/api/scan/start", {"project_id": pid, "mode": "markerless", "name": "Late"})
+        assert r.status_code == 200, r.text
+        seen: dict = {}
+
+        def until(m, p, raw):
+            if m["type"] == "log" and "Recording stopped" in m["message"]:
+                order.append(("notice", m["message"]))
+            if m["type"] == "status" and m.get("record_stopped"):
+                order.append(("status", m["record_stopped"]))
+            if m["type"] == "session" and m["state"] == "scanning":
+                seen["scanning"] = True
+            if m["type"] == "session" and m["state"] == "idle" and seen.get("scanning") and "t" not in seen:
+                order.append(("idle", None))
+                seen["t"] = time.monotonic()
+            return "t" in seen and time.monotonic() - seen["t"] > 1.5
+
+        try:
+            recv_until(ws, until, timeout=40)
+        finally:
+            if requests.get(url + "/api/scan", timeout=T).json()["state"] != "idle":
+                _post(url, "/api/scan/stop")
+    assert later.is_set(), "the recorder was not closed while the scan was stopping: the late sender was not tested"
+    notices = [x for k, x in order if k == "notice"]
+    assert len(notices) == 1, order
+    kinds = [k for k, _ in order]
+    assert "status" in kinds, f"no status carried record_stopped: {order}"
+    assert kinds.index("status") < kinds.index("idle"), order
+    assert {x for k, x in order if k == "status"} == {notices[0]}, order
+
+
 def test_a_normal_scan_is_unchanged(env):
     url = env["url"]
     pid = _post(url, "/api/projects", {"name": "Normal"}).json()["id"]

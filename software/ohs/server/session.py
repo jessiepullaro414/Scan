@@ -227,6 +227,9 @@ class ScanSession:
         # the request (it runs in a device thread): the studio stops the scan in its own thread
         self._on_record_stopped = on_record_stopped
         self._record_stop_told = False
+        # the recorder's sentence once it stopped at its budget; kept after stop() lets the recorder go, so the
+        # status says it until the scan is idle (the studio's status_message)
+        self.record_stopped: str | None = None
         self._write_fail_told = False  # the user was told that frames are not being written (once)
         self._has_emitters = bool(has_emitters)
         self.params = PipelineProcessor(calib, cfg, mode, use_imu=self.use_imu, use_lasers=self.use_lasers).params()
@@ -524,6 +527,8 @@ class ScanSession:
             if recorded and not self._recorder.put_frame(frame):  # not taken: the recorder stopped at its budget
                 recorded = False
                 why = getattr(self._recorder, "stopped", None)
+                if why and self.record_stopped is None:
+                    self.record_stopped = why
                 if why and not self._record_stop_told:
                     self._record_stop_told = True
                     tell = why

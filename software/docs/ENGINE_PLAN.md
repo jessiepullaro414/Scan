@@ -1991,6 +1991,18 @@ VALIDATION.md, "The source review, round 2".
 - [ ] **SR5b. The processor matcher with the graphics-card tracking model was never measured with the flip average**
   (MAINTENANCE F14 measured the Open3D model only). A scan that starts in that combination, or falls into it when the
   graphics-card matcher fails, runs without it. Measure both ways on the scorecard, then set the table.
+- [ ] **SR10. The second-pass test only merges when frames are dropped; with every frame the pass is refused as
+  ambiguous.** `test_server_second_pass.py` replays its recordings through the live server against the wall clock, so
+  the frames recorded depend on how busy the PC is (154 to 156 of 158, 44 to 51 of 60), and so does its result
+  (VALIDATION.md, "The source review, round 2"). With a replay that gives every frame (`second_pass_sim.HeldReplay`,
+  `scan_through_server(held=True)`, tested on its own, not yet used by the test) the result is the same on every run,
+  and it is a failure of the scenario: the first scan's check then asks for another area (5,097 mm2), and the pass
+  for it is refused by the alignment, "not sure which way it goes: it fits about as well turned round (91 % as well,
+  73 mm away)", so nothing is merged. The refusal is the alignment working as designed. To decide (the owner's call,
+  it changes what the app does): when the app has asked for a pass from a given place, may the alignment use that
+  place to choose between two fits it finds equally good (and still refuse when neither agrees with it)? Then settle
+  the test's scenario on the lossless replay and switch it over. Until then the test stays as it was and can fail
+  under load (once in four whole-suite runs so far).
 - [ ] **Known limits left as they are, said to the user:** Remove the table removes a loose piece under 25 mm2 just
   above the table with only a count (a washer about 5 mm across); the older rule for raised areas can still call the
   tops of shims lying close together "uneven", said in a warning; at a matcher fallback the tracker's weight threshold

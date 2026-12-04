@@ -8962,6 +8962,21 @@ On the surface both scans hold, the share rose in every run (0.894 to between 0.
 comes from this round's changes; both tests depend on timing, and making them independent of the PC's load is the
 next piece of work. The count of graphics-driver timeouts stayed 5 through all runs. The exe rebuilt from 4a00304 is 527 MB and starts in 2 s; its alignment check passes and it gives the same wall and hole readings as the Python engine (4 of 4 and 12 of 12).
 
+**The two timing-dependent tests, looked into (2026-12-04).** The disk test's failure was a real fault of the
+server: when a recording stops by itself the `status` message carried the reason only while the session still held its
+recorder, which `stop()` lets go at once; the hub keeps only the newest status for each client, so a client that read a
+moment late got only statuses without it (the notice itself always arrived). The session now keeps the sentence until
+the scan is idle. A guard that forces that order (a status published while the recording is being closed, the client
+released afterwards) failed on the old lines with "no status carried record_stopped" and passes now. The second-pass
+test's cause is its own replay: it runs against the wall clock from the moment of connecting and skips to the newest
+frame when the capture thread is late. A replay that waits for the scan to start and then gives every frame once, in
+order, records 158 of 158 and 60 of 60 frames on five runs, and the same with the processor loaded by another process
+(the app's own replay: 132 and 155 of 158, 58 and 57 of 60 in two runs). With it the test gives one result on the
+graphics card, twice the same: the first scan (0.895 within 1.0 mm, 53 areas) asks for area 4 (5,097 mm2), and the
+pass for it is not aligned: "it fits about as well turned round (91 % as well, 73 mm away)". So the test was passing
+only when frames were dropped, and it is left on the old replay until its scenario is settled (ENGINE_PLAN SR10); the
+lossless replay is kept as a helper with its own test. The check of this change: 135 passed on the graphics card and on the processor (the two tests, their neighbours and the engine's sentences), ruff clean.
+
 **Remove the table and a plate about as thick as the margin (SR2).** Simulated scenes, the box scene with a plate
 beside it. On the original code:
 
