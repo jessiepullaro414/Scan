@@ -8,6 +8,7 @@ import { useMemo } from "react";
 import { Spinner } from "../../components/ui/Feedback";
 import { Segmented } from "../../components/ui/Form";
 import { DEVIATION_LIMITS, deviationCss, fmtLimit, fmtMove, shareWithin } from "../../lib/deviation";
+import { fmtShareAt } from "../../lib/check";
 import { fmtPct } from "../../lib/format";
 import { cn } from "../../lib/util";
 import { useUi } from "../../store/ui";
@@ -83,7 +84,7 @@ export function DeviationLegend({ state, note, className }: { state: DeviationSt
               "Nothing to compare yet."
             ) : (
               <>
-                <span className="tnum">{fmtPct(within, within > 0.995 && within < 1 ? 1 : 0)}</span> of the surface within ±{lim}&#8239;mm
+                <span className="tnum">{fmtShareAt(within, within > 0.995 && within < 1 ? 1 : 0)}</span> of the surface within ±{lim}&#8239;mm
               </>
             )}
           </div>

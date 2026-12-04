@@ -8,7 +8,7 @@
 import { create } from "zustand";
 import { api } from "../api/http";
 import type { Job, ProcessQuality } from "../api/types";
-import { QUALITY_TEXT, normalizeQuality } from "../lib/quality";
+import { QUALITY_TEXT, jobQuality, normalizeQuality } from "../lib/quality";
 import { isWholeRun, makeMeshEnded } from "../lib/making";
 import { isStudioJob } from "../lib/stages";
 import { useConnection } from "./connection";
@@ -17,7 +17,8 @@ import { storage } from "../lib/util";
 import { useProjects } from "./projects";
 import { toast } from "./toasts";
 
-export type ScanJobLink = { pid: string; sid: string; quality: ProcessQuality; name?: string };
+/** `quality`: the one asked for; none when the engine picks it (the scan's preset's), then the job says it. */
+export type ScanJobLink = { pid: string; sid: string; quality?: ProcessQuality; name?: string };
 
 type JobsStore = {
   jobs: Record<string, Job>;
@@ -26,7 +27,8 @@ type JobsStore = {
   upsert: (job: Job) => void;
   fetchAll: () => Promise<void>;
   /** `fineWalls`: the scan's choice of "Make only the thin walls finer" (ENGINE_PLAN X5 step 2); undefined keeps it. */
-  process: (pid: string, sid: string, quality: ProcessQuality, name?: string, fineWalls?: boolean) => Promise<Job | null>;
+  /** `quality` undefined: the engine uses the scan's preset's quality, else Standard. */
+  process: (pid: string, sid: string, quality: ProcessQuality | undefined, name?: string, fineWalls?: boolean) => Promise<Job | null>;
   cancel: (jid: string) => Promise<void>;
 };
 
@@ -112,7 +114,7 @@ export const useJobs = create<JobsStore>((set, get) => ({
     void useProjects.getState().fetchProject(link.pid);
     const label = link.name ? `"${link.name}"` : "the scan";
     if (job.state === "done") {
-      toast.success(`Mesh ready for ${label}`, QUALITY_TEXT[normalizeQuality(link.quality) ?? "standard"].label, {
+      toast.success(`Mesh ready for ${label}`, QUALITY_TEXT[jobQuality(job, link.quality) ?? "standard"].label, {
         label: "Open result",
         run: () => navigate(paths.viewer(link.pid, link.sid)),
       });
@@ -142,7 +144,7 @@ export const useJobs = create<JobsStore>((set, get) => ({
   process: async (pid, sid, quality, name, fineWalls) => {
     try {
       const job = await api.processScan(pid, sid, quality, fineWalls);
-      const links = { ...get().links, [job.id]: { pid, sid, quality, name } };
+      const links: Record<string, ScanJobLink> = { ...get().links, [job.id]: { pid, sid, ...(quality !== undefined ? { quality } : {}), name } };
       // Keep the persisted map small.
       const ids = Object.keys(links);
       if (ids.length > 60) for (const id of ids.slice(0, ids.length - 60)) delete links[id];

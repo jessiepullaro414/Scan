@@ -3,7 +3,7 @@ import { useMemo, useRef, useState } from "react";
 import type { Job } from "../../api/types";
 import { fmtRelative } from "../../lib/format";
 import { isWholeRun, makeMeshEnded, timeLeft } from "../../lib/making";
-import { normalizeQuality } from "../../lib/quality";
+import { jobQuality } from "../../lib/quality";
 import { navigate, paths } from "../../lib/router";
 import { cn } from "../../lib/util";
 import { isActive, isStudioJob, jobKindLabel, jobScanRef, useJobs } from "../../store/jobs";
@@ -16,6 +16,8 @@ import { Popover } from "../ui/Popover";
 /** `onDone`: a button of the row opened a page, so the panel closes. */
 function JobRow({ job, onDone }: { job: Job; onDone: () => void }) {
   const link = useJobs((s) => s.links[job.id]);
+  // the engine's quality (the scan's preset's when none was asked for, review 1 F3), else the one asked for
+  const shownQuality = link ? (jobQuality(job, link.quality) ?? link.quality) : undefined;
   const meta = useProcess((s) => s.jobMeta[job.id]);
   const cancel = useJobs((s) => s.cancel);
   const [cancelling, setCancelling] = useState(false);
@@ -48,7 +50,7 @@ function JobRow({ job, onDone }: { job: Job; onDone: () => void }) {
           <div className="truncate text-sm font-medium text-fg">
             {meta?.label ?? jobKindLabel(job.kind)}
             {link?.name ? <span className="font-normal text-muted"> · {link.name}</span> : studioName ? <span className="font-normal text-muted"> · {studioName}</span> : null}
-            {link ? <span className="font-normal text-subtle"> ({normalizeQuality(link.quality) ?? link.quality})</span> : null}
+            {shownQuality ? <span className="font-normal text-subtle"> ({shownQuality})</span> : null}
           </div>
         </div>
         <span className="shrink-0 text-[11px] text-subtle">{fmtRelative(job.created)}</span>

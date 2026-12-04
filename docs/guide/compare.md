@@ -93,7 +93,7 @@ Once aligned, the panel shows:
 - **Show the CAD model as a ghost** (on at first): draws the model faintly over the scan where the alignment puts it, to judge it by eye.
 - **Show it on the scan**: turns on the **CAD model** colour mode (key **7**). The button then reads **Shown on the scan**.
 - **Tolerance**: how far the surface may be from the CAD model (± mm, 0.3 to start). The answer follows each number you type; the arrow keys change it by 0.05.
-- The answer, for example "87 % within ± 0.3 mm (8.2 % above, 5.2 % below)", and a bar: green within, then above, then below.
+- The answer, for example "87 % within ± 0.3 mm (8.2 % above, 5.2 % below)", and a bar: green within, then above, then below. A share that is not quite all never reads 100 %: it gets one more decimal ("99.6 %"), or reads "over 99.9 %"; a small share above or below never reads "0.0 %" ("under 0.1 %"). The answer never says 100 % while part of the scan is outside.
 - A line when the scan's own scatter is wider than the tolerance somewhere: "there it cannot tell within from outside."
 - What was not compared and why:
   - "… of the scan is not on the CAD model (a table, a clamp, or surface more than 3 mm from it): grey, and in no share."

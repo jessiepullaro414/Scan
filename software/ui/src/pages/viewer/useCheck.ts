@@ -8,7 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { BufferGeometry } from "three";
 import { api } from "../../api/http";
 import type { CheckArea, CheckKind, CheckPose, CheckResult, CheckWhy } from "../../api/types";
-import { meanNormal, viewDirection } from "../../lib/check";
+import { meanNormal, presetTolerance, viewDirection } from "../../lib/check";
 import { poseFrame, whyFits } from "../../lib/checkWhy";
 import { decodeFaces, regionTriangles } from "../../lib/fits";
 import { useCheckPrefs } from "../../store/check";
@@ -92,10 +92,11 @@ export function useCheck(pid: string, sid: string, geometry: BufferGeometry | nu
   // P2: a scan whose preset names a Check tolerance starts with it (an engine without presets: nothing changes)
   useEffect(() => {
     let off = false;
+    const atAsk = useCheckPrefs.getState().tolerance; // a tolerance typed meanwhile wins over a late answer
     api.scanPreset(pid, sid).then(
       (v) => {
-        const t = v.values.check_tolerance_mm;
-        if (!off && typeof t === "number") setTolerance(t);
+        const t = presetTolerance(v.values.check_tolerance_mm, atAsk, useCheckPrefs.getState().tolerance);
+        if (!off && t !== null) setTolerance(t);
       },
       () => undefined,
     );

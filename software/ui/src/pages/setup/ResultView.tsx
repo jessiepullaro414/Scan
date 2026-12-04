@@ -31,7 +31,7 @@ import { Callout, Code, Section } from "../../components/ui/Layout";
 import { Tooltip } from "../../components/ui/Popover";
 import { sentence } from "../../api/http";
 import { emptyAdviceText, resultBadge } from "../../lib/calibWords";
-import { downloadFile } from "../../lib/download";
+import { downloadFile, useFetching } from "../../lib/download";
 import { laserColor } from "../../lib/laserSet";
 import { navigate, paths } from "../../lib/router";
 import { GRADE_LABEL, GRADE_TONE, KIND_META, nextPage, STEP_META } from "../../lib/setup";
@@ -140,6 +140,7 @@ export function ResultView({ kind }: { kind: CalibKind }) {
   const start = useCalib((s) => s.start);
   const cancel = useCalib((s) => s.cancel);
   const [confirm, setConfirm] = useState(false);
+  const fetching = useFetching();
   const r = session.result;
   const saved = session.state === "saved" ? session.saved : null;
   const next = nextPage(kind);
@@ -303,7 +304,7 @@ export function ResultView({ kind }: { kind: CalibKind }) {
                 Run the calibration check again
               </Button>
               {r ? (
-                <Button variant="ghost" icon={Download} onClick={() => void downloadFile(r.report_url, "calibration_check_report.json")}>
+                <Button variant="ghost" icon={Download} loading={fetching(r.report_url)} onClick={() => void downloadFile(r.report_url, "calibration_check_report.json", "small")}>
                   Download full report
                 </Button>
               ) : null}
@@ -325,7 +326,7 @@ export function ResultView({ kind }: { kind: CalibKind }) {
                 Start over
               </Button>
               {r ? (
-                <Button variant="ghost" icon={Download} onClick={() => void downloadFile(r.report_url, `calibration_${kind}_report.json`)}>
+                <Button variant="ghost" icon={Download} loading={fetching(r.report_url)} onClick={() => void downloadFile(r.report_url, `calibration_${kind}_report.json`, "small")}>
                   Download full report
                 </Button>
               ) : null}

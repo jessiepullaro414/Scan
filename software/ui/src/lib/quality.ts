@@ -23,6 +23,16 @@ export function normalizeQuality(q: unknown): ProcessQuality | null {
   return q === "standard" || q === "best" || q === "preview" ? q : null;
 }
 
+/**
+ * The quality a Make mesh job is made at, for its "Mesh ready" notice and the jobs menu: the engine's own (the job's
+ * `quality`, else its result's or its scan's), else the one asked for; null when nobody says.
+ */
+export function jobQuality(job: { quality?: unknown; result?: Record<string, unknown> | null } | null | undefined, asked?: unknown): ProcessQuality | null {
+  const r = job?.result;
+  const scan = r?.scan as { quality?: unknown } | null | undefined;
+  return normalizeQuality(job?.quality) ?? normalizeQuality(r?.quality) ?? normalizeQuality(scan?.quality) ?? normalizeQuality(asked);
+}
+
 /** "standard quality", "best quality", "preview quality" (lower case, for running text). */
 export function qualityName(q: unknown): string | null {
   const n = normalizeQuality(q);

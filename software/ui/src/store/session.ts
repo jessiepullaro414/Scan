@@ -2,6 +2,7 @@
 import { create } from "zustand";
 import { api } from "../api/http";
 import type { PassStart, PresetValues, Scan, ScanMode, SessionState, StatusMsg } from "../api/types";
+import { autoMeshRequest } from "../lib/autoMesh";
 import { useJobs } from "./jobs";
 import { useLive } from "./live";
 import { usePass } from "./pass";
@@ -135,10 +136,13 @@ export const useSession = create<SessionStore>((set, get) => {
         usePass.getState().clear();
         if (pid) void useProjects.getState().fetchProject(pid);
       }
-      // The wait after a scan starts at once: Make mesh (standard), as the button would. Settings can turn it off.
-      else if (pid && useUi.getState().autoMesh && r.scan.n_frames > 0)
-        void useJobs.getState().process(pid, r.scan.id, "standard", r.scan.name);
-      else if (pid) void useProjects.getState().fetchProject(pid);
+      // The wait after a scan starts at once: Make mesh, at the scan's preset's quality, else Standard (no quality
+      // sent: the engine picks it; review 1 F3). Settings can turn it off.
+      else if (pid) {
+        const auto = autoMeshRequest(r.scan, useUi.getState().autoMesh);
+        if (auto) void useJobs.getState().process(pid, auto.sid, auto.quality, auto.name);
+        else void useProjects.getState().fetchProject(pid);
+      }
       void get().fetch();
     },
 

@@ -453,7 +453,7 @@ export function SettingsPage() {
         <Section title="After a scan" icon={Wand}>
           <Switch
             label="Make the mesh as soon as a scan stops"
-            description="At Standard quality, the quality a press on Make mesh uses. Turn it off to choose the quality yourself each time; the job can always be cancelled."
+            description="At the quality the scan's preset names (Standard when it names none). Turn it off to choose the quality yourself each time; the job can always be cancelled."
             checked={autoMesh}
             onChange={setAutoMesh}
           />

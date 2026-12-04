@@ -58,10 +58,11 @@ import { EmptyState, Kbd, ProgressBar, Skeleton, Spinner } from "../components/u
 import { Segmented } from "../components/ui/Form";
 import { KeyValue } from "../components/ui/Layout";
 import { calibrationSays, scanHealthDetail, scanHealthOf } from "../lib/calibHealth";
+import { fmtShareAt } from "../lib/check";
 import { INCOMPLETE_TITLE, PATH_WARNING_TITLE, notesTitle, splitWarnings } from "../lib/pathWarning";
 import { hasGraphicsCard, noConfidenceText } from "../lib/computer";
 import { useConnection } from "../store/connection";
-import { downloadFile } from "../lib/download";
+import { downloadFile, useFetching } from "../lib/download";
 import { decodeFaces, fitLabel, fitName, regionTriangles, summarizeRegion, type RegionSummary } from "../lib/fits";
 import { WALL_HINT, wallCard, wallOfferTitle } from "../lib/wall";
 import { holeImagesAnswer, holeImagesOffered, holeImagesRefused, holeImagesWaiting, meshHoleBlock, type HoleImagesBlock, type MeshHoleBlock } from "../lib/holeImages";
@@ -255,7 +256,7 @@ function ReportSummary({ report, merged, made, said }: { report: Rec; merged: bo
                 "Confidence",
                 <span className="tnum" title="Each point's ±, as fused (before any edits)">
                   median {fmtSigma(num(sigma.median)!)}
-                  {num(sigma.within_0_1) !== null ? <span className="text-muted"> · {fmtPct(num(sigma.within_0_1))} within 0.1&#8239;mm</span> : null}
+                  {num(sigma.within_0_1) !== null ? <span className="text-muted"> · {fmtShareAt(num(sigma.within_0_1))} within 0.1&#8239;mm</span> : null}
                 </span>,
               ]
             : null,
@@ -385,6 +386,7 @@ export default function ViewerPage({ pid, sid }: { pid: string; sid: string }) {
   const job = useScanJob(sid);
   const scan = project?.scans.find((s) => s.id === sid);
   const urls = project && scan ? urlsFor(project, scan) : null;
+  const fetching = useFetching(); // a small download under way: its button is busy
   // UX_PLAN R15: while "Make mesh again" runs the scan is "processing" but keeps its current mesh (the run is built
   // apart and takes its place when done): that mesh's downloads, report and tools stay, with the job's progress shown
   // (the engine since R2 may leave the scan's entry, its status too, as it was until the run takes its place: then the
@@ -1749,7 +1751,8 @@ export default function ViewerPage({ pid, sid }: { pid: string; sid: string }) {
                 size="sm"
                 className="col-span-2"
                 icon={FileText}
-                onClick={() => void downloadFile(urls.report, `${stem}-processing-report.json`)}
+                loading={fetching(urls.report)}
+                onClick={() => void downloadFile(urls.report, `${stem}-processing-report.json`, "small")}
                 title="How the engine made the mesh (frames, tracking, timings), as JSON: not the scan's report below"
               >
                 Processing report (JSON)

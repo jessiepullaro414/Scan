@@ -109,6 +109,7 @@ import type {
   StartBody,
   TablePreview,
   TrajectoryView, WallOffer, WallReading, WallRequest, HoleImagesOffer, HoleImagesReading, HoleImagesRequest } from "./types";
+import { processBody } from "../lib/autoMesh.ts";
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -143,7 +144,7 @@ export class ApiError extends Error {
   }
 }
 
-const UNREACHABLE_HINT = "Start the engine with `ohs app` (it listens on 127.0.0.1:8765), or open the demo with ?mock=1.";
+export const UNREACHABLE_HINT = "Start the engine with `ohs app` (it listens on 127.0.0.1:8765), or open the demo with ?mock=1.";
 
 function detailText(detail: unknown): string | null {
   if (typeof detail === "string") return detail;
@@ -336,10 +337,10 @@ export const api = {
   rewindScan: (seconds: number) => post<SessionState>("/api/scan/rewind", { seconds }),
   stopScan: () => post<{ scan: Scan }>("/api/scan/stop"),
 
-  /** `fineWalls` (ENGINE_PLAN X5 step 2): the scan's choice of "Make only the thin walls finer", stored for later Make
+  /** `quality` undefined: the scan's preset's on the engine, else Standard. `fineWalls` (ENGINE_PLAN X5 step 2): the scan's choice of "Make only the thin walls finer", stored for later Make
    * mesh; left out, the stored choice stays. */
-  processScan: (pid: string, sid: string, quality: ProcessQuality, fineWalls?: boolean) =>
-    post<Job>(`/api/projects/${enc(pid)}/scans/${enc(sid)}/process`, fineWalls === undefined ? { quality } : { quality, fine_walls: fineWalls }),
+  processScan: (pid: string, sid: string, quality: ProcessQuality | undefined, fineWalls?: boolean) =>
+    post<Job>(`/api/projects/${enc(pid)}/scans/${enc(sid)}/process`, processBody(quality, fineWalls)),
 
   jobs: () => get<Job[]>("/api/jobs"),
   job: (jid: string) => get<Job>(`/api/jobs/${enc(jid)}`),

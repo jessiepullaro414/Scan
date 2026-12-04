@@ -135,4 +135,19 @@ check(/Nothing/.test(toleranceSentence({ share_within: null, share_above: null, 
 check(rowMajor([[1, 0, 0, 2], [0, 1, 0, 3], [0, 0, 1, 4], [0, 0, 0, 1]])!.join() === "1,0,0,2,0,1,0,3,0,0,1,4,0,0,0,1", "row-major");
 check(rowMajor([[1, 2]]) === null && rowMajor(null) === null, "not a 4 x 4");
 
+// review 1, F2: a share that is not all (or not none) never reads "100 %" (or "0.0 %")
+const nearlyAll = toleranceSentence({ share_within: 0.9996, share_above: 0.0004, share_below: 0, tolerance_mm: 0.3 });
+check(!nearlyAll.startsWith("100"), `part of the scan is outside, not "100 %": ${nearlyAll}`);
+// the sentence puts a narrow no-break space (U+202F) before each unit; NN spells it out so no check can miss it
+const NN = String.fromCharCode(0x202f);
+check(!nearlyAll.includes(`0.0${NN}% above`), `a share above that is there is not "0.0 %": ${nearlyAll}`);
+const mostly = toleranceSentence({ share_within: 0.996, share_above: 0.003, share_below: 0.001, tolerance_mm: 0.3 });
+check(!mostly.startsWith("100"), `0.996 within is not "100 %": ${mostly}`);
+// review of the fixes, 1: a share keeps every decimal it showed before; only the false extremes change
+const some = toleranceSentence({ share_within: 0.8, share_above: 0.123, share_below: 0.077, tolerance_mm: 0.3 });
+check(some === `80${NN}% within ± 0.3${NN}mm (12.3${NN}% above, 7.7${NN}% below)`, `0.123 above reads "12.3 %": ${some}`);
+check(nearlyAll.startsWith(`over 99.9${NN}% within`), `0.9996 within does not read 100: ${nearlyAll}`);
+check(nearlyAll.includes(`(under 0.1${NN}% above, 0.0${NN}% below)`), `0.0004 above does not read "0.0 %"; a true 0 below keeps its form: ${nearlyAll}`);
+check(mostly === `99.6${NN}% within ± 0.3${NN}mm (0.3${NN}% above, 0.1${NN}% below)`, `0.996 within: one more decimal, not 100: ${mostly}`);
+
 console.log(`reference.test: ${checks} checks passed`);

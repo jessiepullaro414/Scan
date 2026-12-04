@@ -215,7 +215,7 @@ After **Stop** the recording is saved, and a card appears at the bottom of the v
 
 *After Stop: the mesh is being made from the recording.*
 
-- If **Make the mesh as soon as a scan stops** is on in [Settings](settings.md#after-a-scan) (the default), the mesh is made right away at Standard quality. The card shows **Making the mesh…** with its progress. You can turn the model or leave the page: the job keeps running (see **Jobs** in the top bar).
+- If **Make the mesh as soon as a scan stops** is on in [Settings](settings.md#after-a-scan) (the default), the mesh is made right away, at the quality the scan's preset names (Standard when it names none). The card shows **Making the mesh…** with its progress. You can turn the model or leave the page: the job keeps running (see **Jobs** in the top bar).
 - If it is off, the card says **Scan saved**. Press **Make mesh** to make it.
 
 When the mesh is ready the card says **Mesh ready**, and the finished mesh takes the live model's place. Then:

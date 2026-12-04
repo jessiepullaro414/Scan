@@ -71,6 +71,9 @@ export type Parsed = { ok: true; nominal: number } | { ok: false; error: string 
 
 /** A value typed for `value`: a number ("14", "14,5", "Ø 14", "90°" are read) that makes sense for that value. */
 export function parseNominal(text: string, value: NominalValueName): Parsed {
+  // a radius sign in the Diameter box (or a diameter sign in the Radius box) is not read as this value (review 1, F4)
+  if (value === "diameter" && /^R/.test(text.trim())) return { ok: false, error: "Enter the diameter, not a radius." };
+  if (value === "radius" && /^[Øø⌀]/u.test(text.trim())) return { ok: false, error: "Enter the radius, not a diameter." };
   const t = text.trim().replace(/^[ØøR⌀]\s*/u, "").replace(/\s*(mm|°|deg)$/i, "").replace(",", ".");
   if (!t) return { ok: false, error: "Enter a number." };
   const x = Number(t);

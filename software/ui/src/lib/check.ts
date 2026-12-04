@@ -13,6 +13,15 @@ export const DEFAULT_TOLERANCE_MM = 0.3;
 export const TOLERANCE_MIN_MM = 0.01;
 export const TOLERANCE_MAX_MM = 100;
 
+/**
+ * The tolerance a scan's preset names (P2), to be set when its answer arrives, or null: none named, or the user
+ * changed the tolerance while the answer was on its way (a late answer never overwrites what was just typed).
+ * `atAsk`: the tolerance when the preset was asked for; `now`: the tolerance now.
+ */
+export function presetTolerance(named: unknown, atAsk: number, now: number): number | null {
+  return typeof named === "number" && now === atAsk ? named : null;
+}
+
 /** A tolerance the API takes: within the range, to a thousandth of a mm; the default for anything else. */
 export function validTolerance(x: unknown): number {
   if (typeof x !== "number" || !Number.isFinite(x) || x <= 0) return DEFAULT_TOLERANCE_MM;
@@ -32,6 +41,26 @@ export function fmtShare(x: number | null | undefined): string {
   if (x < 0.001) return "under 0.1\u202f%";
   if (x > 0.999) return "over 99.9\u202f%";
   return x < 0.1 || x > 0.99 ? `${(x * 100).toFixed(1).replace(/.0$/, "")}\u202f%` : `${Math.round(x * 100)}\u202f%`;
+}
+
+/**
+ * A share with `digits` decimals, as the place showed it before ("87 %", "8.2 %"), where only the false extremes
+ * change: a share above 0 never reads "0 %" or "0.0 %", one below 1 never "100 %" or "100.0 %". Such a share gets
+ * one more decimal when that tells it ("99.6 %", "0.4 %"), else "over 99.9 %" / "under 0.1 %". A true 0 or 1 keeps
+ * its form. (fmtShare is the other rule, for the places written with it.)
+ */
+export function fmtShareAt(x: number | null | undefined, digits = 0): string {
+  if (x === null || x === undefined || !Number.isFinite(x)) return "–";
+  const most = Math.max(digits, 1);
+  if (x > 0 && x < 1) {
+    for (let d = digits; d <= most; d++) {
+      const s = (x * 100).toFixed(d);
+      if (Number(s) > 0 && Number(s) < 100) return `${s} %`;
+    }
+    const step = 10 ** -most;
+    return x < 0.5 ? `under ${step.toFixed(most)} %` : `over ${(100 - step).toFixed(most)} %`;
+  }
+  return `${(x * 100).toFixed(digits)} %`;
 }
 
 /** An area, always in mm² (U22: one area unit): "3.2 mm²", "42 mm²", "140 mm²", "12,500 mm²". */

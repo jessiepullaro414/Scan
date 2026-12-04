@@ -14,7 +14,7 @@
  * Imports nothing at run time but the other pure modules, so `npm test` checks it with plain node.
  */
 import type { ComparisonCoverage, ReferenceAlignment, ToleranceRegion, UnitsFinding } from "../api/types";
-import { fmtShare, fmtTolerance } from "./check.ts";
+import { fmtShare, fmtShareAt, fmtTolerance } from "./check.ts";
 import { deviationColors, type DeviationTheme } from "./deviation.ts";
 
 export const STATE_COMPARED = 0;
@@ -162,9 +162,9 @@ export function alignmentLines(al: ReferenceAlignment): { title: string; verdict
 /** "87 % within ± 0.3 mm (8.2 % above, 5.2 % below)", from the shares (the engine's sentence says the same). */
 export function toleranceSentence(a: { share_within: number | null; share_above: number | null; share_below: number | null; tolerance_mm: number }): string {
   if (a.share_within === null) return "Nothing of the scan could be compared with the CAD model.";
-  const pct = (x: number, d: number) => `${(x * 100).toFixed(d)}\u202f%`;
-  let s = `${pct(a.share_within, 0)} within ± ${fmtTolerance(a.tolerance_mm)}\u202fmm`;
-  if (a.share_above || a.share_below) s += ` (${pct(a.share_above ?? 0, 1)} above, ${pct(a.share_below ?? 0, 1)} below)`;
+  // the decimals it always had; never "100 %" or "0.0 %" for a share that is not (review 1, F2)
+  let s = `${fmtShareAt(a.share_within, 0)} within ± ${fmtTolerance(a.tolerance_mm)}\u202fmm`;
+  if (a.share_above || a.share_below) s += ` (${fmtShareAt(a.share_above ?? 0, 1)} above, ${fmtShareAt(a.share_below ?? 0, 1)} below)`;
   return s;
 }
 

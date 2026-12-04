@@ -36,7 +36,7 @@ Some settings are kept by the app window on this computer (theme, after a scan, 
 
 ## After a scan
 
-**Make the mesh as soon as a scan stops**: when on, the app makes the mesh at Standard quality as soon as you press Stop, as the **Make mesh** button does. Turn it off to choose the quality yourself each time. The job can always be cancelled. The default is on. See [scanning.md](scanning.md#after-you-stop) and [make-mesh.md](make-mesh.md).
+**Make the mesh as soon as a scan stops**: when on, the app makes the mesh as soon as you press Stop, at the quality the scan's preset names (Standard when it names none). Turn it off to choose the quality yourself each time. The job can always be cancelled. The default is on. See [scanning.md](scanning.md#after-you-stop) and [make-mesh.md](make-mesh.md).
 
 ## While scanning
 
@@ -147,7 +147,7 @@ The full list of settings, with what each one does, is in [software/README.md](.
 | Setting | Where | What it does | Default |
 |---|---|---|---|
 | **Theme** | Settings, Appearance | Dark or light colours. | Dark |
-| **Make the mesh as soon as a scan stops** | Settings, After a scan | Makes the mesh at Standard quality after Stop. | On |
+| **Make the mesh as soon as a scan stops** | Settings, After a scan | Makes the mesh after Stop, at the quality the scan's preset names (Standard when it names none). | On |
 | **Show the tracking numbers** | Settings, While scanning | Shows the match numbers beside the tracking state. | Off |
 | **Thin walls and edges** | Settings, Making the mesh | Keeps thin walls, ribs and edges from coming out too thick. Needs a graphics card. | Automatic |
 | **Line lasers** | Settings, Line lasers | Two or four line lasers. | Two (standard) |

@@ -18,7 +18,7 @@ import type { CadBoundary, CadFile, CadSummary, FeatureSet } from "../../api/typ
 import { Button } from "../../components/ui/Button";
 import { Switch } from "../../components/ui/Form";
 import { Tooltip } from "../../components/ui/Popover";
-import { downloadFile } from "../../lib/download";
+import { downloadFile, useFetching } from "../../lib/download";
 import { CAD_FILES_LINE } from "../../lib/downloads";
 import { CAD_MEASURED_HELP, CAD_OUTLINE_HELP, cadDownloadName, cadLine, cadMoveLines, cadNominalLine, cadUnavailable, outlineCost } from "./cadExport";
 
@@ -61,7 +61,9 @@ export function CadDownload({ pid, sid, stem, kept, hasMesh }: { pid: string; si
   const boundary: CadBoundary = outline ? "outline" : "rectangle";
   const sum = sums[boundary];
   const cost = outlineCost(sums.rectangle, sums.outline);
-  const get = (file: CadFile) => void downloadFile(api.cadFileUrl(pid, sid, file, boundary, measuredOnly), cadDownloadName(stem, file));
+  const cadUrl = (file: CadFile) => api.cadFileUrl(pid, sid, file, boundary, measuredOnly);
+  const get = (file: CadFile) => void downloadFile(cadUrl(file), cadDownloadName(stem, file), "small");
+  const fetching = useFetching();
   // the measured-only switch is there once something is approved (or while it is on)
   const approved = measuredOnly || !!kept && [...kept.features, ...kept.relations].some((x) => (x.nominals ?? []).length > 0);
   const nominalLine = sum ? cadNominalLine(sum.nominal) : null;
@@ -74,10 +76,10 @@ export function CadDownload({ pid, sid, stem, kept, hasMesh }: { pid: string; si
       <div className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-subtle">For CAD</div>
       <p className="mb-2 text-[11.5px] leading-4 text-subtle">{CAD_FILES_LINE}</p>
       <div className="grid grid-cols-2 gap-2">
-        <Button size="sm" icon={Download} disabled={!!why} onClick={() => get("fits.step")} title={why ?? `The saved fitted shapes as a STEP file, in mm${where}`}>
+        <Button size="sm" icon={Download} disabled={!!why} loading={fetching(cadUrl("fits.step"))} onClick={() => get("fits.step")} title={why ?? `The saved fitted shapes as a STEP file, in mm${where}`}>
           STEP
         </Button>
-        <Button size="sm" icon={Download} disabled={!!why} onClick={() => get("fits.FCMacro")} title={why ?? `A FreeCAD macro that builds the saved fitted shapes as named objects${where}`}>
+        <Button size="sm" icon={Download} disabled={!!why} loading={fetching(cadUrl("fits.FCMacro"))} onClick={() => get("fits.FCMacro")} title={why ?? `A FreeCAD macro that builds the saved fitted shapes as named objects${where}`}>
           FreeCAD macro
         </Button>
       </div>

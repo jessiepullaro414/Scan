@@ -7,6 +7,7 @@ import { Toaster } from "./components/shell/Toaster";
 import { TopBar } from "./components/shell/TopBar";
 import { Spinner } from "./components/ui/Feedback";
 import { reconnectLive } from "./api/live";
+import { pageKey } from "./lib/pageKey";
 import { paths, Redirect, useRoute, type Route } from "./lib/router";
 import { DevicePage } from "./pages/DevicePage";
 import { HomePage } from "./pages/HomePage";
@@ -57,19 +58,19 @@ function PageFor({ route }: { route: Route }) {
     case "viewer":
       return (
         <Suspense fallback={<Loading3D />}>
-          <ViewerPage pid={route.pid} sid={route.sid} />
+          <ViewerPage key={pageKey(route)} pid={route.pid} sid={route.sid} />
         </Suspense>
       );
     case "process":
       return (
         <Suspense fallback={<Loading3D />}>
-          <ProcessPage key={`${route.pid}/${route.sid}`} pid={route.pid} sid={route.sid} />
+          <ProcessPage key={pageKey(route)} pid={route.pid} sid={route.sid} />
         </Suspense>
       );
     case "align":
       return (
         <Suspense fallback={<Loading3D />}>
-          <AlignPage key={route.pid} pid={route.pid} target={route.target} source={route.source} more={route.more} />
+          <AlignPage key={pageKey(route)} pid={route.pid} target={route.target} source={route.source} more={route.more} />
         </Suspense>
       );
     case "scan":

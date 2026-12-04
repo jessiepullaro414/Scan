@@ -15,7 +15,7 @@ import { Button, IconButton } from "../../components/ui/Button";
 import { Kbd, Spinner } from "../../components/ui/Feedback";
 import { TextInput } from "../../components/ui/Form";
 import { Tooltip } from "../../components/ui/Popover";
-import { downloadFile } from "../../lib/download";
+import { downloadFile, useFetching } from "../../lib/download";
 import { flushWords } from "../../lib/flush";
 import { cn } from "../../lib/util";
 import { useSeams } from "../../store/seams";
@@ -86,9 +86,11 @@ export function FlushPanel({
       tool.openKept(rec);
     }
   };
+  const fetching = useFetching();
+  const csvUrl = () => (tool.keptId ? api.keptSeamStationsUrl(pid, sid, tool.keptId) : tool.request ? api.flushStationsUrl(pid, sid, tool.request) : null);
   const csv = () => {
-    const url = tool.keptId ? api.keptSeamStationsUrl(pid, sid, tool.keptId) : tool.request ? api.flushStationsUrl(pid, sid, tool.request) : null;
-    if (url) void downloadFile(url, a?.filename ?? "flush.csv");
+    const url = csvUrl();
+    if (url) void downloadFile(url, a?.filename ?? "flush.csv", "small");
   };
 
   return (
@@ -192,7 +194,7 @@ export function FlushPanel({
               Keep
             </Button>
           </div>
-          <Button size="sm" className="w-full" icon={Download} disabled={!a} onClick={csv} title="Every station along the seam: its place, the flush and its ±, whether it is trusted and why not">
+          <Button size="sm" className="w-full" icon={Download} disabled={!a} loading={fetching(csvUrl())} onClick={csv} title="Every station along the seam: its place, the flush and its ±, whether it is trusted and why not">
             Stations (CSV)
           </Button>
           <div className="text-[11px] text-subtle">

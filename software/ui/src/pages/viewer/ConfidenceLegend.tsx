@@ -4,7 +4,7 @@
  */
 import { useMemo } from "react";
 import type { BufferGeometry } from "three";
-import { fmtPct } from "../../lib/format";
+import { fmtShareAt } from "../../lib/check";
 import { cn } from "../../lib/util";
 import { NOT_MEASURED, rampCss, SIGMA_TICKS, sigmaPos, sigmaShares } from "../../three/confidence";
 import { useTheme } from "./ViewerCanvas";
@@ -41,10 +41,10 @@ export function ConfidenceLegend({ geometry, className }: { geometry: BufferGeom
       </div>
       {stats ? (
         <div className="mt-1.5 text-fg">
-          <span className="tnum">{fmtPct(stats.within_0_1)}</span> of the surface within 0.1&#8239;mm, <span className="tnum">{fmtPct(stats.within_0_3)}</span> within 0.3&#8239;mm
+          <span className="tnum">{fmtShareAt(stats.within_0_1)}</span> of the surface within 0.1&#8239;mm, <span className="tnum">{fmtShareAt(stats.within_0_3)}</span> within 0.3&#8239;mm
           {stats.not_measured >= 0.0005 ? (
             <>
-              , <span className="tnum">{fmtPct(stats.not_measured, stats.not_measured < 0.01 ? 1 : 0)}</span> not measured
+              , <span className="tnum">{fmtShareAt(stats.not_measured, stats.not_measured < 0.01 ? 1 : 0)}</span> not measured
             </>
           ) : null}
         </div>

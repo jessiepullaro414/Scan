@@ -62,6 +62,17 @@ for (const [text, value] of [["0", "diameter"], ["-1", "diameter"], ["1e9", "dia
   check(!r.ok && r.error.length > 0, `refused: ${text} for ${value}`);
 }
 check(parseNominal("0", "distance").ok && parseNominal("0", "angle").ok, "0 is a distance and an angle");
+// review 1, F4: a radius typed in the Diameter box (or a diameter in the Radius box) is refused, in plain words
+const rInDia = parseNominal("R 7", "diameter");
+check(!rInDia.ok && rInDia.error === "Enter the diameter, not a radius.", `"R 7" is not diameter 7: ${JSON.stringify(rInDia)}`);
+for (const text of ["Ø 14", "ø14", "⌀ 14"]) {
+  const r = parseNominal(text, "radius");
+  check(!r.ok && r.error === "Enter the radius, not a diameter.", `"${text}" is not radius 14: ${JSON.stringify(r)}`);
+}
+const rad = parseNominal("R 7", "radius");
+check(rad.ok && rad.nominal === 7, "R 7 is still a radius");
+const dia = parseNominal("⌀ 14", "diameter");
+check(dia.ok && dia.nominal === 14, "⌀ 14 is still a diameter");
 
 // approvals
 const appr: ApprovedNominal = {

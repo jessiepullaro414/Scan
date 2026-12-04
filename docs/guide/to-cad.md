@@ -303,4 +303,4 @@ In demo mode the STEP file and the macro are small fixed texts that say they com
 | **The mesh is already watertight** / **No opening is that small** | Make watertight has nothing to close at this size. | Raise **Up to**, or leave it. |
 | **The mesh already has ... triangles** | The triangle target is not below the current count. | Choose a smaller target. |
 | **The plane misses the scan** | The section plane does not cross the mesh. | Change the offset or the value. |
-| "Couldn't download …" | The file could not be fetched. | Try again. See [Troubleshooting](troubleshooting.md). |
+| "Couldn't download …" | The file could not be fetched, or the engine did not give it: the notice then says why in the engine's words (for example the CAD files before any fitted shape is kept). | Do what the notice says, or try again. See [Troubleshooting](troubleshooting.md). |

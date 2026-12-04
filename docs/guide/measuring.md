@@ -237,7 +237,7 @@ A **nominal value** is the round size the part was probably drawn with: a measur
 
 - **An offer** is a small dashed chip such as "Ø 14?" or "parallel?". Hover over it for why it is offered. Click it for **Accept …**, **Other value…** or **Ignore** ("Until it is measured again").
 - **An approved value** reads "nominal Ø 14" next to the measured one, with a cross to remove it. When the shape is measured again and the new value no longer allows it, it is marked **check again**.
-- **No offer**: hover over the card and click the small pencil to enter a value yourself (**Other value…**, then **Approve**).
+- **No offer**: hover over the card and click the small pencil to enter a value yourself (**Other value…**, then **Approve**). Enter the value the box names: a radius ("R 7") typed for a diameter is refused with "Enter the diameter, not a radius.", and a diameter ("Ø 14") typed for a radius with "Enter the radius, not a diameter."
 
 A value is offered only where the measurement's ± alone allows it (inside ±2σ). The switch **Offers a known bias allows** (off by default, under the fitted shapes) also offers values that only a [known bias](#known-biases) allows, in the warning colour, each saying which bias. As the app puts it: off, "a Ø 14.3 boss stays Ø 14.3". Ignored offers are remembered in this browser only.
 

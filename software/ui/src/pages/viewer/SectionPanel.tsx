@@ -15,7 +15,7 @@ import { Button, IconButton } from "../../components/ui/Button";
 import { Kbd } from "../../components/ui/Feedback";
 import { Segmented, Select, Slider, Switch, TextInput } from "../../components/ui/Form";
 import { Tooltip } from "../../components/ui/Popover";
-import { downloadFile } from "../../lib/download";
+import { downloadFile, useFetching } from "../../lib/download";
 import { cn } from "../../lib/util";
 import { useSections } from "../../store/sections";
 import type { FitItem } from "./FitTool";
@@ -106,11 +106,13 @@ export function SectionPanel({
   const [keeping, setKeeping] = useState(false);
   const planes = fits.filter((f) => f.kind === "plane");
   const a = tool.answer;
+  const fetching = useFetching();
+  const fileUrl = (f: SectionFile) => (tool.keptId ? api.keptSectionFileUrl(pid, sid, tool.keptId, f) : tool.def ? api.sectionFileUrl(pid, sid, tool.def, f) : null);
   const file = (f: SectionFile) => {
-    const url = tool.keptId ? api.keptSectionFileUrl(pid, sid, tool.keptId, f) : tool.def ? api.sectionFileUrl(pid, sid, tool.def, f) : null;
+    const url = fileUrl(f);
     if (!url) return;
     const fallback = `section.${f === "section.dxf" ? "dxf" : "svg"}`;
-    void downloadFile(url, (f === "section.dxf" ? a?.filenames.dxf : a?.filenames.svg) ?? fallback);
+    void downloadFile(url, (f === "section.dxf" ? a?.filenames.dxf : a?.filenames.svg) ?? fallback, "small");
   };
   const keep = async () => {
     if (!tool.def) return;
@@ -236,10 +238,10 @@ export function SectionPanel({
             </Button>
           </div>
           <div className="grid grid-cols-2 gap-2">
-            <Button size="sm" icon={Download} disabled={!a || (!tool.def && !tool.keptId)} onClick={() => file("section.dxf")} title="The section as a DXF drawing (R12) at 1:1 in mm, measured and not-measured stretches on two layers">
+            <Button size="sm" icon={Download} disabled={!a || (!tool.def && !tool.keptId)} loading={fetching(fileUrl("section.dxf"))} onClick={() => file("section.dxf")} title="The section as a DXF drawing (R12) at 1:1 in mm, measured and not-measured stretches on two layers">
               DXF
             </Button>
-            <Button size="sm" icon={Download} disabled={!a || (!tool.def && !tool.keptId)} onClick={() => file("section.svg")} title="The section as an SVG at 1:1 in mm, with a scale bar">
+            <Button size="sm" icon={Download} disabled={!a || (!tool.def && !tool.keptId)} loading={fetching(fileUrl("section.svg"))} onClick={() => file("section.svg")} title="The section as an SVG at 1:1 in mm, with a scale bar">
               SVG
             </Button>
           </div>
