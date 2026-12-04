@@ -589,6 +589,11 @@ def _write_json(path: Path, data: Any) -> None:
     _retry(lambda: os.replace(tmp, path), f"replacing {path}")
 
 
+def _json_copy(data: Any) -> Any:
+    """``data`` as :func:`_write_json` then reading the file back would give it."""
+    return json.loads(json.dumps(jsonable(data), indent=1))
+
+
 def json_file_size(data: Any) -> int:
     """The bytes :func:`_write_json` writes for ``data`` (a text file: each line end is ``os.linesep``)."""
     text = json.dumps(jsonable(data), indent=1)
@@ -1251,6 +1256,7 @@ class ScanProcess:
         self.result_dir = Path(scan_dir) / "result"
         self.recording_dir = Path(scan_dir) / "recording"
         self.lock = threading.RLock()
+        self._loaded = threading.Event()  # ProcessManager.scan: set once state.json is read (the first caller reads it)
         self.state = _empty_state(pid, sid)
         self._holes: tuple[int, list] | None = None
         # (version, V, F, sigma, filled) of the current step, for fits (POST .../fit)
@@ -1462,9 +1468,19 @@ class ProcessManager:
             else:
                 new = False
         if new:
-            with sp.lock:
-                if not sp.load():
-                    safe_call("taking over the earlier result", lambda: self._adopt_result(sp))
+            try:
+                with sp.lock:
+                    if not sp.load():
+                        safe_call("taking over the earlier result", lambda: self._adopt_result(sp))
+                    # a Straighten stopped with the app leaves its run's folder (a whole fuse): it goes when nothing
+                    # runs on the scan
+                    left = sp.dir / "straighten.next"
+                    if left.exists() and self.active_job(pid, sid) is None:
+                        safe_call("removing a stopped Straighten's folder", lambda: _rmtree(left))
+            finally:
+                sp._loaded.set()
+        else:  # another caller is reading it now: its state only once it is read
+            sp._loaded.wait()
         return sp
 
     def peek(self, pid: str, sid: str) -> ScanProcess | None:
@@ -1620,12 +1636,25 @@ class ProcessManager:
         if s is not None and s.active and s.project_id == pid and s.scan_id == sid:
             raise ApiError(409, "This scan is still recording.", "Stop the scan first.")
         job = self.active_job(pid, sid)
+        if job is None:  # a processing job that has ended but whose completion handler still runs (it settles the scan)
+            job = next((j for j in self.st.jobs.list() if j.kind in PROCESS_KINDS and not j.finished.is_set()
+                        and j.meta.get("project_id") == pid and j.meta.get("scan_id") == sid), None)
         if job is not None:
             if make_mesh and job.kind == "process_scan":
                 raise ApiError(409, "This scan's mesh is already being made.", "Wait for it to finish, or press Cancel.")
-            sp = self._scans.get((pid, sid))
-            busy = (self.view(sp)["busy"] if sp is not None else None) or "Making the mesh"
+            busy = None
+            if self._scans.get((pid, sid)) is not None:  # the words the scan's view gives (view: "busy")
+                busy = _BUSY_OPS.get(job.meta.get("op")) if job.kind == "mesh_edit" else _BUSY.get(job.kind, "Working…")
+                if job.kind == "process_recipe" and job.meta.get("recipe_name"):
+                    busy = f"Applying the recipe {job.meta['recipe_name']}…"
+            busy = busy or "Making the mesh"
             raise ApiError(409, f"This scan is busy: {busy.rstrip('…').lower()}.", "Wait for it to finish, or press Cancel.")
+        for j in self.st.jobs.list():  # aligned or merged: those jobs read its mesh, path and recording (as delete_scan)
+            m = j.meta
+            if (not j.finished.is_set() and m.get("project_id") == pid
+                    and (sid in {m.get("target"), m.get("source")} or sid in (m.get("scans") or []))):
+                raise ApiError(409, "This scan is busy: it is being aligned or merged.",
+                               "Wait for it to finish (see Jobs), or cancel it.")
         return entry
 
     def _need_recording(self, pid: str, sid: str) -> Path:
@@ -1908,11 +1937,17 @@ class ProcessManager:
                 V, F, N, S, filled, L = got
             else:
                 V, F, S, filled, L = self._load_step(sp, k, looks=True)
-        sp.state["cursor"] = k
         self._write_result(sp, V, F, N, S, filled, L)
+        # the history moves only once the result is written and saved: a failed write leaves it as it was
+        was = sp.state["cursor"], sp.state["version"]
+        sp.state["cursor"] = k
         sp.state["version"] = int(sp.state["version"]) + 1
-        sp.prune_cache()
-        sp.save()
+        try:
+            sp.prune_cache()
+            sp.save()
+        except BaseException:
+            sp.state["cursor"], sp.state["version"] = was
+            raise
 
     # ------------------------------------------------------------------ edits
     def _apply(self, sp: ScanProcess, op: str, params: dict, V: np.ndarray, F: np.ndarray, *,
@@ -2030,8 +2065,12 @@ class ProcessManager:
                 sp.selection_path(eid).parent.mkdir(parents=True, exist_ok=True)
                 np.save(sp.selection_path(eid), faces.astype(np.int64))
             sp.state["edits"].append(entry)
-            _save_npz(sp.cache_path(k + 1), V, F, N, S, filled, L)
-            self._show_step(sp, k + 1, V, F, N, S, filled, L)
+            try:
+                _save_npz(sp.cache_path(k + 1), V, F, N, S, filled, L)
+                self._show_step(sp, k + 1, V, F, N, S, filled, L)
+            except BaseException:
+                sp.drop_edits_after(k)  # the edit is taken back (its cached mesh and selection with it)
+                raise
             return {key: v for key, v in entry.items() if key != "stats"}
 
     @staticmethod
@@ -2076,7 +2115,9 @@ class ProcessManager:
         return " ".join([out + "."] + list(info.get("warnings") or []))
 
     def _run_edit(self, ctx: Any, sp: ScanProcess, op: str, params: dict, label: str, prog: _Prog,
-                  faces: np.ndarray | None = None) -> dict:
+                  faces: np.ndarray | None = None, commit: bool = False) -> dict:
+        """One edit, run and saved. ``commit``: the edit is the whole job (not a step of a recipe), so once it starts
+        saving a cancel is too late and the job ends done (``JobContext.commit``)."""
         from ohs.mesh import carry_filled, carry_looks, carry_sigma
 
         params = self._edit_params(op, params)  # recorded with the edit: a replay goes by it (F15)
@@ -2114,6 +2155,8 @@ class ProcessManager:
                    self._summary(op, params, V, F, V2, F2, before, stats, kept=by if op == "remove_floaters" else None))
         removed = removed_pieces(V, F, by, params) if op == "remove_floaters" else None  # U14: what it took, for the page
         prog(0.94, f"{label}: saving", force=True)
+        if commit:
+            ctx.commit()  # a cancel from here on is too late: the edit is saved whole
         return self._commit_edit(sp, op, params, label, V2, F2, ms, summary, ctx.job.id, faces, stats, S2, Fl2, L2,
                                  extra={"removed": removed} if removed is not None else None)
 
@@ -2189,7 +2232,7 @@ class ProcessManager:
                                "Reload the mesh and select again.")
 
             def run(ctx: Any) -> dict:
-                entry = self._run_edit(ctx, sp, op, norm, label, _Prog(ctx, 0.0, 1.0), faces)
+                entry = self._run_edit(ctx, sp, op, norm, label, _Prog(ctx, 0.0, 1.0), faces, commit=True)
                 self.publish(sp)
                 return {"project_id": pid, "scan_id": sid, "edit": entry, "message": entry["summary"]}
 
@@ -2353,10 +2396,14 @@ class ProcessManager:
         safe_call("updating the scan", lambda: self.st.projects.update_scan(sp.pid, sp.sid, **fields))
 
     def _fuse_into(self, ctx: Any, sp: ScanProcess, name: str, prog: _Prog, *, quality: str, voxel_mm: float | None,
-                   poses: dict[int, np.ndarray] | None, keep_depth: bool = False) -> dict:
+                   poses: dict[int, np.ndarray] | None, keep_depth: bool = False, commit: bool = False,
+                   into: str | None = None, st_rep: dict | None = None) -> dict:
         """``process_recording`` into ``process/<name>/`` (tracked, or at ``poses``); returns the report. ``keep_depth``:
         the pass keeps each fused frame's depth in ``<name>/fused_depth/`` (``ProcessParams.fine_walls``, for "Make
-        only the thin walls finer"; Follow the camera in a Make mesh that runs it, never another fuse)."""
+        only the thin walls finer"; Follow the camera in a Make mesh that runs it, never another fuse). ``commit``:
+        the folder's move into place is the job's point of no return (``JobContext.commit``: a stage on the scan
+        itself). ``into``: the folder's name when it is not ``name`` (Straighten builds beside its old folder).
+        ``st_rep``: Straighten's report so far, when it is not yet in ``straighten.json``."""
         from ohs.app.process import process_recording
 
         rec, mode, width = self._scan_params(sp)
@@ -2396,14 +2443,17 @@ class ProcessManager:
             if preset is not None:
                 report["preset"] = preset
             if name != "track":  # a later stage: what Straighten corrected so far (calibration health)
-                st_rep = _read_json(sp.dir / "straighten.json")
+                if st_rep is None:
+                    st_rep = _read_json(sp.dir / "straighten.json")
                 if st_rep is not None:
                     _set_straighten(report, st_rep)
                 track_rep = _read_json(sp.dir / "track" / "report.json")
                 _carry_path_check(report, track_rep)
                 _carry_health_path(report, track_rep)
             (tmp / "report.json").write_text(json.dumps(jsonable(report), indent=1), encoding="utf-8")
-            _move_dir(tmp, sp.dir / name)
+            if commit:
+                ctx.commit()  # a cancel from here on is too late: the stage's new folder goes in whole
+            _move_dir(tmp, sp.dir / (into or name))
         finally:
             _rmtree(tmp)
             ctx.set_frames(None)  # the pass is over
@@ -2419,7 +2469,7 @@ class ProcessManager:
         try:
             prog(0.0, "Loading the recording", force=True)
             report = self._fuse_into(ctx, sp, "track", prog.sub(0.0, 0.95), quality=quality, voxel_mm=voxel_mm,
-                                     poses=None, keep_depth=keep_depth)
+                                     poses=None, keep_depth=keep_depth, commit=sp.live is None)
             prog(0.96, "Saving the mesh", force=True)
             fr = report.get("frames") or {}
             with sp.lock:  # a new trajectory: straighten, fuse and refine start over
@@ -2451,7 +2501,11 @@ class ProcessManager:
         """Returns the summary. ``skipped`` (base unchanged) when straightening is not available,
         fails, or finds no loop."""
         before = self._stage_start(sp, "straighten", ctx.job.id)
+        # the run's fuses go into a folder beside the stage's own, which it replaces only at the end, and
+        # straighten.json is written at the end only: a cancelled or failed run leaves both as they were
+        nxt = sp.dir / "straighten.next"
         try:
+            _rmtree(nxt)
             with sp.lock:
                 track = dict(sp.state["stages"]["track"])
             traj = read_trajectory(sp.dir / "track" / "trajectory.csv")
@@ -2484,7 +2538,6 @@ class ProcessManager:
                 return msg
             ctx.check()
             rep = dict(rep or {})
-            _write_json(sp.dir / "straighten.json", rep)
             looped, loops = straighten_looped(rep, poses)
             corr_mm, corr_deg = rep.get("correction_mm"), rep.get("correction_deg")
             verdict = rep.get("verdict") if isinstance(rep.get("verdict"), str) and rep.get("verdict") else None
@@ -2493,8 +2546,8 @@ class ProcessManager:
             if looped:  # the loops' fuse is also the reference surface for the laser crossings
                 report = self._fuse_into(ctx, sp, "straighten", prog.sub(*STRAIGHTEN_SPANS["fuse"]), quality=quality,
                                          voxel_mm=voxel,
-                                         poses=poses)
-                ref_dir, cur = sp.dir / "straighten", dict(poses)
+                                         poses=poses, into=nxt.name, st_rep=_json_copy(rep))
+                ref_dir, cur = nxt, dict(poses)
             else:
                 ref_dir, cur = sp.dir / "track", {i: T for i, _, ok, T in traj if ok}
             # the laser lines' crossings (research plan 7.3): never worse, see ohs.track.curve_ba
@@ -2520,7 +2573,6 @@ class ProcessManager:
                 crep = {"changed": False, "reason": "failed", "verdict": "Lining up the laser crossings could not finish"}
             ctx.check()
             rep["laser_curves"] = crep
-            _write_json(sp.dir / "straighten.json", rep)
             adjusted = bool(crep.get("changed"))
             crossings = int(crep["crossings"]) if adjusted else None
             if not looped and not adjusted:
@@ -2530,6 +2582,7 @@ class ProcessManager:
                 # loops closed and nothing moved: said as what "skipped" means (UX_PLAN R22)
                 msg = msg.replace(": the passes already line up", ", but there was nothing to straighten: the passes "
                                                                   "already line up", 1)
+                _write_json(sp.dir / "straighten.json", rep)
                 with sp.lock:  # the base stays; its report says that Straighten found nothing to correct
                     res_rep = _read_json(sp.result_dir / "report.json")
                     if res_rep is not None and _set_straighten(res_rep, rep):
@@ -2540,17 +2593,21 @@ class ProcessManager:
             if adjusted:
                 report = self._fuse_into(ctx, sp, "straighten", prog.sub(*STRAIGHTEN_SPANS["fuse2"]), quality=quality,
                                          voxel_mm=voxel,
-                                         poses=new_poses)
+                                         poses=new_poses, into=nxt.name, st_rep=_json_copy(rep))
                 track_poses = {i: T for i, _, ok, T in traj if ok}
                 corr_mm = max((float(np.linalg.norm(new_poses[i][:3, 3] - track_poses[i][:3, 3]))
                                for i in new_poses if i in track_poses), default=0.0)
                 corr_deg = max(float(corr_deg or 0.0), float(crep.get("moved_deg") or 0.0))
-            (sp.dir / "straighten" / "straighten.json").write_text(json.dumps(jsonable(rep), indent=1), encoding="utf-8")
+            (nxt / "straighten.json").write_text(json.dumps(jsonable(rep), indent=1), encoding="utf-8")
             said = _carry_crossings_warning(report, crep) if adjusted else False
             said = _carry_crossings_in_turn(report, crep) or said
             if _set_straighten(report, rep) or said:  # with the laser crossings, which came after the first fuse
-                _write_json(sp.dir / "straighten" / "report.json", report)
+                _write_json(nxt / "report.json", report)
             prog(0.96, "Saving the mesh", force=True)
+            if sp.live is None:  # on the scan itself a cancel from here on is too late: the job ends done
+                ctx.commit()
+            _move_dir(nxt, sp.dir / "straighten")  # the run's folder takes the old one's place
+            _write_json(sp.dir / "straighten.json", rep)
             with sp.lock:  # fuse and the refinements built on the old poses
                 for name in ("fuse", "spacetime", "refine", FINE_WALLS):
                     sp.state["stages"][name] = _empty_state(sp.pid, sp.sid)["stages"][name]
@@ -2574,9 +2631,11 @@ class ProcessManager:
                             warnings=own)
             return verdict
         except (JobCancelled, InterruptedError):
+            _rmtree(nxt)
             self._stage_restore(sp, "straighten", before)
             raise
         except Exception as e:
+            _rmtree(nxt)
             self._stage_end(sp, "straighten", state="failed", summary=_stage_failed("straighten", e))
             raise
 
@@ -2596,7 +2655,8 @@ class ProcessManager:
                 raise ApiError(409, "“Follow the camera” has no tracked frames to build the surface from.",
                                "Run “Follow the camera” again.")
             report = self._fuse_into(ctx, sp, "fuse", prog.sub(0.0, 0.95), quality=quality_or_none(track.get("quality")) or "standard",
-                                     voxel_mm=voxel_mm if voxel_mm is not None else track.get("voxel_mm"), poses=poses)
+                                     voxel_mm=voxel_mm if voxel_mm is not None else track.get("voxel_mm"), poses=poses,
+                                     commit=sp.live is None)
             prog(0.96, "Saving the mesh", force=True)
             with sp.lock:  # the refinements built on the previous base
                 for name in ("spacetime", "refine", FINE_WALLS):
@@ -2669,7 +2729,12 @@ class ProcessManager:
                     report = json.loads((src_dir / "report.json").read_text(encoding="utf-8"))
                 report["refine"] = {**rep, "source": src}
                 (tmp / "report.json").write_text(json.dumps(jsonable(report), indent=1), encoding="utf-8")
-                ctx.check()
+                # on the scan itself, a cancel from here on is too late (the job ends done); in a run beside the
+                # result (Make mesh) the run's own point of no return comes later
+                if sp.live is None:
+                    ctx.commit()
+                else:
+                    ctx.check()
                 _move_dir(tmp, sp.dir / "refine")
             finally:
                 _rmtree(tmp)
@@ -2732,7 +2797,10 @@ class ProcessManager:
             tmp.mkdir(parents=True)
             try:
                 report = write_spacetime_stage(tmp, src_dir, str(src), V2, F, S, L, rep)
-                ctx.check()
+                if sp.live is None:  # as in Refine with lasers
+                    ctx.commit()
+                else:
+                    ctx.check()
                 _move_dir(tmp, sp.dir / "spacetime")
             finally:
                 _rmtree(tmp)

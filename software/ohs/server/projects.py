@@ -495,15 +495,17 @@ class ProjectStore:
                 dst.mkdir()
             mark = {"kind": "scan", "project_id": pid, "project_name": data.get("name"), "entry": entry,
                     "deleted": now_iso(), "format_version": FORMAT_VERSION}
-            (dst / SCAN_MARK).write_text(json.dumps(jsonable(mark), indent=2), encoding="utf-8")
             data["scans"] = [e for e in data["scans"] if e.get("id") != sid]
             self._touch(data)
             try:
+                (dst / SCAN_MARK).write_text(json.dumps(jsonable(mark), indent=2), encoding="utf-8")
                 self._save(pid, data)
             except OSError:
-                (dst / SCAN_MARK).unlink(missing_ok=True)
                 if not src.exists():
-                    _move(dst, src)  # back, as it was
+                    _move(dst, src)  # back, as it was (should this fail, the mark keeps it listed in the trash)
+                    (src / SCAN_MARK).unlink(missing_ok=True)
+                else:
+                    (dst / SCAN_MARK).unlink(missing_ok=True)
                 raise
         log.info("moved scan %s/%s to %s", pid, sid, dst)
         return dst.name

@@ -282,6 +282,172 @@ def test_empty_the_trash_needs_confirm_and_the_listed_items(env):
     assert not (env["root"] / ".trash" / ia["id"]).exists()
 
 
+def test_a_project_with_a_held_file_stays_in_the_trash_until_it_is_emptied(env):
+    """Review 1, F4: a file that cannot be deleted (open in another program) leaves the item "left"; it must still be
+    listed, so that Empty the trash can finish it later (its project.json goes last)."""
+    pid = _project(env, "Held")
+    sid = _scan(env, pid)
+    held = env["root"] / pid / "scans" / sid / "recording" / "held.bin"
+    held.write_bytes(b"x" * 100)
+    assert requests.delete(f"{env['url']}/api/projects/{pid}", timeout=T).status_code == 204
+    item = requests.get(env["url"] + "/api/trash", timeout=T).json()["items"][0]
+    moved = env["root"] / ".trash" / item["id"] / "scans" / sid / "recording" / "held.bin"
+    f = open(moved, "rb")  # on Windows an open file cannot be deleted
+    try:
+        r = requests.post(env["url"] + "/api/trash/empty", json={"confirm": True, "items": [item["id"]]}, timeout=T)
+        assert r.status_code == 200, r.text
+        assert r.json()["left"] == [item["id"]] and r.json()["removed"] == []
+        assert [i["id"] for i in requests.get(env["url"] + "/api/trash", timeout=T).json()["items"]] == [item["id"]]
+    finally:
+        f.close()
+    r = requests.post(env["url"] + "/api/trash/empty", json={"confirm": True, "items": [item["id"]]}, timeout=T)
+    assert r.json()["removed"] == [item["id"]] and not (env["root"] / ".trash" / item["id"]).exists()
+
+
+def test_a_restore_whose_project_file_cannot_be_written_stays_in_the_trash(env, monkeypatch):
+    """Review 1, F3: the project's file cannot be saved (a full disk): the scan goes back to the trash with its mark,
+    listed and restorable, never out of both."""
+    from ohs.server.projects import ProjectStore
+
+    pid = _project(env)
+    sid = _scan(env, pid, "Kept")
+    item = requests.delete(f"{env['url']}/api/projects/{pid}/scans/{sid}", timeout=T).json()["item"]
+    save = ProjectStore._save
+
+    def full(self, p, data):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(ProjectStore, "_save", full)
+    r = requests.post(f"{env['url']}/api/trash/{item['id']}/restore", timeout=T)
+    assert r.status_code >= 400
+    monkeypatch.setattr(ProjectStore, "_save", save)
+    assert [i["id"] for i in requests.get(env["url"] + "/api/trash", timeout=T).json()["items"]] == [item["id"]]
+    assert _scans(env, pid) == []
+    r = requests.post(f"{env['url']}/api/trash/{item['id']}/restore", timeout=T)
+    assert r.status_code == 200, r.text
+    assert [s["id"] for s in _scans(env, pid)] == [sid]
+
+
+def test_a_scan_whose_mark_cannot_be_written_stays_in_its_project(env, monkeypatch):
+    """Review 1, F3: the trash's mark cannot be written (a full disk): the scan's folder goes back, the scan stays in
+    its project."""
+    import pathlib
+
+    pid = _project(env)
+    sid = _scan(env, pid, "Stays")
+    write = pathlib.Path.write_text
+
+    def full(self, *a, **kw):
+        if self.name == "trashed-scan.json":
+            raise OSError(28, "No space left on device")
+        return write(self, *a, **kw)
+
+    monkeypatch.setattr(pathlib.Path, "write_text", full)
+    r = requests.delete(f"{env['url']}/api/projects/{pid}/scans/{sid}", timeout=T)
+    assert r.status_code >= 400
+    monkeypatch.setattr(pathlib.Path, "write_text", write)
+    assert [s["id"] for s in _scans(env, pid)] == [sid]
+    assert (env["root"] / pid / "scans" / sid / "recording" / "frames.csv").is_file()
+    assert requests.get(env["url"] + "/api/trash", timeout=T).json()["items"] == []
+
+
+def test_a_scan_that_cannot_go_back_keeps_its_mark_in_the_trash(env, monkeypatch):
+    """Review 1, F3: the project's file cannot be saved and the folder cannot be moved back (a file of it is held):
+    the folder stays in the trash with its mark, so it is listed and can be restored."""
+    import ohs.server.trash as TR
+    from ohs.server.projects import ProjectStore
+
+    pid = _project(env)
+    sid = _scan(env, pid, "Held back")
+    move = TR._move
+    calls: list = []
+
+    def second_fails(src, dst):
+        calls.append(dst)
+        if len(calls) == 2:
+            raise TR.ApiError(409, "The folder could not be moved.", "Close any program that has a file of it open, "
+                                                                      "then try again.")
+        return move(src, dst)
+
+    def full(self, p, data):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(TR, "_move", second_fails)
+    monkeypatch.setattr(ProjectStore, "_save", full)
+    r = requests.delete(f"{env['url']}/api/projects/{pid}/scans/{sid}", timeout=T)
+    assert r.status_code >= 400 and len(calls) == 2
+    monkeypatch.undo()
+    items = requests.get(env["url"] + "/api/trash", timeout=T).json()["items"]
+    assert len(items) == 1 and items[0]["kind"] == "scan" and items[0]["name"] == "Held back", items
+
+
+def test_a_partly_emptied_item_is_listed_but_not_restored(env):
+    """Review 2, item 3: an item Empty the trash could delete only in part stays listed (to be emptied again) but is
+    not restored: it would come back with files missing, without a word."""
+    pid = _project(env, "Partly")
+    sid = _scan(env, pid, "Half")
+    (env["root"] / pid / "scans" / sid / "recording" / "held.bin").write_bytes(b"x" * 100)
+    other = _scan(env, pid, "Other half")
+    (env["root"] / pid / "scans" / other / "recording" / "held.bin").write_bytes(b"x" * 100)
+    scan_item = requests.delete(f"{env['url']}/api/projects/{pid}/scans/{other}", timeout=T).json()["item"]
+    assert requests.delete(f"{env['url']}/api/projects/{pid}", timeout=T).status_code == 204
+    items = {i["kind"]: i["id"] for i in requests.get(env["url"] + "/api/trash", timeout=T).json()["items"]}
+    assert items["scan"] == scan_item["id"]
+    trash = env["root"] / ".trash"
+    held = [open(trash / items["project"] / "scans" / sid / "recording" / "held.bin", "rb"),
+            open(trash / items["scan"] / "recording" / "held.bin", "rb")]  # on Windows an open file stays
+    try:
+        r = requests.post(env["url"] + "/api/trash/empty", json={"confirm": True, "items": list(items.values())},
+                          timeout=T)
+        assert sorted(r.json()["left"]) == sorted(items.values()), r.json()
+        listed = [i["id"] for i in requests.get(env["url"] + "/api/trash", timeout=T).json()["items"]]
+        assert sorted(listed) == sorted(items.values())
+        for item_id in items.values():
+            body = _plain(requests.post(f"{env['url']}/api/trash/{item_id}/restore", timeout=T), 409)
+            assert "partly deleted" in body["detail"], body
+    finally:
+        for f in held:
+            f.close()
+    r = requests.post(env["url"] + "/api/trash/empty", json={"confirm": True, "items": list(items.values())}, timeout=T)
+    assert sorted(r.json()["removed"]) == sorted(items.values()) and r.json()["left"] == []
+    assert requests.get(env["url"] + "/api/trash", timeout=T).json()["items"] == []
+
+
+def test_a_restore_after_the_double_failure_takes_its_old_entry(env, monkeypatch):
+    """Review 2, item 4: after the rare double failure (the project's file not saved, the folder not moved back) the
+    project still lists the scan with its folder gone; the restore puts the folder back into that entry, not a
+    second "-r" one beside it."""
+    import ohs.server.trash as TR
+    from ohs.server.projects import ProjectStore
+
+    pid = _project(env)
+    sid = _scan(env, pid, "Once")
+    move = TR._move
+    calls: list = []
+
+    def second_fails(src, dst):
+        calls.append(dst)
+        if len(calls) == 2:
+            raise TR.ApiError(409, "The folder could not be moved.", "Close any program that has a file of it open, "
+                                                                      "then try again.")
+        return move(src, dst)
+
+    def full(self, p, data):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(TR, "_move", second_fails)
+    monkeypatch.setattr(ProjectStore, "_save", full)
+    assert requests.delete(f"{env['url']}/api/projects/{pid}/scans/{sid}", timeout=T).status_code >= 400
+    monkeypatch.undo()
+    assert [s["id"] for s in _scans(env, pid)] == [sid]  # still listed, its folder in the trash
+    item = requests.get(env["url"] + "/api/trash", timeout=T).json()["items"][0]
+    back = requests.post(f"{env['url']}/api/trash/{item['id']}/restore", timeout=T).json()
+    assert back["scan_id"] == sid and back["name"] == "Once" and back["renamed"] is False, back
+    scans = _scans(env, pid)
+    assert [s["id"] for s in scans] == [sid] and [s["name"] for s in scans] == ["Once"]
+    assert (env["root"] / pid / "scans" / sid / "recording" / "frames.csv").is_file()
+
+
 def test_an_unknown_folder_in_the_trash_is_left_alone(env):
     (env["root"] / ".trash" / "my-notes").mkdir(parents=True)
     (env["root"] / ".trash" / "my-notes" / "n.txt").write_text("x", encoding="utf-8")

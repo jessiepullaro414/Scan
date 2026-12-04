@@ -158,6 +158,9 @@ class TrashManager:
         st = self.store
         with st._lock:
             d = self._item_dir(item_id)
+            if self._read(d / (SCAN_MARK if self._kind(d) == "scan" else "project.json")).get("emptying"):
+                raise ApiError(409, "This item was partly deleted when the trash was emptied, so it cannot be restored.",
+                               "Empty the trash again once no program holds its files.")
             return self._restore_scan(d) if self._kind(d) == "scan" else self._restore_project(d)
 
     def _restore_project(self, d: Path) -> dict:
@@ -195,6 +198,11 @@ class TrashManager:
                            "Restore the project first, then the scan.")
         data = st._load(pid)
         sid = entry.get("id") if isinstance(entry.get("id"), str) and _SAFE_ID.match(entry["id"]) else None
+        if sid is not None and not (st.root / pid / "scans" / sid).exists():
+            # its own entry still in the project, its folder gone (moving it to the trash failed half way: the
+            # project's file was not saved, the folder not moved back): the folder goes back into that entry
+            data["scans"] = [e for e in data["scans"]
+                             if not (e.get("id") == sid and e.get("created") == entry.get("created"))]
         ids = {e.get("id") for e in data["scans"]}
 
         def free(c: str) -> bool:
@@ -210,10 +218,6 @@ class TrashManager:
         (st.root / pid / "scans").mkdir(parents=True, exist_ok=True)
         dst = st.root / pid / "scans" / new_sid
         _move(d, dst)
-        try:
-            (dst / SCAN_MARK).unlink()
-        except OSError as e:  # it only says where the scan came from
-            log.warning("could not remove %s: %s", dst / SCAN_MARK, e)
         entry.update(id=new_sid, name=new_name)
         if entry.get("status") in ("recording", "processing"):  # it was not, when it went; be safe
             entry["status"] = "processed" if (dst / "result" / "mesh.ply").is_file() else "recorded"
@@ -228,13 +232,48 @@ class TrashManager:
         try:
             st._save(pid, data)
         except OSError:
-            _move(dst, d)  # back to the trash, as it was
+            _move(dst, d)  # back to the trash, as it was (with its mark: still listed there)
             raise
+        try:  # only now: until the project lists it again, the mark keeps it in the trash
+            (dst / SCAN_MARK).unlink()
+        except OSError as e:  # it only says where the scan came from
+            log.warning("could not remove %s: %s", dst / SCAN_MARK, e)
         log.info("restored scan %s into %s as %s (%s)", d.name, pid, new_sid, new_name)
         return {"kind": "scan", "project_id": pid, "scan_id": new_sid, "name": new_name,
                 "renamed": new_sid != sid or new_name != name}
 
     # ------------------------------------------------------------------ for good
+    def _delete(self, d: Path) -> None:
+        """Delete an item's folder for good: everything but the file that makes it an item (its mark, or project.json)
+        first, that file last and only when the rest is gone. An item a held file kept is still listed."""
+        mark = SCAN_MARK if self._kind(d) == "scan" else "project.json"
+        # first the record that it is being emptied: should a file stay, the item stays listed but is never restored
+        # with files missing; without the record nothing is deleted (it is reported as left)
+        data = self._read(d / mark)
+        data["emptying"] = now_iso()
+        try:
+            (d / mark).write_text(json.dumps(jsonable(data), indent=2), encoding="utf-8")
+        except OSError as e:
+            log.warning("could not mark %s as being emptied: %s", d, e)
+            return
+        for child in list(d.iterdir()):
+            if child.name == mark:
+                continue
+            if child.is_dir() and not child.is_symlink():
+                shutil.rmtree(child, ignore_errors=True)
+            else:
+                try:
+                    child.unlink()
+                except OSError:
+                    pass
+        if any(c.name != mark for c in d.iterdir()):
+            return
+        try:
+            (d / mark).unlink(missing_ok=True)
+            d.rmdir()
+        except OSError:
+            pass
+
     def empty(self, confirm: Any, items: Any) -> dict:
         """``POST /api/trash/empty``: deletes for good the listed items (only those still in the trash and holding a
         project or a scan). ``{removed: [ids], left: [ids that could not be deleted], bytes}``."""
@@ -254,7 +293,7 @@ class TrashManager:
                 except ApiError:
                     continue  # not an item of the trash (restored, already gone, or not ours): nothing is touched
                 size = folder_bytes(d)
-                shutil.rmtree(d, ignore_errors=True)
+                self._delete(d)
                 if d.exists():
                     left.append(item_id)
                     log.warning("trash item %s could not be deleted completely", item_id)
