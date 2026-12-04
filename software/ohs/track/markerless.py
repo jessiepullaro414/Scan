@@ -1720,10 +1720,14 @@ class MarkerlessTracker:
             return self._gpu.to_open3d(self._o3d, self._o3c) if self._n_integrated else None
         return self._vbg if self.n_blocks else None
 
-    def extract_mesh(self, weight_threshold: float | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    def extract_mesh(self, weight_threshold: float | None = None,
+                     ordered: bool = True) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Marching-cubes mesh of the TSDF: ``(V (N,3) mm, F (M,3) int64, N (N,3) outward normals)``.
 
         GPU backend: only what is inside the rolling cube (a CPU copy of it is meshed by Open3D).
+        ``ordered`` (default): in the fixed order of :func:`ohs.mesh.order.order_mesh` (Open3D lists the
+        same mesh in another order on every call); False: Open3D's own order, unsorted (for a mesh that
+        is only drawn, where the order matters to nobody and the sort would cost time).
         """
         vbg = self._grid_for_extraction()
         if vbg is None:
@@ -1734,6 +1738,12 @@ class MarkerlessTracker:
             return np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int64), np.zeros((0, 3))
         F = mesh.triangle.indices.cpu().numpy().astype(np.int64)
         N = mesh.vertex.normals.cpu().numpy().astype(np.float64)
+        if not ordered:
+            return V, F, N
+        from ohs.mesh.order import order_mesh
+
+        # Open3D lists the same mesh in another order on every call: put it in one fixed order
+        V, F, N = order_mesh(V, F, N)
         return V, F, N
 
     def extract_points(self, weight_threshold: float | None = None) -> tuple[np.ndarray, np.ndarray]:

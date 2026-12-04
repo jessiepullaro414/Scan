@@ -1567,12 +1567,13 @@ class ConfidenceTsdf:
         return float(min(thr, max(self.n_integrated - 1, 0)))
 
     def extract_mesh(self, weight_threshold: float | None = None, with_sigma: bool = False,
-                     with_looks: bool = False) -> tuple:
+                     with_looks: bool = False, ordered: bool = True) -> tuple:
         """Marching-cubes mesh ``(V (N,3) mm, F (M,3) int64, N (N,3))``, plus ``sigma`` (N,) mm per
         vertex with ``with_sigma``: the voxels' sigma and the mesh's own terms (:func:`mesh_sigma_terms`),
         plus ``looks`` (N,) float32 with ``with_looks``: each vertex's count of independent looks
         (``nlook``, interpolated by marching cubes from the voxels as the sigma is; asking for it
-        changes nothing else)."""
+        changes nothing else). ``ordered`` (default): in the fixed order of
+        :func:`ohs.mesh.order.order_mesh`; False: Open3D's own order, unsorted (a mesh only drawn)."""
         import open3d as o3d
         import open3d.core as o3c
 
@@ -1585,9 +1586,16 @@ class ConfidenceTsdf:
         V = mesh.vertex.positions.cpu().numpy().astype(np.float64)
         F = mesh.triangle.indices.cpu().numpy().astype(np.int64)
         N = mesh.vertex.normals.cpu().numpy().astype(np.float64)
+        if ordered:
+            from ohs.mesh.order import order_mesh
+
+            # Open3D lists the same mesh in another order on every call: put it in one fixed order (the
+            # colour channels are sort keys whether asked for or not, so asking changes nothing else)
+            V, F, N, C = order_mesh(V, F, N, mesh.vertex.colors.cpu().numpy())
         if not (with_sigma or with_looks):
             return V, F, N
-        C = mesh.vertex.colors.cpu().numpy()
+        if not ordered:
+            C = mesh.vertex.colors.cpu().numpy()
         out: tuple = (V, F, N)
         if with_sigma:
             s = (C[:, 0] * np.float32(255.0)).astype(np.float64)

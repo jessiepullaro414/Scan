@@ -185,7 +185,7 @@ class _Pipe:
     def __init__(self, V, F, N):
         self._m = (V, F, N)
 
-    def mesh(self):
+    def mesh(self, ordered=True):  # the pipeline's signature (the live snapshot asks for ordered=False)
         return self._m
 
 

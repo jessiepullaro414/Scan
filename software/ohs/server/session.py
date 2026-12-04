@@ -742,7 +742,7 @@ class ScanSession:
         if self._mesh_worker is None:
             return
         t0 = time.perf_counter()
-        V, F, N = pipe.mesh()
+        V, F, N = pipe.mesh(ordered=False)  # only drawn: Open3D's own order, without the sort's cost
         ex = time.perf_counter() - t0
         self._t_mesh = now
         self._mesh_dirty = False

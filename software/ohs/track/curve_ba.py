@@ -550,7 +550,8 @@ def adjust_poses(T: dict[int, np.ndarray], cr: Crossings, frames: Sequence[int],
             place()
         info.append({"crossings": int(len(cr)), "used": int((w > 0).sum()),
                      "miss_before_mm": round(float(np.median(np.abs(r))), 4) if len(r) else None,
-                     "step_mm": round(float(np.abs(x[3::6]).max()), 4) if n else 0.0})
+                     # the largest length of a frame's translation step (all three axes)
+                     "step_mm": round(float(np.linalg.norm(x.reshape(-1, 6)[:, 3:], axis=1).max()), 4) if n else 0.0})
     return T, info
 
 

@@ -20,6 +20,10 @@ orientation is kept) and sorted by their three vertices. Simplifying uses this o
 vertices shuffled by a fixed shuffle (:func:`canonical`, ``scramble``).
 
 Off (the default) nothing here runs and every edit is bit for bit what it was before.
+
+:func:`order_mesh` is the same order, always on, for the mesh straight out of the fusion's marching
+cubes (Open3D's CPU extraction lists one grid in a new order on every call): position, then the
+vertex's own values (normal, sigma, ...), then its neighbours.
 """
 from __future__ import annotations
 
@@ -27,7 +31,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-__all__ = ["Canonical", "canonical", "faces_back", "SCRAMBLE_RUN"]
+__all__ = ["Canonical", "canonical", "faces_back", "order_mesh", "SCRAMBLE_RUN"]
 
 #: ``canonical(scramble=True)``: vertices numbered by position are shuffled in runs of this many
 SCRAMBLE_RUN = 64
@@ -85,12 +89,34 @@ def canonical(V: np.ndarray, F: np.ndarray, scramble: bool = False) -> Canonical
     return Canonical(V=c.V[sv], F=np.ascontiguousarray(Fs[sf]), pv=pv, rank=rank, pf=c.pf[sf])
 
 
-def _canonical(V: np.ndarray, F: np.ndarray) -> Canonical:
+def order_mesh(V: np.ndarray, F: np.ndarray, *values: np.ndarray) -> tuple:
+    """A mesh and its per-vertex values in one fixed order: ``(V, F, *values)`` renumbered.
+
+    For a mesh straight out of marching cubes (Open3D lists the same mesh in another order on every
+    call). Vertices are sorted by position (x, y, z, exact values), then by each of ``values`` in the
+    order given (all their columns, exact values), then, for vertices equal in all of that, by their
+    neighbours as in :func:`canonical`. Faces are renumbered, rotated to start at their smallest index
+    (winding kept) and sorted. Every array is only reordered: nothing is merged, dropped or rounded, and
+    dtypes are kept. ``values``: arrays of length ``len(V)`` (any trailing shape)."""
+    V = np.asarray(V)
+    F = np.asarray(F)
+    vals = [np.asarray(x) for x in values]
+    keys = [_ordered_bits(c) for x in vals for c in x.reshape(len(V), -1).T]
+    c = _canonical(V, F, keys)
+    return (c.V, c.F.astype(F.dtype, copy=False), *(x[c.pv] for x in vals))
+
+
+def _canonical(V: np.ndarray, F: np.ndarray, extra: list | None = None) -> Canonical:
+    """``extra``: further sort keys (uint64 arrays from :func:`_ordered_bits`) after the position; none
+    for :func:`canonical`."""
     N, M = len(V), len(F)
-    kx, ky, kz = (_ordered_bits(V[:, k]) for k in range(3))
-    order = np.lexsort((kz, ky, kx))
+    keys = [_ordered_bits(V[:, k]) for k in range(3)] + list(extra or [])
+    order = np.lexsort(tuple(keys[::-1]))
     if N > 1:
-        same = (kx[order][1:] == kx[order][:-1]) & (ky[order][1:] == ky[order][:-1]) & (kz[order][1:] == kz[order][:-1])
+        same = np.ones(N - 1, dtype=bool)
+        for k in keys:
+            ko = k[order]
+            same &= ko[1:] == ko[:-1]
     else:
         same = np.zeros(0, dtype=bool)
     if same.any():

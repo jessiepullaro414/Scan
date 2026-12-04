@@ -1410,14 +1410,17 @@ class FramePipeline:
         self._probe_left = 0
 
     # ------------------------------------------------------------------ results
-    def mesh(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """Marching-cubes mesh of the fused TSDF: ``(V (N,3), F (M,3), N (N,3))``, world frame, mm."""
+    def mesh(self, ordered: bool = True) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Marching-cubes mesh of the fused TSDF: ``(V (N,3), F (M,3), N (N,3))``, world frame, mm.
+
+        ``ordered`` (default): in one fixed order, the same on every call; False: in Open3D's own order,
+        which changes from call to call, without the sort's cost (a snapshot that is only drawn)."""
         self._check_open()
         empty = (np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int64), np.zeros((0, 3)))
         if self.markerless is None or self.markerless.n_integrated == 0:
             return empty
         try:
-            return self.markerless.extract_mesh()
+            return self.markerless.extract_mesh(ordered=ordered)
         except RuntimeError as exc:  # Open3D raises instead of returning an empty mesh
             log.warning("mesh extraction failed (%s); returning an empty mesh", exc)
             return empty

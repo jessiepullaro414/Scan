@@ -138,17 +138,18 @@ def _guard_case(case: str, orbit, small):
 
 
 #: what the unchanged code gave (module docstring), processor path
+# report hashes re-pinned 2026-12-03: step_mm now counts all three axes; reports compared field by field, nothing else differs
 REFERENCE: dict[str, dict | None] = {
     "orbit_drift": {"frames": 60, "poses": "3f0cb1671d517136ef5e002745e42831261b39bcdb2a574aaa2ffdd39f7c9b99",
-                    "reason": "adjusted", "report": "d100468325d651c26ac724421ddad894c633f9565022f34cd7a94295d82496d1"},
+                    "reason": "adjusted", "report": "0485b0c4cde2caad8f5c9089da2510b7cc6b5f5b157a26c32229cb8d7cb89e7a"},
     "orbit_drift_reference_30_frames": {
         "frames": 60, "poses": "fb5565bdc22c02473aacafff8e1f25b5e073b4c26d04ccf0e220bb4843ed41d5", "reason": "adjusted",
-        "report": "f52956ae399979df5a7ca105d466557247e176af7b217f89612d2441b670711b"},
+        "report": "d65cf14e36a99f6e4fb6fd293ed443a4ad3e72fa017160c3764da8b4672d4fd7"},
     "small_true": {"frames": 24, "poses": "09a405a17e8c89652055882fab76f788ad443c78ed67076f2132ab8f6f7f5090",
-                   "reason": "adjusted", "report": "37d414c0c2e52de65ee9bf92e0fa296c12f70b30dbe03d2c70f63de70f06f003"},
+                   "reason": "adjusted", "report": "c6b143b5121dee6cb9ead6f5e1bd0c58eabb32be918c3e0cf1738eb2ec07ada2"},
     "small_drift_crossings": {
         "frames": 24, "poses": "a4ea6f80a76b859e813bd4ff9cacdd5c8f1c2b36511dd83f12ebdf01d0d326a1", "reason": "adjusted",
-        "report": "8571a2f49c7218be06b6e14a7d811883163f8d180e12188de4a95ae408bfb19b"},
+        "report": "6af868c739131bc438847f62515b744e099e692a483130886be22c048e1c8cdf"},
     "small_drift_few": {"frames": 24, "poses": "cd6bf3c239807f183d22cb510d6745a2ff047c6784832953551a5f8c29cdb3b4",
                         "reason": "few_crossings",
                         "report": "7d740931f7e3b762682807e551c63fa96824202c99c06bb382665b3b12a57d89"},
