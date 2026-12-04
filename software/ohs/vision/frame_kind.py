@@ -22,8 +22,10 @@ line finding is not used: it is built to place lines finely, this only has to te
 2. **Bright marks.** Pixels with contrast above ``mark_contrast`` are grouped into connected marks.
    Two dots never join: the pixels between them have dots at their sides and so no height.
 3. **Laser lines** are the marks at least ``line_min_px`` long (the longer side of their bounding
-   box) and thin (area at most ``line_max_width`` times their length) of which at least half the
-   pixels have contrast above ``line_contrast``. The laser reading is the 75th percentile of the
+   box) and thin (area at most ``line_max_width`` times their length) with at least half their length
+   in pixels of contrast above ``line_contrast`` (a count of pixels against half the bounding box's longer
+   side, not half the mark's pixels: a line a few pixels wide passes with fewer than half of its pixels
+   that bright; the thresholds were tuned with this rule). The laser reading is the 75th percentile of the
    contrast on them, if their total length is at least ``lines_min_len`` of the picture's height
    (shorter: scaled down by the part found).
 4. **Dots** are the local maxima of the height off those lines that stand above the picture's noise
@@ -76,7 +78,7 @@ class FrameKindParams:
     mark_contrast: float = 0.4  # step 2
     line_min_px: int = 16  # step 3: a mark this long (its bounding box's longer side) or longer
     line_max_width: float = 5.0  # step 3: area / length
-    line_contrast: float = 0.6  # step 3: half a line's pixels above this
+    line_contrast: float = 0.6  # step 3: pixels above this, at least half the line's length of them
     lines_min_len: float = 0.15  # step 3: total line length, share of the picture's height
     noise_k: float = 4.0  # step 4
     dot_contrast: float = 0.25  # step 4

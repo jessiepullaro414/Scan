@@ -73,6 +73,16 @@ def test_what_is_left_out_and_why():
     assert place_laser_frames([(1, 100.1)], far)[0].method == "straight"
 
 
+def test_a_laser_frame_at_a_dot_frames_own_time_is_not_at_the_ends():
+    """Equal times of a laser frame and a dot frame in the middle of the scan (a recording fault: review 1, track F3)
+    are no scan end: the frame is still left out (it has no time of its own between two dot frames), with its own
+    reason."""
+    dots = _dots(6)
+    got = place_laser_frames([(5, dots[2][1]), (3, 100.0 + 1.5 / 30)], dots)
+    assert got[0].T_wc is None and got[0].reason == "same_time", got[0]
+    assert got[1].method is not None  # its neighbour is placed as before
+
+
 def test_the_cubic_needs_evenly_spaced_neighbours():
     T = [_T([0, 0, 0.01 * k], [k, 0, 0]) for k in range(4)]
     even = [(0, 0.0, True, T[0]), (2, 1.0, True, T[1]), (4, 2.0, True, T[2]), (6, 3.0, True, T[3])]

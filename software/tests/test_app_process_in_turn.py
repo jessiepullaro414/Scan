@@ -227,6 +227,52 @@ def test_a_fuse_at_the_first_pass_poses_uses_the_laser_frames_it_used(sphere, tm
     assert sum(again["lasers"]["n_points_raw"].values()) == sum(first["lasers"]["n_points_raw"].values()) > 0
 
 
+def test_picked_by_motion_the_gap_limit_counts_recorded_frames(sphere, tmp_path):
+    """frame_max_gap counts recorded frames (pick_frames_by_motion's cap), so the laser frames' gap limit is
+    GAP_FACTOR times frame_max_gap recorded frames' interval, not dot frames' (review 1, pipeline F4): at 60 frames a
+    second in turn, half of what it was."""
+    from ohs.app.in_turn import GAP_FACTOR  # noqa: PLC0415
+
+    p = ProcessParams(frame_motion_deg=30.0, frame_max_gap=8, health=False)
+    rep = process_recording(sphere, tmp_path / "out", params=p)
+    assert rep["frames"]["selection"]["by"] == "motion"
+    rec = float(np.median(np.diff(RecordingReader(sphere).times())))
+    assert rec == pytest.approx(1 / 60, rel=0.02)
+    assert rep["frames_in_turn"]["placing"]["max_gap_s"] == pytest.approx(GAP_FACTOR * 8 * rec, rel=1e-6), \
+        rep["frames_in_turn"]["placing"]
+
+
+def _dot_interval(rec) -> float:
+    from ohs.app.in_turn import DOT_KINDS  # noqa: PLC0415
+
+    r = RecordingReader(rec)
+    kinds, t = r.kinds(), r.times()
+    return float(np.median(np.diff(t[np.asarray([i for i in range(len(r)) if kinds[i] in DOT_KINDS])])))
+
+
+def test_picked_by_motion_the_gap_limit_is_never_below_the_candidates_spacing(sphere, tmp_path):
+    """frame_max_gap 1 recorded frame is shorter than the spacing of the dot frames themselves (two recorded frames
+    in turn): the limit is then GAP_FACTOR times the dot frames' interval, as with the step rule (the floor)."""
+    from ohs.app.in_turn import GAP_FACTOR  # noqa: PLC0415
+
+    rep = process_recording(sphere, tmp_path / "out", params=ProcessParams(frame_motion_deg=30.0, frame_max_gap=1,
+                                                                            health=False))
+    assert rep["frames"]["selection"]["by"] == "motion" and rep["frames"]["step"] == 1
+    got = rep["frames_in_turn"]["placing"]["max_gap_s"]
+    assert got == GAP_FACTOR * _dot_interval(sphere) * 1, got
+    assert rep["frames_in_turn"]["laser_frames"]["left_out"].get("gap", 0) == 0
+
+
+def test_the_step_rules_gap_limit_is_as_before(sphere, tmp_path):
+    """The step rule's limit, bit for bit the formula it had: GAP_FACTOR * the dot frames' interval * the step."""
+    from ohs.app.in_turn import GAP_FACTOR  # noqa: PLC0415
+
+    rep = process_recording(sphere, tmp_path / "out", params=ProcessParams(max_frame_rate=10.0, health=False))
+    step = rep["frames"]["step"]
+    assert step == 3 and rep["frames"]["selection"]["by"] == "step"
+    assert rep["frames_in_turn"]["placing"]["max_gap_s"] == GAP_FACTOR * _dot_interval(sphere) * step
+
+
 def test_a_laser_frame_beside_a_lost_or_cut_dot_frame_is_left_out(sphere, tmp_path, monkeypatch):
     times = RecordingReader(sphere).times()
     # a cut over dot frame 12 only (half way to its neighbours)

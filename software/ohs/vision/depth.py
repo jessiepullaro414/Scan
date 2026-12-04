@@ -93,7 +93,7 @@ from __future__ import annotations
 
 import logging
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import cv2
 import numpy as np
@@ -383,6 +383,10 @@ class DepthEstimator:
         self.backend_note = "DepthParams.backend = \"cpu\""
         self.gpu_failure: str | None = None  # why the GPU matcher failed mid-run (not for small images)
         self.gpu_failed_device: str | None = None  # ... and the device it ran on
+        # True: when the GPU matcher fails, the CPU matcher that takes over averages with the flip (flip_average on;
+        # set by the processing pipeline where the CPU path would have it on: ohs.app.pipeline, "The CPU path's
+        # defaults")
+        self.flip_on_fallback = False
         # the matcher ("gpu" | "cpu") whose sigma model made the sigma compute_with_sigma last returned (SIGMA_MODELS)
         self.sigma_profile: str | None = None
         self._gpu = None
@@ -432,6 +436,8 @@ class DepthEstimator:
         if not quiet:
             self.gpu_failure = str(exc)
             self.gpu_failed_device = None if device is None else str(device)
+        if self.flip_on_fallback and not self.params.flip_average:
+            self.params = replace(self.params, flip_average=True)
         self._init_cpu()
 
     def _drop_gpu_if_too_small(self, left_r: np.ndarray) -> None:
@@ -534,6 +540,7 @@ class DepthEstimator:
                 return self._gpu.disparity(ml, mr, left_r, right_r), None
             except Exception as e:  # out of device memory, lost device, driver error: keep going on the CPU
                 self._gpu_failed(e)
+        p = self.params  # read again: a switch to the CPU just now may have turned the flip on (flip_on_fallback)
         raw = self._match(ml, mr)
         valid = (raw >= self.min_disparity * 16) & (raw <= self.max_disparity * 16)
         if p.flip_average:  # the same pair upside down: SGBM's paths then come from below (module docstring)

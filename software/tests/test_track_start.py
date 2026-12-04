@@ -288,3 +288,29 @@ def test_detail_mode_after_the_start_and_not_on_its_first_frame(monkeypatch, rul
         if rule == "window":
             assert pipe.start_report["median_strength"] == pytest.approx(3e-3) and not pipe.start_report["detail_mode"]
             assert main.restarted == k and probe.closed
+
+
+def test_the_window_rule_keeps_every_frame_of_a_start_longer_than_the_probe(monkeypatch):
+    """A start longer than DETAIL_PROBE_FRAMES with the window rule on a detailed part (review 1, pipeline F1): the
+    probe tracks the whole start, so when it takes over every frame of the start is registered and fused, and the
+    tracker does not go on as if it had lost the pose."""
+    d = np.full((400, 640), 300.0, np.float32)
+    k = P.DETAIL_PROBE_FRAMES + 2
+    pp = PipelineParams(scale=0.5, use_lasers=False, use_imu=False, start_frames=k, start_sweeps=0,
+                        start_detail="window")
+    with FramePipeline(nominal_calibration(), pp) as pipe:
+        pipe.tracker.close()
+        pipe.start_frames, pipe._start = k, []  # the decision itself does not depend on the model
+        main, probe = _Fake([None] + [1e-5] * (k - 1)), _Fake([None] + [1e-2] * (k - 1))
+        pipe.tracker = main
+        monkeypatch.setattr(P, "MarkerlessTracker", lambda *a, **kw: probe)
+        monkeypatch.setattr(pipe, "tracking_input", lambda depth: depth)
+        for i in range(k):
+            pipe._track_markerless(d, i * DT, {}, {})
+            pipe._held_now = None
+            pipe._trajectory.append((i * DT, np.eye(4), True))
+            if pipe._start_due:
+                pipe.finish_start()
+        assert pipe.tracker is probe and probe.detail_mode and main.closed
+        assert pipe.start_report["registered"] == k and probe.restarted == k, pipe.start_report
+        assert all(ok for _, _, ok in pipe._trajectory) and probe._n_lost == 0

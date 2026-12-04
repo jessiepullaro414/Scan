@@ -23,7 +23,8 @@ for the straight line at 30 and the cubic about half of that: VALIDATION.md "Dot
 
 :func:`place_laser_frames` decides for every laser frame whether it can be placed at all: the dot frames on both
 sides must have been processed and tracked and nothing may separate them (a cut interval, a frame lost between them,
-or a gap longer than ``max_gap_s``). Otherwise the frame is left out, with the reason.
+or a gap longer than ``max_gap_s``), and its time must not equal a dot frame's ("same_time"). Otherwise the frame is
+left out, with the reason.
 """
 from __future__ import annotations
 
@@ -37,8 +38,8 @@ from ohs.geometry import so3_exp, so3_log
 __all__ = ["PlacingParams", "Placed", "LEFT_OUT_REASONS", "pose_between", "place_laser_frames"]
 
 #: why a laser frame is left out: no dot frame on one side (the scan's ends), a neighbour not tracked, a cut between
-#: its neighbours, or a gap between them longer than ``max_gap_s``
-LEFT_OUT_REASONS = ("at_the_ends", "untracked", "cut", "gap")
+#: its neighbours, a gap between them longer than ``max_gap_s``, or its time equal to a dot frame's (a recording fault)
+LEFT_OUT_REASONS = ("at_the_ends", "untracked", "cut", "gap", "same_time")
 
 
 @dataclass(frozen=True)
@@ -119,8 +120,11 @@ def place_laser_frames(
         t = float(t)
         kb = int(np.searchsorted(dts, t, side="right"))  # the first dot frame after t
         ka = kb - 1
-        if ka < 0 or kb >= len(dots) or dts[ka] == t:
+        if ka < 0 or kb >= len(dots):
             out.append(Placed(int(index), t, None, None, "at_the_ends"))
+            continue
+        if dts[ka] == t:  # a dot frame's own time (a recording fault): no time of its own between two dot frames
+            out.append(Placed(int(index), t, None, None, "same_time"))
             continue
         if kb in brk:
             out.append(Placed(int(index), t, None, None, "cut"))

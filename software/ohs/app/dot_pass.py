@@ -107,6 +107,7 @@ DOT_LEFT_OUT = {
     "gap": "the positioned laser frames beside it are more than GAP_FACTOR usual gaps apart (refused laser frames between)",
     "cut": "a cut lies between the laser frames beside it",
     "untracked": "a laser frame beside it has no pose",
+    "same_time": "a laser frame has the same time as it (a recording fault): it has no time of its own between two",
 }
 
 
@@ -735,13 +736,14 @@ DOT_CAUSES = {
     "cut": "a cut lies between the laser frames beside it",
     "recording_gap": "the laser frames beside it are farther apart than the gap rule allows with no refused laser "
                      "frame between (frames the recording does not hold: mixed or dark frames, or a gap in time)",
+    "same_time": "a laser frame was recorded with the same time as it (a recording fault: duplicate times)",
 }
 
 
 def _cause(p: Placed, pos: DotPositions) -> str:
     """The cause of a dot frame left out (:data:`DOT_CAUSES`)."""
-    if p.reason == "cut":
-        return "cut"
+    if p.reason in ("cut", "same_time"):
+        return str(p.reason)
     good = [t for t, T in zip(pos.t, pos.T_wc) if T is not None]
     bad = [t for t, T in zip(pos.t, pos.T_wc) if T is None]
     lo = max((t for t in good if t < p.t), default=None)

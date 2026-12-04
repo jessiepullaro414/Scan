@@ -129,6 +129,10 @@ model, the single-model tracking of ``track_filter_px=0``, marker mode, fusing a
 ``tracking=False``) the ``None`` settings become what
 they were before (no flip, no guard, 3), so those results are as before. A report shows what was on in
 ``params.depth.flip_average`` and ``params.fusion`` (``velocity_max_accel``, ``raycast_weight_threshold``).
+When the GPU matcher fails mid-scan, the scan goes on with what this table gives the combination it is then in,
+for the settings left ``None``: with the Open3D tracking model the CPU path's (the flip from the failing frame on,
+the 2 px rule, the guard, the threshold 8), with the GPU tracking model the GPU path's, so nothing changes; the
+report's fallback entry says which (``defaults``, ``changed``; ``params`` keep what the scan started with).
 On the simulated scans (true calibration, last frame) the bracket went from 0.95 to 0.20 mm, the dark
 bracket from 167 to 42 mm and from 249 to 0.9 mm (two seeds), the speckled one from 23 to 5.4 mm, the
 0.5 mm plates from 36 and 50 to 5.7 mm, and the laser lines from 0.06-0.14 to under 0.02 mm off the mesh.
@@ -958,8 +962,9 @@ class FramePipeline:
             else:
                 depth = self.depth_estimator.compute(left_r, right_r)
             tim["depth"] = _ms(t0)
-            if self.depth_estimator.gpu_failure is not None:
-                self.gpu_fallbacks.setdefault("depth", self.depth_estimator.gpu_failure)
+            if self.depth_estimator.gpu_failure is not None and "depth" not in self.gpu_fallbacks:
+                self.gpu_fallbacks["depth"] = self.depth_estimator.gpu_failure
+                self._matcher_fell_back()
             if clip_plane is not None:
                 # the depth as the camera saw it stays for what judges the frame's depth as a whole: the
                 # fusion's gap guard (_fuse) and the laser points' depth check. What the clip leaves out
@@ -1028,6 +1033,9 @@ class FramePipeline:
         tim["total"] = _ms(t_start)
         if len(self.gpu_fallbacks) > n_fallbacks:  # a GPU stage failed on this frame: the rest runs on the CPU
             extra["gpu_fallback"] = dict(list(self.gpu_fallbacks.items())[n_fallbacks:])
+            if "depth" in extra["gpu_fallback"] and self._fallback_profile is not None:  # the defaults now in use
+                extra["gpu_fallback_profile"] = {"defaults": self._fallback_profile["defaults"],
+                                                 "changed": dict(self._fallback_profile["changed"])}
 
         self._n_frames += 1
         self._n_ok += int(track.ok)
@@ -1240,12 +1248,13 @@ class FramePipeline:
         main = self.tracker
         probe = self._probe
         self._probe_res = None
-        if self.params.start_detail == "window" and self._probe_left > 0:
+        # the window rule: the probe tracks the whole start, however long (it decides on all of its frames)
+        if self.params.start_detail == "window" and (self._probe_left > 0 or self._probe is not None):
             if self._probe is None:
                 self._probe = probe = MarkerlessTracker(self.K, self.image_size, self.track_fusion_params)
             res = self.tracker.track(d_track, None, t, R_prior)
             self._probe_res = self._probe.track(alt, None, t, R_prior)
-            self._probe_left -= 1
+            self._probe_left = max(self._probe_left - 1, 0)
             if not res.ok and self._probe_res.ok:  # the pose shown; which tracker goes on is decided at the end
                 res = self._probe_res
         elif self._probe_left > 0:
@@ -1372,12 +1381,27 @@ class FramePipeline:
             return replace(fp, velocity_max_accel=va, raycast_weight_threshold=wt)
 
         de = self.depth_estimator
-        cpu = (self.dual_model and getattr(self.tracker, "model_backend", None) == "open3d"
-               and de is not None and de.backend == "cpu")
+        open3d = self.dual_model and getattr(self.tracker, "model_backend", None) == "open3d"
+        cpu = open3d and de is not None and de.backend == "cpu"
+        # a GPU matcher that fails mid-scan (review 1, pipeline F2): the scan then runs with what this table gives the
+        # combination it is in, settings the user left None only. With the Open3D model that is the CPU path: the
+        # flip (DepthEstimator.flip_on_fallback, from the failing frame on) and its 2 px rule, the guard, the weight
+        # threshold 8 (_matcher_fell_back). With the GPU model the GPU path's settings, which it has: nothing changes
+        on_gpu = self.dual_model and de is not None and de.backend == "gpu"
+        self._fallback_defaults = None if not on_gpu else "processor" if open3d else "graphics card"
+        self._fallback_fusion: dict[str, float] = {}
+        self._fallback_profile: dict | None = None  # what the fallback did (process(): extra["gpu_fallback_profile"])
+        tf0 = self.track_fusion_params
+        if on_gpu and open3d:
+            if tf0.velocity_max_accel is None:
+                self._fallback_fusion["velocity_max_accel"] = VELOCITY_MAX_ACCEL
+            if tf0.raycast_weight_threshold is None and self.cpu_defaults_full:
+                self._fallback_fusion["raycast_weight_threshold"] = CPU_RAYCAST_WEIGHT_THRESHOLD
         if self.depth_params.flip_average is None:
             self.depth_params = replace(self.depth_params, flip_average=cpu and self.cpu_defaults_full)
             if de is not None:
                 de.params = self.depth_params
+                de.flip_on_fallback = on_gpu and open3d and self.cpu_defaults_full
         self.track_fusion_params = resolved(self.track_fusion_params, cpu)
         ttm = self.params.track_trunc_mult  # the Open3D tracking model's own truncation (PipelineParams)
         if ttm is not None and self.dual_model and getattr(self.tracker, "model_backend", None) == "open3d":
@@ -1402,6 +1426,31 @@ class FramePipeline:
             out = out.copy() if out is depth else out
             out[:b], out[-b:], out[:, :b], out[:, -b:] = 0.0, 0.0, 0.0, 0.0
         return out
+
+    def _matcher_fell_back(self) -> None:
+        """The GPU matcher failed in this frame (review 1, pipeline F2; :meth:`_resolve_tracking_defaults`): with
+        the Open3D tracking model the CPU path's defaults the user left None, from this frame on (the flip is
+        already on in the estimator): detail mode's 2 px rule, the velocity guard and the weight threshold 8. Both
+        are read anew every frame; the guard then starts as after a lost frame (its first velocity bounded by
+        VELOCITY_MAX_SPEED). Not with ``velocity_from_rest``: that would bound a moving scanner's velocity from rest
+        mid-scan, so the guard stays off then and the entry says so. With the GPU model nothing changes."""
+        if self._fallback_defaults is None:
+            return
+        changed: dict[str, Any] = {}
+        if self.depth_estimator.params.flip_average and not self.depth_params.flip_average:
+            self.detail_hole_px = int(round(DETAIL_HOLE_PX_FLIP_1280 * self.image_size[0] / NOMINAL_WIDTH))
+            changed.update(flip_average=True, detail_hole_px=self.detail_hole_px)
+        fields = dict(self._fallback_fusion)
+        if "velocity_max_accel" in fields and self.track_fusion_params.velocity_from_rest:
+            del fields["velocity_max_accel"]
+            changed["velocity_max_accel"] = "left off: velocity_from_rest would start it from rest mid-scan"
+        if fields:
+            self.track_fusion_params = replace(self.track_fusion_params, **fields)
+            for trk in (self.tracker, self._probe):
+                if trk is not None:
+                    trk.params = self.track_fusion_params
+            changed.update(fields)
+        self._fallback_profile = {"defaults": self._fallback_defaults, "changed": changed}
 
     def _end_probe(self) -> None:
         if self._probe is not None:

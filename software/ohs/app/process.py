@@ -85,8 +85,11 @@ stops the scan. With known poses there is no check (``path_check`` None).
   between two) and its points go into the same laser cloud. It is left out, and counted with the reason, when there
   is no dot frame on one side ("at_the_ends"), one of the two is not tracked ("untracked"), a cut lies between them or
   over it ("cut"), or they are more than ``GAP_FACTOR`` (2.5) times the usual gap apart ("gap"; the usual gap is the
-  recorded dot frames' median interval times the step, or times ``frame_max_gap`` when frames are picked by motion;
-  at given poses the step and the pick are the first pass's, and the laser frames are every step-th as there);
+  recorded dot frames' median interval times the step, or, when frames are picked by motion, ``frame_max_gap`` times
+  the median interval of all recorded frames (the pick's cap counts those) if that is longer (the floor at the step
+  rule's gap is ours, beyond review 1 F4: the picked frames are never closer than the dot frames themselves);
+  at given poses the step and the pick are the first pass's, and the laser frames are every step-th as there), or
+  its time equals a dot frame's ("same_time", a recording fault);
 * ``mixed`` and ``dark`` frames are left out of everything and counted.
 
 ``laser_trajectory.csv`` (the rows of ``trajectory.csv``) holds the placed poses of the laser frames used, and
@@ -406,24 +409,52 @@ def _frame_row(res: FrameResult) -> dict:
         row["n_laser"] = {k: int(len(v)) for k, v in res.laser_points.items()}
     if res.extra.get("gpu_fallback"):  # a GPU stage failed on this frame: from it on that stage ran on the CPU
         row["gpu_fallback"] = dict(res.extra["gpu_fallback"])
+        if res.extra.get("gpu_fallback_profile"):  # the defaults the depth matcher's switch left (review 1, F2)
+            row["gpu_fallback_profile"] = dict(res.extra["gpu_fallback_profile"])
     return row
 
 
-def fallback_entries(gpu_fallback: dict | None, frame: Any, gpu_dev: str | None) -> list[dict]:
+def fallback_entries(gpu_fallback: dict | None, frame: Any, gpu_dev: str | None,
+                     profile: dict | None = None) -> list[dict]:
     """The entries of ``report["params"]["compute"]["fallbacks"]`` for one frame: each GPU stage that failed on it
     (``FrameResult.extra["gpu_fallback"]``, stage -> reason; REVIEW F7), ``gpu_dev`` the depth matcher's lost device
-    (``DepthEstimator.gpu_failed_device``). A merge (:func:`ohs.align.merge.merge_scans`) saves the same, with its scan."""
-    return [{"frame": frame, "stage": stage,
-             "from": f"graphics card ({gpu_dev})" if stage == "depth" and gpu_dev else "graphics card",
-             "to": "processor", "reason": str(why)}
-            for stage, why in (gpu_fallback or {}).items()]
+    (``DepthEstimator.gpu_failed_device``). A merge (:func:`ohs.align.merge.merge_scans`) saves the same, with its scan.
+    ``profile`` (``FrameResult.extra["gpu_fallback_profile"]``, review 1 F2): whose defaults the scan went on with
+    (``"defaults"``: "processor" with the Open3D tracking model, "graphics card" with the GPU one) and what that
+    switched (``"changed"``, only when something was), in the depth entry."""
+    out = []
+    for stage, why in (gpu_fallback or {}).items():
+        fb = {"frame": frame, "stage": stage,
+              "from": f"graphics card ({gpu_dev})" if stage == "depth" and gpu_dev else "graphics card",
+              "to": "processor", "reason": str(why)}
+        if stage == "depth" and profile:
+            fb["defaults"] = str(profile["defaults"])
+            if profile.get("changed"):
+                fb["changed"] = dict(profile["changed"])
+        out.append(fb)
+    return out
 
 
 def matcher_fallback_warning(fb: dict) -> str:
     """The sentence for the user when the depth matcher fell back from the graphics card to the processor during
     the scan (an entry of ``report["params"]["compute"]["fallbacks"]`` with stage "depth"; REVIEW F7)."""
-    return (f"From frame {fb['frame']} the depth was computed on the processor: the graphics card's matcher failed "
+    said = (f"From frame {fb['frame']} the depth was computed on the processor: the graphics card's matcher failed "
             f"({fb['reason']}). Uncertainty figures after that frame use the processor matcher's noise model.")
+    ch = fb.get("changed") or {}
+    if fb.get("defaults") == "processor":
+        done = (["each pair was also matched upside down and averaged"] if ch.get("flip_average") else []) + \
+               (["the velocity guard was switched on"] if isinstance(ch.get("velocity_max_accel"), (int, float))
+                else []) + \
+               (["the tracking model's ray cast took surface seen 8 times"] if "raycast_weight_threshold" in ch else [])
+        if done:
+            said += (" From that frame the processor path's defaults were used: " + ", ".join(done) + ".")
+        if isinstance(ch.get("velocity_max_accel"), str):
+            said += " The velocity guard was left off (velocity_from_rest would start it from rest in mid-scan)."
+    elif fb.get("defaults") == "graphics card":
+        said += (" The scan went on with the processor matcher and the graphics card's tracking model, a combination "
+                 "whose defaults are those of the graphics-card path: no setting was changed (the processor path's "
+                 "flip average has not been measured with that model).")
+    return said
 
 
 def _pool_words(cap: dict, start: str) -> tuple[str, str]:
@@ -579,6 +610,8 @@ def process_recording(
         turn = {"dot_candidates": len(dot_cand), "laser_candidates": len(laser_pos),
                 "laser_fps": recorded_frame_rate(t_all[np.asarray(las_cand, dtype=np.int64)]),
                 "dot_interval_s": float(np.median(dt_dot)) if len(dt_dot) else None,
+                # every recorded frame's (the motion pick's cap counts these)
+                "recorded_interval_s": float(np.median(np.diff(t_all[np.asarray(list(span))]))) if len(span) > 1 else 0.0,
                 "left_out_kinds": {k: sum(1 for i in span if kinds[i] == k) for k in ("mixed", "dark")}}
         log.info("frames in turn: %d dot frames, %d laser frames, %d mixed and %d dark frames left out",
                  len(dot_cand), len(las_cand), turn["left_out_kinds"]["mixed"], turn["left_out_kinds"]["dark"])
@@ -762,8 +795,14 @@ def process_recording(
             # the usual gap between dot frames: the first pass's (at given poses its pick by motion and its rate cap
             # are not run again, but they made the gaps between the frames that have a pose)
             by_motion = selection.get("by") == "motion" or (selection.get("by") == "given poses" and why_not is None)
-            gap_steps = int(p.frame_max_gap) if by_motion else laser_step
-            max_gap_s = (GAP_FACTOR * turn["dot_interval_s"] * gap_steps if turn["dot_interval_s"] else math.inf)
+            dot_s = turn["dot_interval_s"]
+            max_gap_s = GAP_FACTOR * dot_s * laser_step if dot_s else math.inf  # the step rule, as before
+            if dot_s and by_motion:
+                # the pick's cap counts recorded frames (pick_frames_by_motion), not dot frames (review 1, pipeline
+                # F4). The floor, our addition beyond the finding: never below the step rule's limit, since the
+                # picked frames are never closer than the dot frames' own spacing (frame_max_gap 1 in turn would
+                # otherwise allow 1.25 dot-frame intervals, tighter than the step rule's 2.5 for the same frames)
+                max_gap_s = max(GAP_FACTOR * turn["recorded_interval_s"] * int(p.frame_max_gap), max_gap_s)
             own = None
             if dots:  # each laser frame at its own pose on the targets, or left out with the tracker's reason
                 own = {i: (T, why) for i, T, why in zip(dot_pos.index, dot_pos.T_wc, dot_pos.reason)}
@@ -986,7 +1025,8 @@ def process_recording(
         de = getattr(pipe, "depth_estimator", None)
         # ... and every GPU stage that failed during the scan, at the frame it failed on (REVIEW F7)
         gpu_dev = getattr(de, "gpu_failed_device", None)
-        fallbacks = [fb for r in rows for fb in fallback_entries(r.get("gpu_fallback"), r["index"], gpu_dev)]
+        fallbacks = [fb for r in rows for fb in fallback_entries(r.get("gpu_fallback"), r["index"], gpu_dev,
+                                                                 r.get("gpu_fallback_profile"))]
         report["params"]["compute"] = {
             "depth": getattr(de, "backend", None), "depth_device": getattr(de, "device", None),
             "tracking_model": getattr(pipe, "model_backend", None), "tracking_device": getattr(pipe, "model_device", None),
