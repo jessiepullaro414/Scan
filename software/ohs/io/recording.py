@@ -219,13 +219,27 @@ class RecordingWriter:
                 self.error = exc
             self._n_failed += 1
             log.error("frame %s not recorded: %s", row[0], exc)
-            if self._failed_fh is None:
-                self._failed_fh = open(self.path / "frames_failed.csv", "w", newline="", encoding="utf-8")
-                self._failed_w = csv.writer(self._failed_fh)
-                self._failed_w.writerow(["index", "t_host", "file"] + (["kind"] if self._kinds is not None else [])
-                                        + ["error"])
-            self._failed_w.writerow([*row, str(exc)])
-            self._failed_fh.flush()
+            try:  # on a full disk this may fail too: the frame stays counted, the next rows go on
+                if self._failed_fh is None:
+                    fh = open(self.path / "frames_failed.csv", "w", newline="", encoding="utf-8")
+                    self._failed_fh, self._failed_w = fh, csv.writer(fh)
+                    self._failed_w.writerow(["index", "t_host", "file"] + (["kind"] if self._kinds is not None else [])
+                                            + ["error"])
+                self._failed_w.writerow([*row, str(exc)])
+                self._failed_fh.flush()
+            except Exception as e:  # noqa: BLE001  (logged; close() still reports the frame write's error)
+                log.error("frame %s: frames_failed.csv could not be written either: %s", row[0], e)
+
+    @property
+    def n_handed(self) -> int:
+        """Frames handed to :meth:`write_frame` and queued (``meta.json`` ``n_frames`` at close)."""
+        return self._n
+
+    @property
+    def n_failed(self) -> int:
+        """Frames whose file could not be written so far (found as their writes finish; all of them after
+        :meth:`close`)."""
+        return self._n_failed
 
     def _flush_now_and_then(self) -> None:
         """Flush the CSV files about once a second (no fsync), so a crash loses little. Hold ``self._lock``."""
@@ -299,20 +313,34 @@ class RecordingWriter:
                 time.sleep(0.02)
 
     def close(self) -> None:
+        """Finish the PNG writes, close the files and write ``meta.json`` (last). Every step runs even when
+        one before it failed; then the first error is raised (a failed frame write's first)."""
         if self._closed:
             return
         self._closed = True
-        self._pool.shutdown(wait=True)
-        with self._lock:
-            self._write_done_rows()  # all are done now
+        errors: list[BaseException] = []
+
+        def step(fn) -> None:
+            try:
+                fn()
+            except Exception as e:  # noqa: BLE001  (raised after the folder is closed)
+                log.error("closing the recording %s: %s", self.path, e)
+                errors.append(e)
+
+        def done_rows() -> None:
+            with self._lock:
+                self._write_done_rows()  # all are done now
+
+        step(lambda: self._pool.shutdown(wait=True))
+        step(done_rows)
         if self.error is not None:
             log.error("frame write failed: %s", self.error)
         for fh in (self._frames, self._imu, self._events):
-            fh.close()
+            step(fh.close)
         if self._gt_poses is not None:
-            self._gt_file.close()
+            step(self._gt_file.close)
         if self._failed_fh is not None:
-            self._failed_fh.close()
+            step(self._failed_fh.close)
         self.meta["n_frames"] = self._n
         if self._kinds is not None:  # every frame handed to the writer, as n_frames
             self.meta["frame_kinds"] = dict(sorted(self._kinds.items()))
@@ -323,9 +351,14 @@ class RecordingWriter:
             t = self._temps
             self.meta["temperature_c"] = {"first": round(t[0], 2), "last": round(t[-1], 2), "min": round(min(t), 2),
                                           "max": round(max(t), 2), "n": len(t)}
+        if self.error is not None or errors:
+            try:
+                self._write_meta()
+            except Exception as e:  # noqa: BLE001  (an earlier error is the one raised)
+                log.error("recording %s: meta.json could not be written: %s", self.path, e)
+                errors.append(e)
+            raise self.error if self.error is not None else errors[0]  # after the folder is closed: it stays readable
         self._write_meta()
-        if self.error is not None:  # raised after the folder is closed, so it stays readable
-            raise self.error
 
     def __enter__(self) -> "RecordingWriter":
         return self

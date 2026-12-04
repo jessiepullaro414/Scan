@@ -87,6 +87,9 @@ SLIDE_HINT = "Flat surface: the scanner may slide. Keep an edge, a crease or a h
 TURN_HINT = "Round or symmetric shape: the scanner may turn around it. Keep other shapes in view, or add AprilTags"
 WEAK_HINT_WINDOW = 6  # the weak-direction hint shows when WEAK_HINT_MIN of the last WEAK_HINT_WINDOW
 WEAK_HINT_MIN = 4  # frames have it, and goes when fewer do: it doesn't flicker as features come and go
+#: said once (a notice) when a frame of the scan could not be written: the scan goes on
+WRITE_FAILED_TEXT = ("Frames are not being saved: the disk may be full or unplugged. Check the disk. The scan goes on; "
+                     "Stop keeps the frames saved so far.")
 
 LOST_HINTS = {
     "no_depth": "No depth: hold the scanner 200-350 mm from the surface (dark or shiny parts need matte spray)",
@@ -224,6 +227,7 @@ class ScanSession:
         # the request (it runs in a device thread): the studio stops the scan in its own thread
         self._on_record_stopped = on_record_stopped
         self._record_stop_told = False
+        self._write_fail_told = False  # the user was told that frames are not being written (once)
         self._has_emitters = bool(has_emitters)
         self.params = PipelineProcessor(calib, cfg, mode, use_imu=self.use_imu, use_lasers=self.use_lasers).params()
         self.depth_range = (float(cfg.live.depth_min_mm), float(cfg.live.depth_max_mm))
@@ -249,6 +253,10 @@ class ScanSession:
         self._t_first_rec: float | None = None
         self._t_last_rec: float | None = None
         self._t_last_frame: float | None = None
+        self._last_rec_index: int | None = None  # the camera's index of the last recorded frame (None: not recording)
+        self.camera_skipped = 0  # frames the camera skipped between two recorded frames
+        # a live camera: the studio's meta has "replay_of" for a recording read from disk (replay, simulator)
+        self._live_camera = "replay_of" not in self.meta and self.meta.get("device", "camera") == "camera"
         self._active_s = 0.0
         self._t_active: float | None = None
         self._cuts: list[tuple[float, float]] = []
@@ -317,6 +325,7 @@ class ScanSession:
         s = dict(self._stats)
         s["fps_pipeline"] = round(self.proc_rate.value(), 2)
         s["dropped_frames"] = int(self._slot.dropped)
+        s["camera_skipped"] = int(self.camera_skipped)
         s["gpu_fallback"] = self._gpu_fallback
         return s
 
@@ -462,14 +471,16 @@ class ScanSession:
         for w in (self._preview_worker, self._mesh_worker):
             if w is not None:
                 w.close(timeout=5.0)
-        summary: dict = {"n_frames": int(self.n_recorded), "duration_s": 0.0, "error": None}
+        summary: dict = {"n_frames": int(self.n_recorded), "duration_s": 0.0, "error": None,
+                         "frames_not_written": 0, "camera_skipped": int(self.camera_skipped)}
         if rec is not None:
             s = safe_call("closing the recording", lambda: rec.close(
                 mode=self.mode, live_stats={"processed": self.n_processed, "tracked": self.n_tracked,
                                             "lost": self.n_lost, "laser_points": self._laser_total},
                 cuts=[list(c) for c in self._cuts], active_s=round(self._active_s, 3)))
-            if s:
-                summary.update(n_frames=int(s["n_frames"]), duration_s=float(s["duration_s"]), error=s["error"])
+            if s:  # the frames that could not be written are not counted as recorded
+                summary.update(n_frames=int(s.get("n_written", s["n_frames"])), duration_s=float(s["duration_s"]),
+                               error=s["error"], frames_not_written=int(s.get("n_failed", 0)))
         summary["elapsed_s"] = round(self._active_s, 3)
         summary["thumbnail"] = safe_call("writing the thumbnail", self._write_thumbnail)
         # release the rewind buffer and the last mesh (up to a few hundred MB on long scans)
@@ -503,6 +514,7 @@ class ScanSession:
     # ------------------------------------------------------------------ inputs (device threads)
     def on_frame(self, frame: Any, t_recv: float) -> None:
         tell = None
+        write_failed = False
         with self._lock:
             self._t_last_frame = float(frame.t_host)
             recorded = self._state == "scanning" and self._recorder is not None
@@ -517,6 +529,20 @@ class ScanSession:
                 if self._t_first_rec is None:
                     self._t_first_rec = float(frame.t_host)
                 self._t_last_rec = float(frame.t_host)
+                # frames the camera skipped (it keeps only the newest): between two recorded frames only, and only
+                # from a live camera (a replay or the simulator gives the indices it was recorded with, gaps and all)
+                idx = int(frame.index)
+                if self._live_camera and self._last_rec_index is not None and idx > self._last_rec_index + 1:
+                    self.camera_skipped += idx - self._last_rec_index - 1
+                self._last_rec_index = idx
+            else:
+                self._last_rec_index = None
+            if (self._recorder is not None and not self._write_fail_told
+                    and getattr(self._recorder, "n_failed", 0)):  # a full or unplugged disk: say it once, go on
+                self._write_fail_told = write_failed = True
+        if write_failed:
+            log.error("scan %s: frames of %s could not be written", self.scan_id, self.rec_dir)
+            safe_call("telling that frames are not being saved", lambda: self._notify("error", WRITE_FAILED_TEXT))
         if tell is not None and self._on_record_stopped is not None:
             safe_call("asking to stop the scan", lambda: self._on_record_stopped(self.scan_id, tell))
         if self._state in ("starting", "scanning", "paused"):

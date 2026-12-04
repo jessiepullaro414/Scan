@@ -530,9 +530,9 @@ def _report_session(res: Any, what: str) -> int:
     if res.error:
         print(f"ohs: error: {res.error}", file=sys.stderr, flush=True)
         rc = 1
+    st = res.stats
     if res.recording is not None and res.n_frames > 0:
         _say(f"Recorded {res.n_frames} frames ({res.duration_s:.1f} s) to {res.recording}")
-        st = res.stats
         if st.get("camera_index_gaps"):
             _say(f"  note: the camera skipped {st['camera_index_gaps']} frames (CPU or USB too slow?)")
         if "live_tracked" in st:
@@ -540,6 +540,8 @@ def _report_session(res: Any, what: str) -> int:
                  f"{st['live_laser_points']} laser points")
     elif not res.error:
         _say("Nothing was recorded.")
+    if res.recording is not None and st.get("frames_not_written"):  # not counted as recorded above
+        _say(f"  {st['frames_not_written']} frames could not be written (the disk may be full or unplugged)")
     if res.interrupted:
         _say(f"{what} interrupted; the recording was closed properly.")
         rc = 130

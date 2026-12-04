@@ -98,6 +98,69 @@ def test_a_cut_meta_json_does_not_stop_the_reader(tmp_path, caplog):
     assert r.meta == {} and not r.meta_damaged
 
 
+class _FullDiskFile:
+    """A file whose every write fails as on a full disk (errno 28)."""
+
+    def write(self, s):
+        raise OSError(28, "No space left on device")
+
+    def flush(self):
+        raise OSError(28, "No space left on device")
+
+    def close(self):
+        pass
+
+
+@pytest.mark.parametrize("found_in", ["write_frame", "close"])
+def test_a_failed_frames_failed_csv_write_keeps_the_frames_bookkeeping(tmp_path, monkeypatch, found_in):
+    """Review 1 F4: frames_failed.csv can not be written either (a full disk). The frame after the failed one is
+    still written and listed, the failed one counted, and close() writes meta.json before it raises."""
+    import time as _time
+    from pathlib import Path as _Path
+
+    real_open = open
+
+    def fake_open(path, *a, **kw):
+        if _Path(path).name == "frames_failed.csv":
+            return _FullDiskFile()
+        return real_open(path, *a, **kw)
+
+    monkeypatch.setattr(rec_mod, "open", fake_open, raising=False)
+    frames = _frames()[:4]
+    bad = {1} if found_in == "write_frame" else {3}
+    _fail_frames(monkeypatch, bad)
+    w = RecordingWriter(tmp_path / "rec", source="sim", workers=2)
+    for f in frames:
+        w.write_frame(f)  # never raises: the failure is kept for close()
+        _time.sleep(0.2)  # the PNG is written (or failed) before the next frame comes
+    with pytest.raises(OSError):
+        w.close()
+    monkeypatch.undo()
+    r = RecordingReader(tmp_path / "rec")
+    assert list(r.indices) == [f.index for f in frames if f.index not in bad]
+    assert r.meta["n_frames"] == 4 and r.meta["incomplete"] is True and r.meta["n_frames_failed"] == 1
+    assert w.n_failed == 1
+
+
+def test_close_runs_every_step_when_one_fails(tmp_path):
+    """Review 1 F4: a file that can not be closed (a full disk) does not stop the others or meta.json."""
+    w = RecordingWriter(tmp_path / "rec", source="sim", workers=2)
+    for f in _frames():
+        w.write_frame(f)
+    real_close = w._frames.close
+
+    def failing_close():
+        real_close()
+        raise OSError(28, "No space left on device")
+
+    w._frames.close = failing_close
+    with pytest.raises(OSError, match="No space"):
+        w.close()
+    assert w._imu.closed and w._events.closed
+    r = RecordingReader(tmp_path / "rec")
+    assert r.meta["n_frames"] == N and len(r) == N
+
+
 def test_an_interrupted_meta_write_leaves_the_old_meta_whole(tmp_path, monkeypatch):
     """As if the program stopped after the temporary file was written and before it replaced meta.json."""
     w = RecordingWriter(tmp_path / "rec", source="sim")

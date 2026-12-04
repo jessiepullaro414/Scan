@@ -788,6 +788,284 @@ def test_recorder_backlog_counts_waiting_frames_and_warns_once(tmp_path, monkeyp
     assert s["n_frames"] == 30 and rec.backlog == 0
 
 
+def _wrap_stop_recording(monkeypatch, marker: str = "<<stop_recording>>") -> None:
+    """Print ``marker`` when the session starts to stop its recording (to tell what was said before)."""
+    real = live.LiveSession.stop_recording
+
+    def stop_recording(self, **meta):
+        print(marker, flush=True)
+        return real(self, **meta)
+
+    monkeypatch.setattr(live.LiveSession, "stop_recording", stop_recording)
+
+
+def test_recorder_counts_failed_frame_writes(tmp_path, monkeypatch):
+    """Review 1 F1: the recorder says how many frame writes failed while it records, and its summary too."""
+    monkeypatch.setattr(cv2, "imwrite", lambda *a, **k: False)
+    rec = live.Recorder(tmp_path / "r")
+    img = np.zeros((8, 8), np.uint8)
+    assert rec.n_failed == 0
+    for i in range(6):
+        rec.put_frame(StereoFrame(i, 10.0 + i / 30, img, img))
+        time.sleep(0.05)
+    _wait_for(lambda: rec.n_failed > 0, 5.0)  # known before close
+    s = rec.close()
+    assert rec.n_failed == 6 and s["n_failed"] == 6 and s["error"] is not None
+
+
+def test_record_warns_at_once_when_frames_can_not_be_written(tmp_path, monkeypatch, capsys):
+    """Review 1 F1: a full or unplugged disk is said while recording (once), not only at the end; the summary says
+    how many frames could not be written and does not count them as recorded. The recording is not stopped."""
+    monkeypatch.setattr(cv2, "imwrite", lambda *a, **k: False)
+    _devices(monkeypatch, FakeCamera(fps=60))
+    _wrap_stop_recording(monkeypatch)
+    out = tmp_path / "rec"
+    rc = cli.main(["record", str(out), "--no-pico", "--no-gui", "--start-now", "--seconds", "1.5"])
+    assert rc == 1  # the write error is reported at the end as before
+    outp = capsys.readouterr().out
+    lines = outp.splitlines()
+    warn = [i for i, ln in enumerate(lines) if ln.startswith("warning:") and "not being saved" in ln]
+    assert len(warn) == 1, outp  # once
+    assert warn[0] < lines.index("<<stop_recording>>"), outp  # while recording
+    meta = RecordingReader(out).meta
+    assert meta["n_frames_failed"] == meta["n_frames"] > 30  # it went on recording (warn only)
+    assert "could not be written" in outp and "Recorded" not in outp
+
+
+def test_ctrl_c_during_a_normal_stop_does_not_cut_the_recording(tmp_path, monkeypatch, capsys):
+    """Review 1 F2: a Ctrl-C while a stop by the trigger, SPACE, q or a limit closes the recording is ignored, as
+    during the clean-up after Ctrl-C."""
+    import signal
+
+    _devices(monkeypatch, FakeCamera(fps=60))
+    real_close = live.Recorder.close
+
+    def close(self, **meta):
+        signal.raise_signal(signal.SIGINT)
+        return real_close(self, **meta)
+
+    monkeypatch.setattr(live.Recorder, "close", close)
+    out = tmp_path / "rec"
+    cli.main(["record", str(out), "--no-pico", "--no-gui", "--start-now", "--max-frames", "6"])
+    r = RecordingReader(out)
+    assert r.meta["n_frames"] == 6 and len(r) == 6
+    assert "Recorded 6 frames" in capsys.readouterr().out
+
+
+def test_imu_history_is_recorded_before_newer_samples(tmp_path):
+    """Review 1 F5: the samples from just before the start go to the recording before any newer batch, and once."""
+    from ohs.app.config import Config
+    from ohs.io.recording import RecordingReader as Reader
+    from ohs.types import ImuSample
+
+    def sample(t: float) -> ImuSample:
+        return ImuSample(t, t, np.zeros(3), np.array([0.0, 0.0, 9.81]))
+
+    s = live.LiveSession(Config(), FakeCamera(), gui=False, echo=lambda m: None)
+    s._on_imu([sample(100.0 + k / 100) for k in range(50)])  # history: 100.00 .. 100.49
+    s._last_frame_t = 100.49
+    real_put = live.Recorder.put_imu
+    first = {"done": False}
+
+    def put_imu(rec, samples):
+        if not first["done"]:  # the history: a newer batch arrives from the Pico thread meanwhile
+            first["done"] = True
+            th = threading.Thread(target=s._on_imu, args=([sample(101.0)],), daemon=True)
+            th.start()
+            th.join(0.3)
+        real_put(rec, samples)
+
+    live.Recorder.put_imu = put_imu
+    try:
+        s.start_recording(tmp_path / "r", meta={})
+        time.sleep(0.4)
+        s.stop_recording()
+    finally:
+        live.Recorder.put_imu = real_put
+    t = Reader(tmp_path / "r").imu_arrays()["t_host"]
+    assert len(t) == 51 and np.all(np.diff(t) > 0), t
+
+
+def test_preview_swap_key_says_the_value_to_configure(tmp_path):
+    """Review 1 F6: with camera.swap_lr already true, the 's' key's advice is to set it false."""
+    from ohs.app.config import Config
+
+    for configured, advice in ((False, "camera.swap_lr = true"), (True, "camera.swap_lr = false")):
+        cfg = Config()
+        cfg.camera.swap_lr = configured
+        said: list[str] = []
+        s = live.PreviewSession(cfg, FakeCamera(), gui=False, echo=said.append)
+        s.proc = live.PreviewProcessor(None, 0.5)
+        assert s.on_key(ord("s"))
+        assert advice in s.flash_text() and advice in said[-1]
+
+
+class _GapsBeforeTheStart(FakeCamera):
+    """Indices 0, 10, 20, 30, 40 (the camera skipped 9 frames each time) for the first 5 frames, then 100, 101, ..."""
+
+    def read(self, timeout: float = 1.0) -> StereoFrame:
+        f = super().read(timeout)
+        k = self.n_read
+        return StereoFrame(10 * (k - 1) if k <= 5 else 94 + k, f.t_host, f.left, f.right)
+
+
+def test_camera_gaps_before_the_recording_are_not_counted(tmp_path, monkeypatch, capsys):
+    """Review 1 F7: only frames the camera skipped between two recorded frames are said."""
+    cam = _GapsBeforeTheStart(fps=60)
+    _devices(monkeypatch, cam)
+    real_begin = live.RecordSession.begin
+
+    def begin(self) -> None:
+        _wait_for(lambda: cam.n_read >= 7)  # the gaps are read before the recording starts
+        real_begin(self)
+
+    monkeypatch.setattr(live.RecordSession, "begin", begin)
+    out = tmp_path / "rec"
+    rc = cli.main(["record", str(out), "--no-pico", "--no-gui", "--start-now", "--max-frames", "10"])
+    assert rc == 0
+    r = RecordingReader(out)
+    assert len(r) == 10 and np.all(np.diff(r.indices) == 1)
+    assert "skipped" not in capsys.readouterr().out
+
+
+def test_a_replayed_recording_with_gaps_is_not_said_to_skip_frames(tmp_path, capsys):
+    """Review 1 F7, second review: a replay re-emits the recorded indices; their gaps are not the camera's."""
+    from ohs.io.recording import RecordingWriter
+
+    rng = np.random.default_rng(3)
+    src = tmp_path / "src"
+    with RecordingWriter(src, source="camera") as w:
+        for k in range(12):  # indices 0, 3, 6, ...: the recording has gaps
+            img = rng.integers(0, 255, (100, 160), dtype=np.uint8)
+            w.write_frame(StereoFrame(3 * k, 10.0 + k / 20, img, img))
+    out = tmp_path / "rec"
+    rc = cli.main(["record", str(out), "--replay", str(src), "--no-gui"])
+    assert rc == 0
+    outp = capsys.readouterr().out
+    assert "Recorded" in outp and "skipped" not in outp, outp
+
+
+class _QueueCamera(FakeCamera):
+    """Delivers exactly the frames put in :attr:`q` (indices chosen by the test)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        import queue as _queue
+
+        self.q: _queue.Queue = _queue.Queue()
+
+    def read(self, timeout: float = 1.0) -> StereoFrame:
+        import queue as _queue
+
+        try:
+            i = self.q.get(timeout=min(timeout, 0.1))
+        except _queue.Empty:
+            raise TimeoutError("no frame") from None
+        return StereoFrame(i, time.perf_counter(), self._left, self._right)
+
+
+def test_camera_gaps_are_not_counted_across_two_recordings(tmp_path):
+    """Review 1 F7, second review: a recording that starts right after another one does not count the indices
+    between the last frame of the one and the first of the next as skipped."""
+    from ohs.app.config import Config
+
+    cam = _QueueCamera()
+    s = live.LiveSession(Config(), cam, gui=False, echo=lambda m: None)
+    cam.open()
+    th = threading.Thread(target=s._capture_loop, daemon=True)
+    th.start()
+    try:
+        s.start_recording(tmp_path / "a", meta={})
+        for k, i in enumerate((0, 1)):
+            cam.q.put(i)
+            _wait_for(lambda: s.n_recorded == k + 1)
+        s.stop_recording()
+        s.start_recording(tmp_path / "b", meta={})  # no frame in between
+        for k, i in enumerate((5, 6)):
+            cam.q.put(i)
+            _wait_for(lambda: s.n_recorded == k + 1)
+        s.stop_recording()
+    finally:
+        s._stop.set()
+        th.join(5)
+    assert s.n_index_gaps == 0
+
+
+def test_a_frame_that_fails_before_its_write_counts_as_not_written(tmp_path, monkeypatch):
+    """Review 1 F1, second review: a frame whose write_frame itself raises is counted as not written."""
+
+    class Broken(StereoFrame):
+        def to_sbs(self):
+            raise ValueError("cannot build the side-by-side picture")
+
+    rec = live.Recorder(tmp_path / "r")
+    img = np.zeros((8, 8), np.uint8)
+    rec.put_frame(StereoFrame(0, 10.0, img, img))
+    rec.put_frame(Broken(1, 10.1, img, img))
+    _wait_for(lambda: rec.n_failed == 1, 5.0)  # known while recording
+    rec.put_frame(StereoFrame(2, 10.2, img, img))
+    s = rec.close()
+    assert s["n_failed"] == 1 and s["n_written"] == 2 and s["error"] is not None
+    assert len(RecordingReader(tmp_path / "r")) == 2
+
+
+def test_record_warns_once_when_frames_fail_before_their_write(tmp_path, monkeypatch, capsys):
+    """Review 1 F1, second review: the same one warning, and the frames are not counted as recorded."""
+
+    def broken(self):
+        raise ValueError("cannot build the side-by-side picture")
+
+    monkeypatch.setattr(StereoFrame, "to_sbs", broken)
+    _devices(monkeypatch, FakeCamera(fps=60))
+    _wrap_stop_recording(monkeypatch)
+    rc = cli.main(["record", str(tmp_path / "rec"), "--no-pico", "--no-gui", "--start-now", "--seconds", "1.0"])
+    assert rc == 1
+    outp = capsys.readouterr().out
+    lines = outp.splitlines()
+    warn = [i for i, ln in enumerate(lines) if ln.startswith("warning:") and "not being saved" in ln]
+    assert len(warn) == 1 and warn[0] < lines.index("<<stop_recording>>"), outp
+    assert "could not be written" in outp and "Recorded" not in outp, outp
+
+
+def test_an_imu_batch_that_arrives_during_the_start_is_recorded_once(tmp_path):
+    """Review 1 F5, second review: a batch kept in the recent history just before the start copies it, and handed
+    to the recording just after, is in imu.csv once."""
+    import collections
+
+    from ohs.app.config import Config
+    from ohs.types import ImuSample
+
+    def sample(t: float) -> ImuSample:
+        return ImuSample(t, t, np.zeros(3), np.array([0.0, 0.0, 9.81]))
+
+    s = live.LiveSession(Config(), FakeCamera(), gui=False, echo=lambda m: None)
+    s._on_imu([sample(100.0 + k / 100) for k in range(50)])
+    s._last_frame_t = 100.49
+    extended, go = threading.Event(), threading.Event()
+    gate = {"armed": False}
+
+    class SlowDeque(collections.deque):
+        def extend(self, items):  # kept, then the thread is late handing the batch on
+            super().extend(items)
+            if gate["armed"]:
+                gate["armed"] = False
+                extended.set()
+                go.wait(1.0)
+
+    s._imu_recent = SlowDeque(s._imu_recent, maxlen=4096)
+    gate["armed"] = True
+    th = threading.Thread(target=s._on_imu, args=([sample(100.5)],), daemon=True)
+    th.start()
+    assert extended.wait(2.0)
+    s.start_recording(tmp_path / "r", meta={})
+    go.set()
+    th.join(5)
+    time.sleep(0.2)
+    s.stop_recording()
+    t = RecordingReader(tmp_path / "r").imu_arrays()["t_host"]
+    assert list(t).count(100.5) == 1 and len(t) == 51, t
+
+
 def test_drawing_helpers():
     d = np.zeros((40, 60), np.float32)
     d[10:30, 10:50] = np.linspace(150, 450, 40)[None, :]

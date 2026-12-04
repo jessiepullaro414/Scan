@@ -94,6 +94,9 @@ FONT = cv2.FONT_HERSHEY_SIMPLEX
 _COLORMAP = getattr(cv2, "COLORMAP_TURBO", cv2.COLORMAP_JET)
 
 IMU_HISTORY_S = 1.0  # IMU samples recorded / given to the pipeline from just before the start
+#: said once while recording when a frame's file could not be written (the recording goes on)
+WRITE_FAILED_TEXT = ("frames are not being saved: the disk may be full or unplugged. Check the disk; the recording "
+                     "goes on.")
 REPLAY_IMU_LOOKAHEAD_S = 0.05
 
 
@@ -412,6 +415,7 @@ class Recorder:
         self.t_first: float | None = None
         self.t_last: float | None = None
         self.error: BaseException | None = None
+        self._n_raised = 0  # frames whose write_frame raised before the writer took them
         self._n_put = 0  # frames put (camera side) / handed to the writer (recorder thread), for backlog
         self._n_taken = 0
         self._backlog_warned = False
@@ -475,6 +479,13 @@ class Recorder:
         return max(0, self._n_put - self._n_taken) + self.writer.backlog
 
     @property
+    def n_failed(self) -> int:
+        """Frames not written, known while recording: those whose file could not be written (a full or unplugged
+        disk; each is found when its write ends, and is among :attr:`n_frames`, handed to the writer) and those that
+        failed before reaching the writer (not among :attr:`n_frames`)."""
+        return self.writer.n_failed + self._n_raised
+
+    @property
     def held_bytes(self) -> int:
         """Bytes of the frames taken and not yet handed to the PNG writer (what the budget bounds)."""
         return self._held_bytes
@@ -493,16 +504,21 @@ class Recorder:
             kind, x = item
             try:
                 if kind == "f":
+                    n0 = self.writer.n_handed
                     try:
                         self.writer.write_frame(x)  # waits while the writer has too many frames in flight
+                    except Exception:
+                        if self.writer.n_handed == n0:  # it never reached the writer: not written
+                            self._n_raised += 1
+                        else:  # handed to the writer (its file is counted there if it fails)
+                            self._count_frame(x)
+                        raise
                     finally:
                         self._n_taken += 1
                         with self._held_lock:
                             _, nb = self._held.popleft()
                             self._held_bytes -= nb
-                    self.n_frames += 1
-                    self.t_first = x.t_host if self.t_first is None else self.t_first
-                    self.t_last = x.t_host
+                    self._count_frame(x)
                 elif kind == "s":  # the stop at the budget: every frame taken before is with the writer now
                     self.writer.update_meta(recording_stopped=x)
                     self.writer.write_event(Event(x["t_host"], "recorder",
@@ -520,13 +536,21 @@ class Recorder:
                     log.exception("writing to %s failed", self.path)
                 self.error = e
 
+    def _count_frame(self, frame: StereoFrame) -> None:
+        self.n_frames += 1
+        self.t_first = frame.t_host if self.t_first is None else self.t_first
+        self.t_last = frame.t_host
+
     def summary(self) -> dict:
+        """``n_frames``: handed to the writer; ``n_written``: of those, the frames whose file was written;
+        ``n_failed``: frames not written (their file failed, or they failed before reaching the writer)."""
         dur = 0.0 if self.t_first is None or self.t_last is None else self.t_last - self.t_first
         err = None if self.error is None else str(self.error)
         if self.stopped is not None:  # after a write error's text, never instead of it
             err = self.stopped if err is None else f"{err}; {self.stopped}"
         return {"path": self.path, "n_frames": self.n_frames, "n_imu": self.n_imu, "n_events": self.n_events,
-                "duration_s": dur, "error": err, "stopped": self.stopped, "n_refused": self.n_refused}
+                "duration_s": dur, "error": err, "stopped": self.stopped, "n_refused": self.n_refused,
+                "n_failed": self.n_failed, "n_written": self.n_frames - self.writer.n_failed}
 
     def close(self, **meta: Any) -> dict:
         """Write everything still queued, update ``meta.json`` and close the folder."""
@@ -545,7 +569,7 @@ class Recorder:
         except Exception as e:  # a failed frame write, reported in the summary
             if self.error is None:
                 self.error = e
-            s = self.summary()
+        s = self.summary()  # with every failed frame write counted (the writer knows them all once closed)
         log.info("recording %s: %d frames, %d IMU samples, %.1f s", self.path, s["n_frames"], s["n_imu"], s["duration_s"])
         return s
 
@@ -629,6 +653,7 @@ class LiveSession:
         self._rec_lock = threading.Lock()
         self._rec: Recorder | None = None
         self._rec_stop_posted: Recorder | None = None  # the recorder whose stop at its budget was told to the main thread
+        self._rec_fail_posted: Recorder | None = None  # the recorder whose failed frame writes were told (once)
         self._continuous = False
         self._n_recorded = 0
         self._rec_t0: float | None = None
@@ -798,10 +823,11 @@ class LiveSession:
             self._rec = rec
             self._continuous = bool(continuous)
             self._n_recorded = 0
-            history = list(self._imu_recent)
-        if continuous and history:
-            t_ref = self._last_frame_t if self._last_frame_t is not None else history[-1].t_host
-            rec.put_imu([s for s in history if s.t_host >= t_ref - IMU_HISTORY_S])
+            self._last_index = None  # no gap is counted across two recordings
+            history = list(self._imu_recent)  # _on_imu extends it under this lock too
+            if continuous and history:  # in the lock: before any newer batch (_on_imu), and not besides it
+                t_ref = self._last_frame_t if self._last_frame_t is not None else history[-1].t_host
+                rec.put_imu([s for s in history if s.t_host >= t_ref - IMU_HISTORY_S])  # never blocks
         self._rec_t0 = now
         self.result.recording = rec.path
         log.info("recording to %s (%s)", rec.path, "continuous" if continuous else "snapshots")
@@ -819,18 +845,22 @@ class LiveSession:
         return k
 
     def stop_recording(self, **meta: Any) -> dict | None:
-        """Stop recording: emitters off, queue flushed, folder closed. Returns the recorder summary."""
-        with self._rec_lock:
-            rec, self._rec = self._rec, None
-            self._continuous = False
-        self.emitters_off()
-        if rec is None:
-            return None
-        s = rec.close(**meta)
+        """Stop recording: emitters off, queue flushed, folder closed. Returns the recorder summary.
+
+        Ctrl-C is ignored meanwhile (as in the clean-up after Ctrl-C), so it can not cut the recording's close.
+        ``result.n_frames`` counts the frames written; those that could not be are ``frames_not_written``."""
+        with _sigint_ignored():
+            with self._rec_lock:
+                rec, self._rec = self._rec, None
+                self._continuous = False
+            self.emitters_off()
+            if rec is None:
+                return None
+            s = rec.close(**meta)
         self.result.recording = rec.path
-        self.result.n_frames = int(s["n_frames"])
+        self.result.n_frames = int(s.get("n_written", s["n_frames"]))
         self.result.duration_s = float(s["duration_s"])
-        self.result.stats.update(n_imu=s["n_imu"], n_events=s["n_events"])
+        self.result.stats.update(n_imu=s["n_imu"], n_events=s["n_events"], frames_not_written=int(s.get("n_failed", 0)))
         if s["error"]:
             self.result.error = f"recording error: {s['error']}"
         return s
@@ -981,6 +1011,10 @@ class LiveSession:
                 self.on_limit(msg)
             elif kind == "eof":
                 self.on_end_of_stream()
+            elif kind == "warn":  # said, the session goes on
+                self.echo(f"warning: {msg}")
+                if self.gui:
+                    self.flash(msg, 10.0)
             elif kind in ("error", "pico-lost"):
                 text = msg if kind == "error" else f"Pico disconnected ({msg}); emitters are off"
                 self.result.error = text
@@ -1026,9 +1060,6 @@ class LiveSession:
                                             f"calibration is for {want[0]}x{want[1]}; set camera.width/height to match or recalibrate")
                         return
             self.cam_rate.tick(now)
-            if self._last_index is not None and f.index > self._last_index + 1:
-                self.n_index_gaps += f.index - self._last_index - 1
-            self._last_index = f.index
             if self.swap_lr:
                 f = StereoFrame(f.index, f.t_host, f.right, f.left)
             self._last_frame_t, self._last_frame_wall = f.t_host, now
@@ -1036,14 +1067,25 @@ class LiveSession:
                 self._feed_replay(f.t_host + REPLAY_IMU_LOOKAHEAD_S)
             with self._rec_lock:
                 rec = self._rec if self._continuous else None
+                taken = False
                 if rec is not None and (self.max_frames is None or self._n_recorded < self.max_frames):
                     if rec.put_frame(f):
+                        taken = True
                         self._n_recorded += 1
                         if self.max_frames is not None and self._n_recorded >= self.max_frames:
                             self._post("limit", f"{self.max_frames} frames recorded")
                     elif rec.stopped is not None and rec is not self._rec_stop_posted:
                         self._rec_stop_posted = rec  # the recording stopped at its budget: end the session, say why
                         self._post("error", rec.stopped)
+                # frames the camera skipped: only between two frames of the continuous recording, and only from a
+                # live camera (a replay gives the indices it was recorded with, gaps and all)
+                if taken and not self.replay and self._last_index is not None and f.index > self._last_index + 1:
+                    self.n_index_gaps += f.index - self._last_index - 1
+                self._last_index = f.index if taken else None
+                cur = self._rec  # a snapshot recording too
+                if cur is not None and cur is not self._rec_fail_posted and cur.n_failed:
+                    self._rec_fail_posted = cur  # frames are not being written: say it once, go on recording
+                    self._post("warn", WRITE_FAILED_TEXT)
             if self._processor is not None:
                 self._proc_slot.put(f)
             self.n_frames_read += 1
@@ -1087,7 +1129,6 @@ class LiveSession:
             self._stop.wait(0.005)
 
     def _on_imu(self, samples: list[ImuSample]) -> None:
-        self._imu_recent.extend(samples)
         self.last_imu = samples[-1]
         self.n_imu += len(samples)
         if self._processor is not None:
@@ -1095,7 +1136,8 @@ class LiveSession:
                 self._imu_pending.extend(samples)
                 if len(self._imu_pending) > 50000:
                     del self._imu_pending[:-50000]
-        with self._rec_lock:
+        with self._rec_lock:  # kept and handed on in one step: start_recording copies the history under this lock
+            self._imu_recent.extend(samples)
             if self._rec is not None and self._continuous:
                 self._rec.put_imu(samples)
 
@@ -1380,7 +1422,8 @@ class PreviewSession(LiveSession):
             self._apply_emitters()
         elif key in (ord("s"), ord("S")):
             self.swap_lr = not self.swap_lr
-            self.flash("left/right swapped: if depth now works, set camera.swap_lr = true in the config"
+            keep = str(not bool(getattr(self.cfg.camera, "swap_lr", False))).lower()  # the opposite of the setting
+            self.flash(f"left/right swapped: if depth now works, set camera.swap_lr = {keep} in the config"
                        if self.swap_lr else "left/right as delivered by the camera")
         elif key in (ord("d"), ord("D")):
             if p.raw:
