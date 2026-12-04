@@ -546,6 +546,29 @@ def _three_spread(C, ids):
     return set(best)
 
 
+def test_views_the_detector_did_not_take_are_counted(monkeypatch):
+    """x23h: views of targets the detector does not take (partly hidden by something nearer, or a line brighter than the
+    film on the dot) are not lost in silence: the report counts them over the laser frames, both eyes, by gate
+    (``targets.views_not_taken``); the detector's other refusals (no fit, too faint: mostly no target) are not."""
+    from test_track_dot_targets import sweep, table  # noqa: PLC0415
+
+    C, Nn = table(3)
+    poses = sweep(12, -60.0, 60.0)
+
+    def edit(k, dl, dr, il, ir):
+        dl.rejected.update({"hidden": k % 3, "bright_line": 1 if k == 4 else 0, "fit": 7})
+        dr.rejected.update({"hidden": 1 if k == 0 else 0, "bright_line": 2 if k >= 6 else 0, "flat": 3})
+        if k in (4, 9):  # the tracker's own: a view lit with no laser line near (lit_unexplained)
+            dl.lit_px = np.zeros(len(dl))
+            dl.lit_px[0] = 100.0
+        return dl, dr
+
+    _, b, _ = _sim_pass(monkeypatch, C, Nn, poses, edit)
+    assert b["laser_frames"]["positioned"] == 12
+    assert b["targets"]["views_not_taken"] == {"hidden": sum(k % 3 for k in range(12)) + 1, "bright_line": 1 + 2 * 6,
+                                               "lit_no_laser": 2}
+
+
 def test_frames_before_the_map_began_are_positioned_afterwards(monkeypatch):
     """The first 8 laser frames see 3 targets (the map begins at 4): refused as ``not_initialized`` in time order;
     the second pass walks back from the first positioned frame and positions all 8 against the map (measured: 0.056 mm,

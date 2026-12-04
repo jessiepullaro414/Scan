@@ -131,6 +131,17 @@ sixth frame (an ordinary move by the third). A target marked so whose own views 
 (:attr:`DotTracker.replaced`, state ``replaced``): it leaves the map as a moved one does, but its place, not the
 target, was wrong.
 
+*A view off the same way for many frames is not a move either* (x23h, the ball bar). Such a run looks like a move
+along one eye's line of sight, so the rule above takes it for one. Two such views, now not taken and counted
+(:meth:`DotTracker.track`, ``info["views_not_taken"]``): a laser line on the film of an unsaturated dot, which the
+film sends back to the camera beside the laser, clipped there (0.7 to 0.85 px off in that eye for up to 40 frames at
+150 mm camera spacing; ``ohs.vision.targets``, gate ``bright_line``), and a small far target coming out from behind a
+ball in one eye (0.3 to 2.8 px off, its ring lit along 4.6 to 8 px): the detector's gate ``hidden`` where the ball
+covers the ring, else here (:func:`lit_unexplained`): a ring lit along more than ``lit_min_px`` and ``lit_frac`` of the
+perimeter with no laser point near is something in front (a laser line across the ring lights it too, harmlessly).
+A real move is not seen while the moved target's view in one eye is refused in every frame: one eye alone never shows
+it off its place in both images (the x23h review: caught three frames later when refused every second frame).
+
 **5. The joint solve** (:func:`bundle_adjust`). All keyframe poses and all target positions on the reprojection
 errors of every detection, one sparse least-squares problem solved by Levenberg-Marquardt with the targets
 eliminated (Schur complement: a 3 x 3 block each), the first pose fixed (gauge), Huber weights and outliers
@@ -202,6 +213,9 @@ from ohs.vision.targets import (
 
 #: the smallest centre sigma used (px): a detection claiming less (or zero) is taken at this
 SIGMA_MIN_PX = 1e-3
+#: the detector's refusals that are views of targets left out (``TrackResult.info["views_not_taken"]`` of
+#: :meth:`DotTracker.track`): a target partly hidden, a line brighter than the film on its dot (``ohs.vision.targets``)
+NOT_TAKEN = ("hidden", "bright_line", "lit_no_laser")  # the last: the tracker's own (lit_unexplained)
 
 __all__ = [
     "DotParams",
@@ -214,6 +228,7 @@ __all__ = [
     "triangulate_dots",
     "ellipse_normals",
     "distrust",
+    "lit_unexplained",
     "match_to_map",
     "pose_from_points",
     "refine_pose",
@@ -252,6 +267,8 @@ class DotParams:
     distrust_ring_ratio: float = 5.0 / 3.0  # a laser point within this times the major half axis (plus the margin
     # above) of the centre: a line across the target, whose points the extractor loses on the film and the ring
     # (the ring's outer diameter over the dot's: 10 / 6 and 5 / 3 mm). 0: off
+    lit_min_px: float = 2.0  # a view whose ring is lit along more than this and than lit_frac of the perimeter, with
+    lit_frac: float = 0.10  # no laser point in the ring zone, is left out: something in front (lit_unexplained; 0: off)
     # 2. matching
     min_targets: int = 3
     min_triangle_height_mm: float = 8.0
@@ -458,6 +475,41 @@ def distrust(det: TargetDetections, K: np.ndarray, params: DotParams | None = No
             d, _ = cKDTree(np.asarray(laser_uv, np.float64).reshape(-1, 2)).query(det.uv, k=1)
             out |= d < p.distrust_ring_ratio * det.axes[:, 0] + p.near_edge_margin_px
     return out
+
+
+def lit_unexplained(det: TargetDetections, params: DotParams | None = None,
+                    laser_uv: np.ndarray | None = None) -> np.ndarray:
+    """(N,) bool: views whose ring something lights (``TargetDetections.lit_px``, the detector's longest lit arc) along
+    more than ``lit_min_px`` and ``lit_frac`` of the disc's perimeter with no laser point within the ring zone
+    (``distrust_ring_ratio`` times the major half axis plus ``near_edge_margin_px``): something in front of the target
+    in that eye, a ball or an edge (x23h; a laser line across the ring lights such an arc too, and is harmless). A
+    detection without ``lit_px`` (made elsewhere) is never one. Measured over the 31 recordings of x23h (detections
+    the detector kept): with no laser point near, 104 views of the ball bar over the limits, every one more than 0.1
+    px off (median 0.52), 152 of the walls and the panel, 91 % more than 0.1 px off (median 0.26)."""
+    p = params or DotParams()
+    n = len(det)
+    lit = np.asarray(getattr(det, "lit_px", np.zeros(0)), np.float64)
+    if n == 0 or p.lit_frac <= 0 or len(lit) != n:
+        return np.zeros(n, bool)
+    a, b = det.axes[:, 0], det.axes[:, 1]
+    h = ((a - b) / np.maximum(a + b, 1e-9)) ** 2
+    perim = math.pi * (a + b) * (1 + 3 * h / (10 + np.sqrt(4 - 3 * h)))  # Ramanujan, as the detector's
+    out = lit > np.maximum(p.lit_min_px, p.lit_frac * perim)
+    if laser_uv is not None and len(laser_uv) and out.any():
+        d, _ = cKDTree(np.asarray(laser_uv, np.float64).reshape(-1, 2)).query(det.uv, k=1)
+        out &= ~(d < p.distrust_ring_ratio * a + p.near_edge_margin_px)
+    return out
+
+
+def _keep(det: TargetDetections, m: np.ndarray) -> TargetDetections:
+    """The detections ``m`` of ``det`` (its per-detection arrays cut alike, the rest as it was)."""
+    if m.all():
+        return det
+    n = len(det)
+    kw = {f.name: (v[m] if isinstance(v, np.ndarray) and v.ndim >= 1 and len(v) == n and f.name not in
+                   ("candidates_uv", "candidates_fate") else v)
+          for f in dataclasses.fields(det) for v in (getattr(det, f.name),)}
+    return dataclasses.replace(det, **kw)
 
 
 def _sigma_eff(det: TargetDetections, p: DotParams, flag: np.ndarray | None) -> np.ndarray:
@@ -2031,6 +2083,10 @@ class DotTracker:
         t_det = time.perf_counter() - t0
         res = self.track_detections(dl, dr, t, laser_left, laser_right)
         res.info["detect"] = how
+        # views of targets the detector did not take, both images (ohs.vision.targets: partly hidden, or a line
+        # brighter than the film on the dot): counted, so that the report says what was left out and why
+        res.info["views_not_taken"] = {k: int(dl.rejected.get(k, 0)) + int(dr.rejected.get(k, 0)) for k in NOT_TAKEN[:2]}
+        res.info["views_not_taken"]["lit_no_laser"] = int(res.info.get("lit_no_laser", 0))
         res.info["ms_detect"] = 1e3 * t_det
         res.info["ms_total"] = 1e3 * (time.perf_counter() - t0)
         return res
@@ -2040,11 +2096,15 @@ class DotTracker:
         """Pose from detections made elsewhere (same answer as :meth:`track` on those detections)."""
         p = self.params
         t0 = time.perf_counter()
+        # views whose ring something lights with no laser line to explain it: something in front of the target in that
+        # eye (module docstring, 4): left out, counted
+        ul, ur = lit_unexplained(det_l, p, laser_left), lit_unexplained(det_r, p, laser_right)
+        det_l, det_r = _keep(det_l, ~ul), _keep(det_r, ~ur)
         fl = distrust(det_l, self.K, p, laser_left)
         fr = distrust(det_r, self.K, p, laser_right)
         st = triangulate_dots(det_l, det_r, self.K, self.baseline, p, fl, fr)
         info: dict = {"n_left": len(det_l), "n_right": len(det_r), "n_stereo": len(st), "n_ambiguous_stereo": st.n_ambiguous,
-                      "n_distrusted": int(fl.sum() + fr.sum())}
+                      "n_distrusted": int(fl.sum() + fr.sum()), "lit_no_laser": int(ul.sum() + ur.sum())}
         sl_all, sr_all = _sigma_eff(det_l, p, fl), _sigma_eff(det_r, p, fr)
         if not self._initialized:
             if len(st) < p.min_init_targets or _min_height(st.X) < p.min_triangle_height_mm:

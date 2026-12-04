@@ -839,6 +839,123 @@ def test_a_slowly_seen_place_from_cut_views_is_replaced_within_three_frames():
         assert tr.moved == [] and any(np.linalg.norm(tr._X[i] - Ct[victim]) < 3.0 for i in tr.replaced), victim
         assert when is not None and when - first_good <= 2, (victim, first_good, when)
 
+
+def test_lit_unexplained_tells_something_in_front_from_a_laser_line():
+    """A view whose ring something lights (the detector's ``lit_px``) along more than 2 px and 10 % of the disc's
+    perimeter, with no laser point within the ring zone, is something in front of the target in that eye (x23h, the ball
+    bar: 104 such views, every one more than 0.1 px off): left out. A laser point near explains the arc (kept: a line
+    across the ring is harmless); shorter arcs, and detections without ``lit_px``, are kept."""
+    from ohs.track.dot_targets import lit_unexplained
+
+    def det(axes, lit):
+        n = len(lit)
+        return TargetDetections(np.tile([640.0, 400.0], (n, 1)), np.tile(axes, (n, 1)), np.zeros(n), np.full(n, 0.02),
+                                np.full(n, 100.0), np.zeros(n, bool), lit_px=np.asarray(lit, float))
+
+    big = det([5.0, 3.0], [3.0, 2.4])  # perimeter 25.5 px: the limit 2.55 px
+    assert lit_unexplained(big, DotParams()).tolist() == [True, False]
+    near = np.array([[648.0, 400.0]])  # 8 px from the centre, inside the ring zone (5/3 x 5 + 3 = 11.3 px)
+    far = np.array([[655.0, 400.0]])
+    assert lit_unexplained(big, DotParams(), near).tolist() == [False, False]
+    assert lit_unexplained(big, DotParams(), far).tolist() == [True, False]
+    tiny = det([3.0, 2.0], [2.3, 1.8])  # perimeter 15.9 px: the floor of 2 px decides
+    assert lit_unexplained(tiny, DotParams()).tolist() == [True, False]
+    plain = TargetDetections(np.array([[640.0, 400.0]]), np.array([[5.0, 3.0]]), np.zeros(1), np.full(1, 0.02),
+                             np.full(1, 100.0), np.zeros(1, bool))
+    assert lit_unexplained(plain, DotParams()).tolist() == [False]
+    assert not lit_unexplained(big, DotParams(lit_frac=0.0)).any()
+
+
+def test_a_target_coming_out_from_behind_something_in_one_eye_moves_nothing():
+    """x23h, the ball bar at 60 mm: a far target came out from behind a ball in the right eye over six frames, its
+    right centre 2.4, 1.8, 1.4, 0.8, 0.56 and 0.26 px off, its ring lit along 0.2 of its perimeter (0.08 in the last
+    frame), no laser line near; its place was taken from those views and it was said to have moved. The views lit with
+    no laser line to explain it are left out (counted), the last one is kept: nothing is marked moved or replaced, and
+    every pose is within 0.1 mm."""
+    rng = np.random.default_rng(25)
+    C, N = table(3)
+    poses = sweep(90, -150.0, 150.0)
+    seen = np.zeros((len(poses), len(C)), bool)
+    for k, T in enumerate(poses):
+        _, _, il, ir = simulate_detections(C, N, 6.0, T, K, B, sigma_px=0.0)
+        seen[k, np.intersect1d(il, ir)] = True
+    first = np.where(seen.any(0), seen.argmax(0), 10 ** 6)
+    victim = int(np.flatnonzero((first >= 10) & (first <= 60) & (seen.sum(0) >= 15))[0])
+    shifts, lit_share = [2.4, 1.8, 1.4, 0.8, 0.56, 0.26], [0.2, 0.2, 0.2, 0.2, 0.2, 0.08]
+    tr = DotTracker(K, B)
+    n_cut = n_out = 0
+    for k, T in enumerate(poses):
+        dl, dr, il, ir = simulate_detections(C, N, 6.0, T, K, B, sigma_px=SIG, rng=rng)
+        dr.lit_px = np.zeros(len(dr))
+        if seen[k, victim] and n_cut < len(shifts):
+            j = int(np.flatnonzero(ir == victim)[0])
+            a, b = dr.axes[j]
+            h = ((a - b) / (a + b)) ** 2
+            dr.uv[j] += [shifts[n_cut], 0.0]
+            dr.lit_px[j] = lit_share[n_cut] * math.pi * (a + b) * (1 + 3 * h / (10 + math.sqrt(4 - 3 * h)))
+            n_cut += 1
+        res = tr.track_detections(dl, dr, float(k))
+        n_out += res.info["lit_no_laser"]
+        assert res.ok
+        assert np.linalg.norm(pose_delta(res.T_wc, invert_se3(poses[0]) @ T)[3:]) < 0.1
+    assert n_cut == 6 and n_out == 5
+    assert tr.moved == [] and tr.replaced == [], (tr.moved, tr.replaced)
+
+
+def _film_line_view(seed: int):
+    """What the real detector makes of a rendered dot with a laser line on its film as the camera beside the laser
+    sees it (``tests/test_vision_targets.py``, :func:`film_line`: 1000 DN on the film, clipped over a dot of 100 DN, a
+    chord 0.7 of the dot's radius from its centre): the centre's error (px) and its sigma, or None when the detector
+    does not take it."""
+    from test_vision_targets import film_line
+
+    from ohs.vision.targets import detect_targets
+
+    img, true = film_line(0.7, 10.0, seed=seed)
+    det = detect_targets(img)
+    d = np.linalg.norm(det.uv - true, axis=1) if len(det) else np.zeros(0)
+    if len(d) == 0 or d.min() > 3.0:
+        return None
+    q = int(np.argmin(d))
+    return det.uv[q] - true, float(det.sigma_px[q])
+
+
+def test_a_line_on_the_film_in_one_eye_moves_nothing():
+    """x23h, the ball bar at 150 mm camera spacing: a laser line lay across one target's dot near its edge for many
+    frames in a row, clipped in the right eye only (the film sends the laser back to the camera beside it). The
+    detector's right centres were 0.7 to 0.85 px off, all the same way, the left ones right; the runs of such frames
+    agreed on one other place, and the target was said to have moved, or its place was replaced, though nothing
+    moved. Here, on a slow sweep (3.4 mm a frame), the right eye's view of one target in frames 20 to 79 is what the
+    real detector makes of such a rendered dot (0.40 px off before x23h: one target marked moved and two to six
+    places replaced, x23h exp_trk.py). Nothing is marked moved or replaced, and every pose is within 0.1 mm."""
+    rng = np.random.default_rng(31)
+    C, N = table(3)
+    poses = sweep(90, -150.0, 150.0)
+    tr = DotTracker(K, B)
+    victim = None
+    n_line = 0
+    for k, T in enumerate(poses):
+        dl, dr, il, ir = simulate_detections(C, N, 6.0, T, K, B, sigma_px=SIG, rng=rng)
+        if k == 20:
+            Pc = in_cam(T, C)
+            victim = int(np.argmin(np.hypot(Pc[:, 0] / Pc[:, 2], Pc[:, 1] / Pc[:, 2])))
+        if victim is not None and 20 <= k < 80 and (ir == victim).any():
+            n_line += 1
+            j = int(np.flatnonzero(ir == victim)[0])
+            view = _film_line_view(seed=100 + k)
+            if view is None:  # not taken: that eye has no view of the target in this frame
+                keep = np.arange(len(dr)) != j
+                dr = TargetDetections(dr.uv[keep], dr.axes[keep], dr.angle[keep], dr.sigma_px[keep], dr.peak[keep],
+                                      dr.saturated[keep])
+            else:
+                dr.uv[j] += view[0]
+                dr.sigma_px[j] = view[1]
+        res = tr.track_detections(dl, dr, float(k))
+        assert res.ok
+        assert np.linalg.norm(pose_delta(res.T_wc, invert_se3(poses[0]) @ T)[3:]) < 0.1
+    assert n_line >= 40
+    assert tr.moved == [] and tr.replaced == [], (tr.moved, tr.replaced)
+
 def test_absorb_carries_the_segments_counts():
     """The review's M4: a segment's moved and replaced targets and its views cut in one eye are carried into the map it
     is joined to (counted there), not dropped."""

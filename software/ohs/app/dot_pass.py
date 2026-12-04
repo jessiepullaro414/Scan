@@ -67,9 +67,12 @@ today's pass are turned round:
 
 Nothing is left out in silence: every refused laser frame and every dot frame left out is counted with its reason,
 and each stretch of laser frames in a row without a pose is listed (from which frame to which), in
-``report["dot_targets"]``. Each dot frame left out also has its cause (:data:`DOT_CAUSES`); the report's
-``warnings`` speak of those lost because a laser frame beside them has no pose (not of the unavoidable first or last
-dot frame, a cut, or a gap the recording itself has); the app warns, it does not stop. ``dot_targets.json`` in the result folder holds the solved target map.
+``report["dot_targets"]``; the views of targets not taken in the laser frames (partly hidden, a line brighter than the
+film on the dot, a ring lit with no laser line to explain it) are counted by cause in ``targets["views_not_taken"]``.
+Each dot frame left out also has its cause (:data:`DOT_CAUSES`); the report's ``warnings`` speak of those lost
+because a laser frame beside them has no pose (not of the unavoidable first or last dot frame, a cut, or a gap the
+recording itself has); the app warns, it does not stop. ``dot_targets.json`` in the result folder holds the solved
+target map.
 
 A recording without frame kinds is refused (:data:`NEEDS_IN_TURN`): this first version reads the targets in laser
 frames only.
@@ -85,7 +88,7 @@ from typing import Any, Iterable, Sequence
 
 import numpy as np
 
-from ohs.track.dot_targets import DotParams, DotTracker, view_sigma_mm
+from ohs.track.dot_targets import NOT_TAKEN, DotParams, DotTracker, view_sigma_mm
 from ohs.track.pose_between import PlacingParams, Placed, place_laser_frames
 from ohs.vision.targets import TargetParams
 
@@ -137,6 +140,7 @@ class DotPositions:
         self.solve_first: Any = None  # the first joint solve's result, when the second pass solved again
         self.second_pass_failed: str | None = None  # why the second pass failed (its result then dropped), if it did
         self.view_sigma: dict[int, float] = {}  # row -> how sure its pose is where the work is (view_sigma_mm), mm
+        self.views_not_taken: Counter = Counter()  # views of targets the detector did not take, by its gate
 
     def poses(self) -> dict[int, np.ndarray]:
         """Laser frame index -> ``T_wc`` of the frames that carry a pose."""
@@ -185,6 +189,7 @@ def position_laser_frames(frames: Iterable[Any], pipe: Any, params: DotParams | 
             lu_l, lu_r = laser_uv(r.lines), laser_uv(r.lines_right)
             trk.last_detections = None
             res = trk.track(r.left_r, r.right_r, float(r.t), lu_l, lu_r)
+            out.views_not_taken.update(res.info.get("views_not_taken") or {})
             if (recover and trk.last_detections is not None and not res.ok
                     and str(res.info.get("reason")) in RETRY):  # only what the second pass can use
                 inputs[k] = (*trk.last_detections, lu_l, lu_r, float(r.t))
@@ -618,6 +623,11 @@ def dot_report(pos: DotPositions, placed: list[Placed], dots: Sequence[tuple[int
                     "one_eye_off_events": len(trk.one_eye_off) if trk is not None else 0,
                     "one_eye_off_targets": len({int(e[1]) for e in trk.one_eye_off}) if trk is not None else 0,
                     "merged": len(trk.merged) if trk is not None else 0,
+                    # views of targets in the laser frames the detector did not take (both eyes; once per frame read):
+                    # "hidden" partly hidden by something nearer, "bright_line" a line brighter than the film on the dot
+                    # (a laser beside that camera: ohs.vision.targets, gates), "lit_no_laser" a ring lit with no laser line
+                    # near (the tracker's: ohs.track.dot_targets.lit_unexplained)
+                    "views_not_taken": {k: int(pos.views_not_taken.get(k, 0)) for k in NOT_TAKEN},
                     "in_view_per_positioned_frame": _stats(n_in_view)},
         "laser_frames": {"tracked": len(pos.index), "positioned": int(sum(ok)),
                          "refused": {k: int(v) for k, v in sorted(refused.items())},

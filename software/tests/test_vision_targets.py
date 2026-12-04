@@ -720,3 +720,191 @@ def test_the_hidden_gate_keeps_two_targets_close_together():
     Kc[1, 2] -= y0
     det = detect_targets(render([t1, t2], size=(110, 80), Kc=Kc, seed=2))
     assert len(det) == 2 and det.rejected["hidden"] == 0
+
+
+# --------------------------------------------------------------------------- a line brighter than the film (x23h)
+def film_line(d: float, laser_albedo: float, level: float = 100.0, angle: float = 80.0, seed: int = 0, du: float = 0.0,
+              ring: float = 3.0):
+    """An unsaturated 6 mm dot at 250 mm (``level`` DN, as the ball bar's in the laser frames) with a laser line across
+    it as a chord ``d`` dot radii from its centre: 100 DN on the table, 5 DN on the black ring, ``laser_albedo`` x 100
+    DN more on the film (the film sends the laser back to where it came from: to the camera beside the laser, 10 gives
+    a line clipped at 255 over the dot; to the other camera much less, 0.5: 150 DN); the ring ``ring`` DN. Returns the
+    image, the true centre."""
+    t = one_target(u=640.0 + du, v=400.4, level=level, albedo=laser_albedo, ring_level=ring)
+    r = F * t.R / t.C[2]
+    pc = project(t.C)
+    a = np.radians(angle)
+    return crop_render(t, seed=seed, lines=((pc[0] - d * r * np.sin(a), pc[1] + d * r * np.cos(a), angle, 100.0),))
+
+
+@pytest.mark.parametrize("angle", [80.0, 20.0])
+def test_a_line_brighter_than_the_film_on_the_dot_is_not_taken(angle):
+    """The ball-bar recordings at 150 mm camera spacing (x23h): a laser beside the right camera, its line across a dot
+    near the dot's edge; the film sends the line back to that camera, so there it clips (255 on a dot of 100 DN) and
+    its sides look like the dot's edge to the centre's fit: the right eye's centres were 0.26 to 0.85 px off with a
+    sigma of 0.02, and targets were said to have moved or been replaced although nothing moved. Staged here: the
+    line's return on the film 1000 DN, a chord 0.7 of the dot's radius from its centre (taken before x23h, 0.38 to
+    0.41 px off). Such a view is not taken (``bright_line``, counted); a dot with no line, or with the line as dim as
+    the other eye saw it (half the dot's contrast over its level), is kept."""
+    d = 0.7
+    for s in range(2):
+        img, true = film_line(d, 10.0, angle=angle, seed=70 + s, du=0.3 * s)
+        det = detect_targets(img)
+        near = [k for k in range(len(det)) if np.linalg.norm(det.uv[k] - true) < 3]
+        assert all(np.linalg.norm(det.uv[k] - true) < 0.1 for k in near), [det.uv[k] - true for k in near]
+        assert not near and det.rejected["bright_line"] == 1, det.rejected
+        for alb in (0.0, 0.5):
+            img, true = film_line(d, alb, angle=angle, seed=70 + s, du=0.3 * s)
+            det = detect_targets(img)
+            assert len(det) == 1 and det.rejected["bright_line"] == 0, (alb, det.rejected)
+
+
+@pytest.mark.parametrize("level", [130.0, 240.0])
+@pytest.mark.parametrize("angle", [80.0, 20.0])
+def test_a_clipped_line_on_a_bright_dot_is_not_taken(level, angle):
+    """The review's R1: on a dot brighter than about 117 DN the line clips at 255 before it is 1.2 contrasts over the
+    dot's level, so that rule cannot see it; staged as above at 130 and 240 DN, the centre was 0.32 to 0.38 px off with
+    a sigma of 0.013 (kept before the second mend). A dot that does not clip itself (its level 2 noise sigmas under
+    the clip at least) with clipped samples near its rim (0.7 to 0.85 of its radius) on a run of more than 15 % of its
+    rays holds such a line: not taken (``bright_line``); the same dot without the line is kept."""
+    for s in range(2):
+        img, true = film_line(0.7, 10.0, level=level, angle=angle, seed=70 + s, du=0.3 * s)
+        det = detect_targets(img)
+        near = [k for k in range(len(det)) if np.linalg.norm(det.uv[k] - true) < 3]
+        assert all(np.linalg.norm(det.uv[k] - true) < 0.1 for k in near), [det.uv[k] - true for k in near]
+        assert not near and det.rejected["bright_line"] == 1, det.rejected
+        img, true = film_line(0.7, 0.0, level=level, angle=angle, seed=70 + s, du=0.3 * s)
+        det = detect_targets(img)
+        assert len(det) == 1 and det.rejected["bright_line"] == 0, det.rejected
+
+def _line_fate(d, alb, s, ring=3.0):
+    """film_line on a dim dot (80 DN) as staged in x23h exp_pins2.py (seed 90 + s, angle 80 or 20 degrees): kept?"""
+    img, true = film_line(d, alb, level=80.0, angle=(80.0, 20.0)[s % 2], seed=90 + s, du=0.3 * (s // 2), ring=ring)
+    det = detect_targets(img)
+    return bool(len(det)) and float(np.min(np.linalg.norm(det.uv - true, axis=1))) < 3, det.rejected["bright_line"]
+
+
+def test_the_bright_line_limit_from_both_sides():
+    """The pins of ``max_over`` (1.2 contrasts) and of the samples it reads (7 radii to ``over_reach``, 0.75 of the
+    radius), on a dim dot (80 DN, ring 3 DN) with a line on its film a chord 0.6 of its radius from the centre: the
+    line 1.08 to 1.17 contrasts over the level is kept (0.08 to 0.09 px off), 1.42 to 1.50 is not taken (x23h
+    exp_pins2.py). A line (1.3 x 100 DN on the film) at 0.9 of the radius lies outside the samples' reach: kept,
+    0.13 to 0.16 px off (with a reach of 0.95 not taken; exp_pins3.py); the tracker distrusts a view with a laser line
+    that near."""
+    for s in range(4):
+        assert _line_fate(0.6, 1.0, s) == (True, 0), s
+    for s in range(3):
+        assert _line_fate(0.6, 1.3, s) == (False, 1), s
+    for s in (0, 1, 3):
+        assert _line_fate(0.9, 1.3, s) == (True, 0), s
+
+
+def test_the_bright_line_limit_counts_from_the_ring():
+    """The limit is the level plus 1.2 times the contrast (level less ring), not 2.2 times the level: with a ring of 10
+    DN under a dot of 80 DN, a line 1.21 to 1.28 contrasts over the level (only 1.04 to 1.13 times the level) is not
+    taken (x23h exp_pins2.py)."""
+    for s in range(3):
+        assert _line_fate(0.6, 1.0, s, ring=10.0) == (False, 1), s
+
+def ball_in_front(cover: float, seed: int = 0, du: float = 0.0):
+    """A small, tilted, unsaturated target as the ball bar's far ones (6 mm at 400 mm, tilted 55 degrees, 55 DN: half
+    axes about 5.4 and 3.1 px, perimeter about 25 px) with a ball's silhouette (radius 40 px, 45 DN) in front of it
+    from one side, reaching ``cover`` px inside the ring's outer edge (its ring 3.6 px wide along the major axis).
+    Returns the image and the true centre."""
+    t = one_target(u=640.0 + du, v=400.4, z=400.0, tilt=55.0, azimuth=90.0, level=55.0)
+    half = 30
+    pc = project(t.C)
+    x0, y0 = int(pc[0]) - half, int(pc[1]) - half
+    Kc = K.copy()
+    Kc[0, 2] -= x0
+    Kc[1, 2] -= y0
+    cx, cy = project(t.C, Kc)
+    r_out, rb, ang = F * t.R_ring / t.C[2], 40.0, np.radians(200.0)
+    bx, by = cx + (r_out - cover + rb) * np.cos(ang), cy + (r_out - cover + rb) * np.sin(ang)
+    fn = lambda x, y: (x - bx) ** 2 + (y - by) ** 2 < rb ** 2  # noqa: E731
+    return render([t], size=(2 * half, 2 * half), Kc=Kc, seed=seed, occluder=(fn, 45.0)), true_ellipse_centre(t, Kc)
+
+
+def small_target_behind(R: float, z: float, tilt: float, level: float, cover: float, seed: int = 0):
+    """A target ``R`` mm in radius at ``z`` mm, tilted ``tilt`` degrees, ``level`` DN, with a ball's silhouette (radius 40
+    px, 45 DN) over its ring from one side, ``cover`` px inside the ring's outer edge. The image and the true centre."""
+    t = one_target(u=640.3, v=400.4, z=z, R=R, tilt=tilt, azimuth=90.0, level=level)
+    half = 30
+    pc = project(t.C)
+    x0, y0 = int(pc[0]) - half, int(pc[1]) - half
+    Kc = K.copy()
+    Kc[0, 2] -= x0
+    Kc[1, 2] -= y0
+    cx, cy = project(t.C, Kc)
+    r_out, rb, ang = F * t.R_ring / t.C[2], 40.0, np.radians(200.0)
+    bx, by = cx + (r_out - cover + rb) * np.cos(ang), cy + (r_out - cover + rb) * np.sin(ang)
+    fn = lambda x, y: (x - bx) ** 2 + (y - by) ** 2 < rb ** 2  # noqa: E731
+    return render([t], size=(2 * half, 2 * half), Kc=Kc, seed=seed, occluder=(fn, 45.0)), true_ellipse_centre(t, Kc)
+
+
+@pytest.mark.parametrize("case", ["6 mm 400 cover 2.5", "6 mm 400 cover 3", "6 mm 400 cover 3.5", "6 mm 400 cover 4",
+                                  "6 mm 400 cover 5", "3 mm 300 cover 3", "3 mm 300 cover 4"])
+def test_a_ball_over_the_ring_of_a_small_target_is_seen(case):
+    """The ball-bar recordings (x23h): far, tilted targets coming out from behind a ball in one eye, their centres 0.3 to
+    2.8 px off; targets were said to have moved or been replaced although nothing moved. The ball over the ring lights
+    a few px of it, under the lit arc's floor of 10 px (kept for a laser line across the ring, which is harmless), but
+    it covers the ring and what lies beyond it along one arc (a line across the ring is a band a few px wide, dark
+    again beyond). Staged (the review's cases, R2: before the second mend 0.21 to 1.21 px off, kept): no view more
+    than 0.15 px off is taken, and the refused ones are counted as hidden."""
+    if case.startswith("6 mm"):
+        cover = float(case.split()[-1])
+        imgs = [ball_in_front(cover, seed=50 + s, du=0.3 * (s % 3)) for s in range(6)]
+    else:
+        imgs = [small_target_behind(1.5, 300.0, 55.0, 55.0, float(case.split()[-1]), seed=s) for s in range(6)]
+    n_hidden = 0
+    for img, true in imgs:
+        det = detect_targets(img)
+        near = [k for k in range(len(det)) if np.linalg.norm(det.uv[k] - true) < 3]
+        assert all(np.linalg.norm(det.uv[k] - true) < 0.15 for k in near), [det.uv[k] - true for k in near]
+        n_hidden += det.rejected["hidden"]
+    assert n_hidden >= 3, n_hidden
+
+
+def test_a_ball_just_touching_the_ring_keeps_the_target():
+    """The other side of the covered-arc rule: a ball reaching 1 px into the ring's outer edge leaves the centre within
+    0.1 px (staged as above): kept."""
+    for s in range(6):
+        img, true = ball_in_front(1.0, seed=50 + s, du=0.3 * (s % 3))
+        det = detect_targets(img)
+        assert len(det) == 1 and np.linalg.norm(det.uv[0] - true) < 0.1, (s, det.rejected)
+
+
+@pytest.mark.parametrize("R, z, level, d", [(3.0, 450.0, 220.0, 1.3), (3.0, 450.0, 220.0, 1.5), (3.0, 450.0, 100.0, 1.3),
+                                            (1.5, 250.0, 100.0, 1.3), (1.5, 250.0, 220.0, 1.3)])
+def test_a_laser_line_across_the_dark_ring_keeps_small_targets(R, z, level, d):
+    """The review's R3: a laser line (300 DN on the surface) across the dark ring of a small or far target, a chord ``d``
+    dot radii from the centre, lights the ring along 4 to 7 px, more than 15 % of a small target's perimeter; the views
+    stay within 0.12 px (before x23h kept 100 %; the first mend's floor of 4 px refused up to all of them). Kept: the
+    lit arc's floor is 10 px again, and a line is no covered arc."""
+    rng = np.random.default_rng(int(10 * R + z + level + 10 * d))
+    for s in range(8):
+        t = one_target(R=R, z=z, level=level, u=640.0 + rng.uniform(0, 1), v=400.0 + rng.uniform(0, 1))
+        rpx = F * R / z
+        pc = project(t.C)
+        a = np.radians(rng.uniform(0, 180))
+        img, true = crop_render(t, seed=s, lines=((pc[0] - d * rpx * np.sin(a), pc[1] + d * rpx * np.cos(a),
+                                                   float(np.degrees(a)), 300.0),))
+        det = detect_targets(img)
+        near = [k for k in range(len(det)) if np.linalg.norm(det.uv[k] - true) < 2]
+        assert len(near) == 1 and np.linalg.norm(det.uv[near[0]] - true) < 0.15, (s, det.rejected)
+
+
+def test_a_short_lit_arc_on_a_tiny_target_is_kept():
+    """A laser line across the ring of a 3 mm dot at 400 mm (100 DN, perimeter about 17 px) lights 2.1 to 3.1 px of it,
+    12 to 18 % of its perimeter; its centre stays within 0.13 px (x23h exp_small_line.py), and the tracker distrusts it
+    for the line: kept."""
+    for s in range(3):
+        t = one_target(u=640.0 + 0.3 * s, v=400.4, level=100.0, R=1.5, z=400.0)
+        ro = F * t.R_ring / t.C[2]
+        pc = project(t.C)
+        a = np.radians(80.0)
+        img, true = crop_render(t, half=30, seed=80 + s,
+                                lines=((pc[0] - 1.28 * ro * np.sin(a), pc[1] + 1.28 * ro * np.cos(a), 80.0, 300.0),))
+        det = detect_targets(img)
+        assert len(det) == 1 and det.rejected["hidden"] == 0, (s, det.rejected)
+        assert np.linalg.norm(det.uv[0] - true) < 0.2

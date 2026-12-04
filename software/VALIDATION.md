@@ -8423,7 +8423,8 @@ figures at 150 mm compare two matchers as well as two camera spacings: read them
 moved in 4 of the 18 dots runs, and 3 as replaced: 150 mm with 23 to 34 in view, seed 0 (2 moved, 1 replaced)
 and seed 1 (1 and 1); 150 mm with 6 to 10 in view, seed 0 (1 and 1); 60 mm with 23 to 34 in view, seed 1
 (1 moved). The 13 recordings of the section above had none; this scene has balls standing above the targets,
-and three of the four runs are at 150 mm. Not looked into. A target said to have moved is left out of the
+and three of the four runs are at 150 mm. Not looked into. (Looked into since: "Task 4b (g)" below. The places
+replaced were 7, not 3, and one of the 13 earlier recordings had one too.) A target said to have moved is left out of the
 positioning; the readings above are with them left out.
 
 **Not safe yet.** Simulation only; three seeds. The false "moved" reports. Today's positioning at 150 mm. The
@@ -8593,6 +8594,102 @@ seeds. Simulation only.
 
 Work files: `D:\OpenHandScan-work\scratch\x23i` (NOTES.md; depth pictures `e1\s0-cam60\valid_000020.png` and
 `e1\s0-cam150\valid_000020.png`).
+
+### Task 4b (g): targets said to have moved where none did (2026-12-03)
+
+Nothing moves in the ball-bar scene, yet in the 18 dots runs of "Task 4b (b)" 5 targets were said to have moved
+and 7 places to have been replaced, in 8 of the 18 runs (that write-up gave 5 and 3, and none in the 13
+earlier recordings: it is 5 and 7, and one place replaced in the earlier 13, walls seed 2 at 50 mm). All
+twelve came from views misread in one eye (`x23h\diag_*.txt`):
+
+- **A laser line on a target's film (8 of the 12, all at 150 mm camera spacing).** The film sends the laser's
+  light back to the laser, so the camera beside that laser sees the line clipped over the dot while the other
+  camera sees it dim. The line's sides pass for the dot's edge: the centre was 0.69 to 0.85 px off in that eye,
+  0.09 to 0.15 px in the other, for up to 40 frames in a row.
+- **A small far target coming out from behind a ball in one eye (4 of the 12, at 60 and at 150 mm).** Its ring
+  was 16 to 44 % hidden and its centre 0.26 to 2.8 px off.
+
+A run of such views agrees on one other place, so the rules for a move or for a wrong place fired. In the
+tracker a steady 0.2 px in one eye is enough for that (the review's probe `p4`: 0.15 px no report, 0.20 px a
+"moved" at the sixth frame).
+
+**The mend, in its second version.** The first version (a bright-line gate with one sign, and the hidden gate's
+floor lowered from 10 to 4 px) had an independent review. It found no wrong result on any recording, but three
+gaps: the gate saw no line on a dot brighter than about 117 DN; small tilted targets hidden by 2.5 to 4 px
+still passed 0.2 to 1.2 px off; and the 4 px floor refused good views of small far targets with a laser line
+across their dark ring (160 of 280 staged views, all under 0.12 px off). The second version:
+
+- **The detector does not take a dot with a line on its film** (gate `bright_line`): the brightest sample
+  inside the disc stands more than 1.2 contrasts over the dot's level, or, on a dot under the clip, clipped
+  samples lie at 0.7 to 0.85 of its radius on a run of more than 15 % of its 32 rays.
+- **The detector does not take a dot whose ring is covered** over more than 5 % of its perimeter (part of the
+  gate `hidden`): lit against the opposite side at each of 2, 4.5, 7 and 9.5 px beyond the edge. A laser line
+  across the ring is a band a few px wide and never lights all four.
+- **The tracker leaves out a view whose ring is lit with no laser line near** (`lit_unexplained`): lit along
+  more than 2 px and 10 % of the perimeter, with no laser point in the ring zone. On the ball bar's own frames
+  the ball beyond the ring is as bright as the table, so the detector's covered arc is 0 there; the tracker has
+  the laser points and can tell a line from something in front.
+- **The 10 px floor for a lit arc is back**, so a laser line across a small target's ring is kept as before.
+
+Every view left out is counted, by cause, in the report (`dot_targets.targets.views_not_taken`: `hidden`,
+`bright_line`, `lit_no_laser`). There is no warning for them yet.
+
+**Results** (processor; the planner's replay with the real new detector and tracker on all 33 recordings,
+`x23h_check2\cmp_*.txt`, equal to the author's tables `x23h\table3_*.md`):
+
+| | moved | replaced | one-eye events | pose error |
+|---|---|---|---|---|
+| 18 ball-bar runs | 5 to 0 | 7 to 0 | 62 to 2 | medians within 0.0012 mm of before; maxima at most 0.002 mm worse, one 0.017 mm better |
+| 13 earlier recordings (panel, walls) | 0 | 1 to 0 | 14 to 2 | panel the same to 0.0001 mm; walls medians 0.0000 to 0.0010 mm worse, three maxima better (0.143 to 0.060 mm the largest), the others at most 0.003 mm worse |
+| 2 recordings with 4 lasers (the review's) | 1 to 0 | 1 to 0 | 15 to 0 | 96 to 97 and 53 to 55 frames positioned; one median 0.0177 to 0.0208 mm, its maximum 0.095 to 0.079 mm |
+
+Frames positioned: unchanged on the 31 recordings (one of them had gained a frame in the first version and
+does not now).
+
+**The review's probes again, on the second version** (`x23h_check2`):
+- Good views with a laser line across the dark ring (`p1b`): 3 of 280 lost (the first version 160), those 3
+  were 0.04 px off.
+- Clean targets, no line (`p1` grid and edge, 1,216 renders): the same refusals as before the mend.
+- A clipped line on the film of an unsaturated dot of 100 to 200 DN (`p3` e): none of 64 kept. At 240 DN
+  with the line near the centre: 6 of 8 kept, 0.12 px off.
+- A ball over the ring of a small tilted target (`p3b`): the review's named cases (cover 2.5 to 4 px) all
+  refused; of 6 mm targets at 300 mm with 3 to 4 px covered, 4 of 48 still pass, 0.11 to 0.30 px off.
+- A laser line across the dark ring, over a grid of sizes, distances and brightness (`p1` ringline, 864
+  renders): 266 refused before the mend, 317 now (the first version: 700 of 1,296 against 404); the 51 more
+  are mostly small far targets whose old views were up to 0.40 px off, a few were good.
+- Glints and dust of 300 DN on the film of a 100 DN dot (`p1` pert): 53 more refused than before, as in the
+  first version: such a view cannot be told from a laser line.
+
+**Tests.** New and seen failing: 7 on the code before the mend, 17 more on the first version. Counts now:
+`test_vision_targets.py` 88, `test_track_dot_targets.py` 48, `test_app_process_dots.py` 128. No test changed
+or removed. The author's 29 deliberate faults in the deciding lines are all caught (`x23h\mut2_out.txt`). On
+the frozen copy of the commit, 11 test files: 359 passed and 3 skipped on the graphics card, 358 and 4 on the
+processor; ruff clean; no new graphics-driver timeout.
+
+**Not safe yet.**
+- **A saturated dot shows no line on it.** Its level is the clip, so neither sign can fire. In the review's
+  probe (`p3` a) a dot that only just clips (300 DN) with a line on its film is kept 0.25 to 0.38 px off, a
+  very bright one (900 DN) 0.10 to 0.17 px off. That is enough for a false "moved" if it lasts. Not mended.
+- Short covered arcs still pass: under 5 % of the perimeter in the detector, and under 2 px or 10 % in the
+  tracker.
+- The tracker's rule trusts the laser points: a laser line the extractor misses beside a target makes its lit
+  ring look like something in front, and the view is left out.
+- **A real move is not reported while the moved target's view in one eye is refused in every frame**; these
+  gates make that likelier. In the review's toy case a move was caught three frames later when that eye's view
+  was refused every second frame, and never when it was refused in all.
+- All limits (1.2 contrasts, 15 % of the rays, 5 %, 2 px, 10 %) were chosen on simulated pictures. On the first
+  real stickers read `views_not_taken`: glints and uneven light may cost good views there.
+- The walls' medians, up to 0.001 mm worse: not explained for this version. For the first version the review
+  showed that dropping as many views at random does the same (`x23h_review\rnd_eval.txt`).
+
+**Who checked what.** Written by an agent. Its first version had an independent review (a second agent);
+this second version was checked by the planner: that review's probes, the replay of all 33 recordings with
+the real detector (the author's own replays had used stored detections filtered by the new rules, compared
+with the real detector on 3 recordings), and the tests on both compute paths. It had no second independent
+review. Dots mode is off by default. Simulation only.
+
+Work files: `D:\OpenHandScan-work\scratch\x23h` (the agent's, NOTES.md), `x23h_review` (the reviewer's),
+`x23h_check2` (the planner's check; `x23h_frozen3` the frozen copy).
 
 ## A scan's cleaning removed small objects without a word (ENGINE_PLAN X24, 2026-11-29): mended for a single scan
 

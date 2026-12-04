@@ -71,6 +71,26 @@ How:
      25th percentile), so a narrow ring with a lit surface beyond still reads as the ring. A target's ring
      is black (2.5 to 7.6 DN in the simulator's frames); a projector dot that saturates on a white surface
      has the lit surface around it, and a bright patch without a ring is no target.
+   * ``hidden``: something nearer covers part of the target (:func:`_cut_arc`): its ring lit along an arc
+     longer than ``hidden_frac`` (15 %) of the disc's perimeter and than ``hidden_min_px`` (10 px), or its edge
+     cut or out of place along more than ``hidden_moved_px`` (3 px), or its ring *covered* along an arc longer
+     than ``cover_frac`` (5 %) of the perimeter: lit against the opposite side at every one of ``cover_px`` (2 to
+     9.5 px) beyond the edge, as a nearer thing over the ring and beyond it is, and a laser line across the ring
+     (a band a few px wide) is not. A short lit arc alone is left to the tracker, which knows whether a laser line
+     explains it (``lit_px``; ``ohs.track.dot_targets.lit_unexplained``): on a small target a line across the ring
+     lights 4 to 7 px, harmlessly (x23h review, R3). Over the 31 recordings of x23h (117,022 detections the
+     detector kept before), the covered arc refuses 54 views matched to a target, every one more than 0.1 px off
+     (median 0.49 px on the ball bar, 0.63 on the walls and the panel).
+   * ``bright_line``: a line on the film brighter than the film's own return. The film sends a laser's light
+     back to the laser, so the camera beside it sees the line clipped over an unsaturated dot, and the line's
+     sides pass for the dot's edge (x23h: the right eye at 150 mm camera spacing, 0.26 to 0.85 px off with a
+     sigma of 0.02). Two signs: the brightest sample inside the disc (7 radii to ``over_reach``, 0.75, of its
+     radius, 32 rays) brighter than its level by more than ``max_over`` (1.2) times its contrast (on the ball bar
+     125 such views, 49 % more than 0.2 px off; between 0.8 and 1.2 contrasts at most 6 % of a bin); or, on a dot
+     whose level is under the clip, clipped samples at ``clip_at`` (0.7 to 0.85) of its radius on a run of more
+     than ``clip_run`` (15 %) of its rays (a dot brighter than about 117 DN cannot be 1.2 contrasts under the line,
+     which clips: staged at 130 to 240 DN, 0.22 to 0.38 px off; on the 31 recordings 14 more views, at most 0.67
+     px off). A saturated dot shows no line on it (its level is the clip): such a view is not seen, not safe.
    * ``flat``: ``(level - ring) / (peak - ring)`` at 0.45-0.6 of the radius under ``min_flat`` (0.85). A
      disc is flat inside (0.95-1.0, saturated 1.0); a projector dot or a glow is a bell (dots: 0.68
      median, 0.93 at most). An unsaturated dot under about 7 px across is a bell too and is rejected here:
@@ -127,8 +147,8 @@ __all__ = [
 ]
 
 #: the gates, in the order they are applied (a candidate counts under the first that rejects it)
-REJECT_REASONS = ("invalid", "fit", "border", "size", "axis_ratio", "contrast", "hidden", "flat", "sharpness",
-                  "neighbour")
+REJECT_REASONS = ("invalid", "fit", "border", "size", "axis_ratio", "contrast", "hidden", "bright_line", "flat",
+                  "sharpness", "neighbour")
 
 
 @dataclass(frozen=True)
@@ -176,6 +196,14 @@ class TargetParams:
     hidden_moved_px: float = 3.0  # ... as is one whose edge is cut or out of place along an arc longer than this
     hidden_lit_dn: float = 10.0  # the ring is lit along a ray where it stands this far over the opposite side
     hidden_edge_px: float = 0.3  # ... or the edge is out of place along a ray by more than this
+    cover_frac: float = 0.05  # a disc whose ring is covered (something lit over the ring and beyond it, at each of
+    cover_px: tuple[float, ...] = (2.0, 4.5, 7.0, 9.5)  # cover_px beyond its edge) along more than this share of its
+    # perimeter (two of the 96 rays at least) is partly hidden (0: no such gate)
+    max_over: float = 1.2  # a disc with a sample inside (to over_reach of its radius) brighter than its level by more
+    # than this many times its contrast holds a line brighter than the film's own return: rejected (0: no such gate)
+    over_reach: float = 0.75
+    clip_at: tuple[float, ...] = (0.7, 0.775, 0.85)  # ... as does a disc whose level is under the clip with clipped
+    clip_run: float = 0.15  # samples at these shares of its radius on a run of more than this share of its rays (0: off)
     min_flat: float = 0.85  # the disc at half its radius, (level - ring) / (peak - ring): a disc is flat
     early_slack: float = 0.75  # step 1: contrast, ring and flatness on the first ellipse, this much looser
     min_sharpness: float = 0.15
@@ -218,6 +246,9 @@ class TargetDetections:
     candidates_fate: np.ndarray = field(default_factory=lambda: np.zeros(0, dtype=str))  # "" kept, else the gate
     noise_scale: np.ndarray = field(default_factory=lambda: np.zeros(0))  # (N,) image noise / model noise, >= 1
     warnings: list[str] = field(default_factory=list)  # what kept the detector from seeing the whole image
+    lit_px: np.ndarray = field(default_factory=lambda: np.zeros(0))  # (N,) the longest arc of its ring that something
+    # lights (px, :func:`_cut_arc`; kept under the hidden gate's limits): a laser line across the ring, or something in
+    # front of it (the tracker tells them apart by the laser points, ``ohs.track.dot_targets``); empty when not measured
 
     def __len__(self) -> int:
         return int(len(self.uv))
@@ -729,9 +760,17 @@ def _detect(image: np.ndarray, p: TargetParams, method: str) -> TargetDetections
     con = peak - ring
     gate("contrast", (con < p.min_contrast_dn) | (ring > np.maximum(p.max_ring_frac * peak, p.ring_black_dn)))
     if p.hidden_min_px > 0:
-        lit_arc, moved_arc = _cut_arc(f, c, a, b, th, ring, peak, p)
-        gate("hidden", (lit_arc > np.maximum(p.hidden_min_px, p.hidden_frac * _perimeter(a, b)))
-             | (moved_arc > p.hidden_moved_px))
+        lit_arc, moved_arc, cov_arc = _cut_arc(f, c, a, b, th, ring, peak, p)
+        perim = _perimeter(a, b)
+        hid = (lit_arc > np.maximum(p.hidden_min_px, p.hidden_frac * perim)) | (moved_arc > p.hidden_moved_px)
+        if p.cover_frac > 0:
+            hid |= cov_arc > p.cover_frac * perim
+        gate("hidden", hid)
+    if p.max_over > 0:
+        line = lv["over"] > peak + p.max_over * con
+        if p.clip_run > 0:
+            line |= (peak < p.saturation_dn) & (lv["clip_run"] > p.clip_run)
+        gate("bright_line", line)
     gate("flat", flat < p.min_flat)
     gate("sharpness", res["slope"] < p.min_sharpness * np.maximum(con, 1e-6))
     # neighbours: another bright solid thing too close: a kept target, or a candidate dropped for its size,
@@ -768,7 +807,8 @@ def _detect(image: np.ndarray, p: TargetParams, method: str) -> TargetDetections
         peak=(peak[keep] / scale).astype(np.float64), saturated=sat[keep].astype(bool),
         ring=(ring[keep] / scale).astype(np.float64), fit_rms_px=res["rms"][keep].astype(np.float64),
         rejected=rej, n_candidates=M, candidates_uv=c.astype(np.float64),
-        candidates_fate=np.asarray(fate, dtype=str), noise_scale=kn.astype(np.float64), warnings=warn)
+        candidates_fate=np.asarray(fate, dtype=str), noise_scale=kn.astype(np.float64), warnings=warn,
+        lit_px=(lit_arc[keep] if p.hidden_min_px > 0 else np.zeros(len(keep))).astype(np.float64))
 
 
 def _noise_scale(f, c, a, b, th, p: TargetParams) -> np.ndarray:
@@ -861,11 +901,12 @@ def _cut_arc(f, c, a, b, th, ring, level, p: TargetParams, R: int = 96) -> tuple
       disc's wider edge shifts alike all round): a dark edge cutting the disc near its rim.
 
     Each arc is the longest run of such rays round the circle, measured along the edge. A laser line across
-    the ring lights a short arc (8 px on a 6 mm dot at 250 mm), a nearer edge a long one; a moved edge is
-    never seen on a whole target."""
+    the ring lights a short arc (8 px on a 6 mm dot at 250 mm, under 15 % of its perimeter), a nearer edge a long
+    one; a moved edge is never seen on a whole target. On a small or tilted target a short arc is a large share of
+    its edge: the gate takes the share (``hidden_frac``), with a floor of ``hidden_min_px`` (module docstring)."""
     M = len(c)
     if M == 0:
-        return np.zeros(0)
+        return np.zeros(0), np.zeros(0), np.zeros(0)
     phi = (np.arange(R) + 0.5) * (2 * np.pi / R)
     re = _ellipse_radius(phi[None, :], a[:, None], b[:, None], th[:, None])
     cp, sp = np.cos(phi)[None, :, None], np.sin(phi)[None, :, None]
@@ -901,7 +942,14 @@ def _cut_arc(f, c, a, b, th, ring, level, p: TargetParams, R: int = 96) -> tuple
     moved = (iv < ring[:, None] + 0.5 * con) | (has & (np.nan_to_num(dev, nan=0.0) < -p.hidden_edge_px))
     moved &= ~np.roll(moved, R // 2, axis=1)  # moved on both sides alike: a line through the centre, not an edge
     step = 2 * np.pi * re / R  # arc length of one ray's share of the edge
-    return _longest_run(lit, step), _longest_run(moved, step)
+    # covered: something lit stands over the ring and beyond it, against the opposite side, at every one of
+    # cover_px beyond the edge along the ray: a nearer thing in front. A laser line across the ring lights a band
+    # a few px wide, not all of them (beyond it the ring or the surface is dark again); a lit surface beyond the
+    # ring all round is lit on both sides alike
+    tc = re[:, :, None] + np.asarray(p.cover_px, np.float64)[None, None, :]
+    cv = _sample(f, cx + tc * cp, cy + tc * sp)
+    covered = (cv - np.roll(cv, R // 2, axis=1) > np.maximum(p.hidden_lit_dn, 0.05 * con)[:, :, None]).all(axis=2)
+    return _longest_run(lit, step), _longest_run(moved, step), _longest_run(covered, step)
 
 
 def _longest_run(bad: np.ndarray, step: np.ndarray) -> np.ndarray:
@@ -946,7 +994,16 @@ def _levels(f, c, a, b, th, p: TargetParams) -> dict[str, np.ndarray]:
     mid = np.median(in_v[:, :, 3:5].reshape(M, -1), axis=1)  # at 0.45-0.6 of the radius
     flat = (mid - ring) / np.maximum(peak - ring, 1e-6)
     sat = np.mean(inner >= p.saturation_dn, axis=1) >= 0.5
-    return {"ring": ring, "peak": peak, "flat": flat, "sat": sat, "reach": (ring_in + ring_w).max(axis=1)}
+    # the brightest of the inside to over_reach of the radius (7 radii): a line on the film brighter than the film
+    to = re[:, :, None] * np.linspace(0.0, p.over_reach, 7)[None, None, :]
+    over = _sample(f, c[:, 0, None, None] + to * cp, c[:, 1, None, None] + to * sp).reshape(M, -1).max(axis=1)
+    # the share of the rays (the longest run of them round the circle) holding a clipped sample near the rim
+    # (clip_at of the radius): a line clipped over a dot that does not clip itself
+    tk = re[:, :, None] * np.asarray(p.clip_at, np.float64)[None, None, :]
+    ck = (_sample(f, c[:, 0, None, None] + tk * cp, c[:, 1, None, None] + tk * sp) >= p.saturation_dn).any(axis=2)
+    clip_run = _longest_run(ck, np.full(ck.shape, 1.0 / R))
+    return {"ring": ring, "peak": peak, "flat": flat, "sat": sat, "reach": (ring_in + ring_w).max(axis=1), "over": over,
+            "clip_run": clip_run}
 
 
 def _centroid(f, uv, a, b, th, ring, grow=2.0, rounds=3, noise_dn=2.0, shot=0.02):

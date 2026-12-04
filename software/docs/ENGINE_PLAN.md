@@ -1700,8 +1700,14 @@ only when it is really hard.
    camera spacing, three seeds. With six or more targets in view dots mode reads the bar within 0.03 mm
    of what the true poses read (11 of 12 runs); with 4 or 5 it refuses. The scale bar from the map:
    0.016 mm at most at 60 mm, 0.007 at 150 mm. What is left (0.15 mm on the laser points, 0.5 mm on the
-   mesh) is the surface on a small ball, not the positioning. Found on the way, open: (g) 5 targets said
-   to have moved in 4 of 18 runs where none did; (h) today's positioning, without dots, is 5 to 20 mm off
+   mesh) is the surface on a small ball, not the positioning. Found on the way: (g) 5 targets said
+   to have moved and 7 places replaced where nothing moved: **mended 2026-12-03** (`VALIDATION.md`,
+   "Task 4b (g)"). Both came from views misread in one eye: a laser line clipped on a target's film
+   (seen by the camera beside that laser), and a small far target half behind a ball. Such views are
+   now not taken, and counted in the report by cause. All 33 recordings: no false move or replacement,
+   poses within 0.003 mm of before. Still open there: a saturated dot hides a line on it (up to
+   0.38 px off), the limits come from simulation only, and no warning yet when many views are left
+   out; (h) today's positioning, without dots, is 5 to 20 mm off
    at 150 mm on this scene: **diagnosed 2026-12-03** (`VALIDATION.md`, "Task 4b (h)"). The 150 mm runs
    had fallen back to the processor's matcher (the graphics card's needs 496 work-items a group, this
    PC's card allows 256), and at 150 mm the matcher loses the near, sloped and edge-of-view surfaces
