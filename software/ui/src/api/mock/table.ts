@@ -213,7 +213,7 @@ export function mockTable(positions: Float32Array, indices: Uint32Array, plane: 
       raised,
       thin_limit_mm: FIND_MM,
       thin_keep_mm: THIN_MM,
-      limit: `On this table a part lying flat that is thinner than ${FIND_MM.toFixed(2)} mm cannot be told from it. From ${THIN_MM.toFixed(2)} mm (and 20 mm across) it stays, where the table round it is as flat as here. Where its top lies near the margin (1 mm), it can dip into the margin in places: those places may go with the table, drawn and listed. What is left of its top is then a loose piece; one whose median height is from 0.40 to 1.40 mm above the table stays and is named where it rises clearly above the table round it, else goes with the table as crumbs, said in one sentence. Between the two limits a part goes with the table, drawn and listed, unless you keep it.`,
+      limit: `On this table a part lying flat that is thinner than ${FIND_MM.toFixed(2)} mm cannot be told from it. From ${THIN_MM.toFixed(2)} mm (and 20 mm across) it stays, where the table round it is as flat as here. Where its top lies near the margin (1 mm), it can dip into the margin in places: those places may go with the table, drawn and listed. What is left of its top is then a loose bit; one whose median height is from 0.40 to 1.40 mm above the table stays and is named where it rises clearly above the table round it, else goes with the table as crumbs, said in one sentence. Between the two limits a part goes with the table, drawn and listed, unless you keep it.`,
       warnings,
       rule:
         "The demo knows where its table is. A face is removed when it faces the table's way (within 45° of its normal) and lies at most " +

@@ -291,7 +291,7 @@ class SupportFinding:
         return (f"On this table a part lying flat that is thinner than {self.thin_limit_mm:.2f} mm cannot be told from it. "
                 f"From {self.thin_keep_mm:.2f} mm (and 20 mm across) it stays, where the table round it is as flat as here. "
                 f"Where its top lies near the margin ({top:g} mm), it can dip into the margin in places: those places may go "
-                "with the table, drawn and listed. What is left of its top is then a loose piece; one whose median height is "
+                "with the table, drawn and listed. What is left of its top is then a loose bit; one whose median height is "
                 f"from {self.band_mm:.2f} to {top + self.band_mm:.2f} mm above the table stays and is named where it rises "
                 "clearly above the table round it, else goes with the table as crumbs, said in one sentence. Between the "
                 "two limits a part goes with the table, drawn and listed, unless you keep it.")
@@ -545,7 +545,7 @@ def _raised(V: np.ndarray, F: np.ndarray, fa: np.ndarray, hc: np.ndarray, hmax: 
 
 def _more_pieces_sentence(m: int) -> str:
     """The line for kept loose pieces past the first eight named (3.)."""
-    return f"{m} more loose piece{'s' if m != 1 else ''} like these {'are' if m != 1 else 'is'} kept."
+    return f"{m} more loose bit{'s' if m != 1 else ''} like these {'are' if m != 1 else 'is'} kept."
 
 
 def _crumbs_sentence(c: dict, keep_k: float) -> str:
@@ -576,7 +576,7 @@ def _crumbs_sentence(c: dict, keep_k: float) -> str:
             else:
                 why.append(f"for {m} of them no table round {them} could be measured, and {it} rise{'' if s else 's'} less "
                            f"than {kk} times the table's own scatter")
-    return (f"{k} loose piece{'s' if k != 1 else ''} lying flat, {'their' if k != 1 else 'its'} median height up to "
+    return (f"{k} loose bit{'s' if k != 1 else ''} lying flat, {'their' if k != 1 else 'its'} median height up to "
             f"{hi:.2f} mm above the table, go{'' if k != 1 else 'es'} with it as crumbs: {'; '.join(why)}. There a "
             f"thin part lying flat whose top is less than about {math.ceil(10 * hi) / 10:.1f} mm above the table "
             "cannot be told from it.")
@@ -877,7 +877,7 @@ def find_support(V: np.ndarray, F: np.ndarray, *, normals: np.ndarray | None = N
     if len(warned) > 8:
         warnings.append(f"{len(warned) - 8} more raised areas like these go with the table; each is listed and drawn.")
     for r in unsure_left[:8]:
-        warnings.append(f"A loose piece {r['size_mm']:.0f} mm across, {r['height_mm']:.2f} mm above the table, {at(r)}, lies flat "
+        warnings.append(f"A loose bit {r['size_mm']:.0f} mm across, {r['height_mm']:.2f} mm above the table, {at(r)}, lies flat "
                         "just above the table: it may be a thin part lying flat (or what is left of one)"
                         f"{', so it is kept' if r['at_risk'] else ''}. It is a loose bit of its own now: Remove loose bits may "
                         "take it if it is small.")

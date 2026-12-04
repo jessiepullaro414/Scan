@@ -527,14 +527,14 @@ def test_the_table_round_a_piece_is_the_plane_not_the_plate():
 def test_the_crumbs_and_more_pieces_sentences_agree_in_number():
     from ohs.mesh.support import _crumbs_sentence, _more_pieces_sentence
 
-    assert _more_pieces_sentence(1) == "1 more loose piece like these is kept."
-    assert _more_pieces_sentence(3) == "3 more loose pieces like these are kept."
+    assert _more_pieces_sentence(1) == "1 more loose bit like these is kept."
+    assert _more_pieces_sentence(3) == "3 more loose bits like these are kept."
     one = _crumbs_sentence({"n": 1, "hi": 1.06, "unmeasured": 1}, 4.0)
-    assert one.startswith("1 loose piece lying flat, its median height up to 1.06 mm above the table, goes with it as crumbs: "
+    assert one.startswith("1 loose bit lying flat, its median height up to 1.06 mm above the table, goes with it as crumbs: "
                           "no table round it could be measured, and it rises less than 4 times the table's own scatter.")
     assert "uneven" not in one
     many = _crumbs_sentence({"n": 5, "hi": 1.9, "uneven": 1, "low": 1, "crowded": 1, "unmeasured": 2}, 4.0)
-    assert many.startswith("5 loose pieces lying flat, their median height up to 1.90 mm above the table, go with it as crumbs: ")
+    assert many.startswith("5 loose bits lying flat, their median height up to 1.90 mm above the table, go with it as crumbs: ")
     for part in ("the table round 1 of them is uneven", "1 of them rises less than 4 times the scatter of the table round it",
                  "1 of them lies among many such pieces close by, where no table round it could be measured",
                  "for 2 of them no table round them could be measured, and they rise less than 4 times"):
