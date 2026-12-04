@@ -2002,7 +2002,7 @@ VALIDATION.md, "The source review, round 2".
   it changes what the app does): when the app has asked for a pass from a given place, may the alignment use that
   place to choose between two fits it finds equally good (and still refuse when neither agrees with it)? Then settle
   the test's scenario on the lossless replay and switch it over. Until then the test stays as it was and can fail
-  under load (once in four whole-suite runs so far).
+  under load (in two of the five whole-suite runs so far, the last two, on the graphics-card path, each time with 156 and 51 frames recorded).
 - [ ] **Known limits left as they are, said to the user:** Remove the table removes a loose piece under 25 mm2 just
   above the table with only a count (a washer about 5 mm across); the older rule for raised areas can still call the
   tops of shims lying close together "uneven", said in a warning; at a matcher fallback the tracker's weight threshold

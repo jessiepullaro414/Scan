@@ -8977,6 +8977,14 @@ pass for it is not aligned: "it fits about as well turned round (91 % as well, 7
 only when frames were dropped, and it is left on the old replay until its scenario is settled (ENGINE_PLAN SR10); the
 lossless replay is kept as a helper with its own test. The check of this change: 135 passed on the graphics card and on the processor (the two tests, their neighbours and the engine's sentences), ruff clean.
 
+**The third whole-suite run (on ae5477d).** Processor: 3,058 passed, 95 skipped, none failed. Graphics card: 3,134
+passed, 18 skipped, 1 failed: the second-pass test again, with exactly the numbers of its earlier failure (156 and 51
+frames recorded; merged 0.8939754 against the first scan's 0.8939789). Under the whole suite's load on the graphics card
+the live replay has now given that combination in two runs of two, so until ENGINE_PLAN SR10 is settled the suite
+carries this one known failure on the graphics-card path; alone the test passes. Driver timeouts: 5 before and after.
+The exe rebuilt from ae5477d is 527 MB and starts in 2 s; its alignment check passes and it gives the same wall and hole
+readings as the Python engine.
+
 **Remove the table and a plate about as thick as the margin (SR2).** Simulated scenes, the box scene with a plate
 beside it. On the original code:
 
