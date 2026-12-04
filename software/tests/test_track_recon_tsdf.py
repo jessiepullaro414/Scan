@@ -497,12 +497,196 @@ def test_gpu_brick_search_finds_the_cpu_bricks():
         assert gpu is not None and len(gpu) > 50
         assert np.array_equal(gpu, v._frame_bricks(d, T)), ang
         v.integrate(d, None, T)
+    # the block search (SR1) on features narrower than the step, on and off, also where the blocks run past the
+    # image (322 x 203 at a step of 4)
+    from ohs.track import recon_tsdf as RT
+
+    span0 = RT.BLOCK_SPAN
+    try:
+        for size, vox in (((W, H), 2.0), ((322, 203), 4.0)):
+            for on, span in ((True, span0), (False, span0), (True, -1.0)):  # -1: every block
+                RT.BLOCK_SPAN = span
+                vf = feature_volume("gpu", size, vox, on)
+                for k, ang in enumerate((0.0, 15.0)):
+                    T = make_se3(Rotation.from_euler("xy", [ang, -0.5 * ang], degrees=True).as_matrix(),
+                                 np.array([2.0 * k, 1.0 * k, 0.0]))
+                    d = feature_depth(vf, T, rng)
+                    hold = vf._upload_images(np.ascontiguousarray(d), None)
+                    gpu = vf._frame_bricks_gpu(vf._img_bufs[1], T, d.shape)
+                    vf.queue.finish()
+                    del hold
+                    assert gpu is not None and len(gpu) > 50
+                    assert np.array_equal(gpu, vf._frame_bricks(d, T)), (size, on, span, ang)
+                vf.close()
+    finally:
+        RT.BLOCK_SPAN = span0
     far = make_se3(np.eye(3), np.array([0.0, 0.0, -2.0 * 512 * 8 * v.voxel_mm]))  # 2 x the key range behind
     d = plane_depth(far)
     d[:] = 300.0
     n0 = v.n_bricks
     v.integrate(d, None, far)
     assert v.n_bricks > n0  # fused, through the CPU search
+
+
+# --------------------------------------------------------------------------- the block search (ENGINE_PLAN SR1)
+def feature_volume(backend: str, size=(W, H), voxel_mm: float = 2.0, block_search: bool = True) -> ConfidenceTsdf:
+    w, h = size
+    Ks = np.array([[FX, 0.0, (w - 1) / 2], [0.0, FX, (h - 1) / 2], [0.0, 0.0, 1.0]])
+    return ConfidenceTsdf(Ks, size, voxel_mm=voxel_mm, trunc_mm=2.0 * voxel_mm, depth_min_mm=150.0,
+                          depth_max_mm=450.0, backend=backend, block_search=block_search)
+
+
+def feature_depth(v: ConfidenceTsdf, T: np.ndarray, rng=None) -> np.ndarray:
+    """A plane (noisy with ``rng``) with features between the sampled pixels (``v._step``): a proud strip one
+    pixel wide, a recessed slot, a depth step, ties (a flat patch), blocks whose sample has no depth but whose
+    other pixels stand proud, holes and depth out of range."""
+    w, h = v.image_size
+    s = v._step
+    vs, us = np.mgrid[0:h, 0:w].astype(np.float64)
+    K_ = v.K
+    r = np.stack([(us - K_[0, 2]) / K_[0, 0], (vs - K_[1, 2]) / K_[1, 1], np.ones_like(us)], axis=-1) @ T[:3, :3].T
+    d = ((Z0 - T[2, 3]) / r[..., 2]).astype(np.float32)
+    if rng is not None:
+        d += rng.normal(0.0, 0.3, d.shape).astype(np.float32)
+    off = (s // 2 + 1) % s  # a column / row no sample is on
+    d[:, 40 + off] -= 45.0  # proud strip
+    d[:, 80 + off] += 40.0  # recessed slot
+    d[:, w - 60:] += 30.0  # depth step
+    d[20:40, 100:140] = 280.0  # flat: ties everywhere
+    blk = d[60:80, 160:200]
+    blk[:] -= 60.0  # a proud patch ...
+    blk[(s // 2 - 60 % s) % s::s, (s // 2 - 160 % s) % s::s] = np.nan  # ... whose sampled pixels have no depth
+    d[100:110, 20:30] = np.nan
+    d[h - 20:, :20] = 900.0
+    return d
+
+
+def today_frame_bricks(v: ConfidenceTsdf, depth: np.ndarray, T_wc: np.ndarray) -> np.ndarray:
+    """``ConfidenceTsdf._frame_bricks`` as it was before the block search (a copy): what the search off must give."""
+    from ohs.track.recon_tsdf import BRICK, _decode, _encode
+
+    h, w = depth.shape
+    s = v._step
+    K_ = v.K
+    vs, us = np.mgrid[s // 2:h:s, s // 2:w:s].astype(np.float64)
+    y = (vs - K_[1, 2]) / K_[1, 1]
+    x = (us - K_[0, 2] - K_[0, 1] * y) / K_[0, 0]
+    rays = np.stack([x, y, np.ones_like(x)], axis=-1).astype(np.float32)
+    z = depth[s // 2::s, s // 2::s]
+    ok = (z >= v.depth_min_mm) & (z <= v.depth_max_mm)
+    if not ok.any():
+        return np.zeros((0, 3), dtype=np.int64)
+    inv = np.float32(1.0 / (BRICK * v.voxel_mm))
+    R = (T_wc[:3, :3] * inv).astype(np.float32)
+    D = rays @ R.T
+    zz = np.where(ok, z, np.float32(0.0)).astype(np.float32)
+    P0 = D * zz[..., None] + (T_wc[:3, 3] * inv).astype(np.float32)
+    tr = np.float32(v.trunc_mm)
+    parts = []
+    for off in (-tr, np.float32(0.0), tr):
+        enc = _encode(np.floor(P0 + off * D).reshape(-1, 3).astype(np.int64)).reshape(z.shape)
+        dup = np.zeros(z.shape, dtype=bool)
+        dup[:, 1:] = (enc[:, 1:] == enc[:, :-1]) & ok[:, :-1]
+        dup[1:, :] |= (enc[1:, :] == enc[:-1, :]) & ok[:-1, :]
+        parts.append(enc[ok & ~dup])
+    return _decode(np.unique(np.concatenate(parts)))
+
+
+def reference_block_bricks(v: ConfidenceTsdf, depth: np.ndarray, T_wc: np.ndarray) -> np.ndarray:
+    """The block search written plainly, as the kernel does it: today's bricks, and per block (rows from
+    ``j * step``, columns from ``i * step``, inside the image) whose sample has no depth or whose valid depths
+    span more than ``BLOCK_SPAN`` times the truncation, the first nearest and the first farthest valid pixel in
+    row-major order, each ray at d - trunc, d, d + trunc."""
+    from ohs.track.recon_tsdf import BLOCK_SPAN, BRICK, _decode, _encode
+
+    h, w = depth.shape
+    s = v._step
+    gh, gw = len(range(s // 2, h, s)), len(range(s // 2, w, s))
+    inf = np.float32(np.inf)
+    zlo, zhi = np.full((gh, gw), inf, np.float32), np.full((gh, gw), -inf, np.float32)
+    klo, khi = np.full((gh, gw), -1), np.full((gh, gw), -1)
+    jj, ii = np.mgrid[0:gh, 0:gw]
+    for k in range(s * s):  # row-major in the block; strictly nearer / farther: the first one on a tie
+        yy, xx = jj * s + k // s, ii * s + k % s
+        inside = (yy < h) & (xx < w)
+        dk = np.full((gh, gw), np.nan, np.float32)
+        dk[inside] = depth[yy[inside], xx[inside]]
+        okk = (dk >= v.depth_min_mm) & (dk <= v.depth_max_mm)
+        a = okk & (dk < zlo)
+        zlo[a], klo[a] = dk[a], k
+        b = okk & (dk > zhi)
+        zhi[b], khi[b] = dk[b], k
+    zs = depth[s // 2::s, s // 2::s]
+    sample_ok = (zs >= v.depth_min_mm) & (zs <= v.depth_max_mm)
+    with np.errstate(invalid="ignore"):
+        take = (klo >= 0) & (~sample_ok | ((zhi - zlo) > np.float32(BLOCK_SPAN * v.trunc_mm)))
+    pts = []
+    for kk, zk in ((klo, zlo), (khi, zhi)):
+        m = take
+        pts.append(((ii * s + kk % s)[m], (jj * s + kk // s)[m], zk[m]))
+    u = np.concatenate([p[0] for p in pts]).astype(np.float64)
+    vv = np.concatenate([p[1] for p in pts]).astype(np.float64)
+    z = np.concatenate([p[2] for p in pts]).astype(np.float32)
+    y = (vv - v.K[1, 2]) / v.K[1, 1]
+    x = (u - v.K[0, 2] - v.K[0, 1] * y) / v.K[0, 0]
+    inv = np.float32(1.0 / (BRICK * v.voxel_mm))
+    R = (T_wc[:3, :3] * inv).astype(np.float32)
+    D = np.stack([x, y, np.ones_like(x)], axis=-1).astype(np.float32) @ R.T
+    P = D * z[:, None] + (T_wc[:3, 3] * inv).astype(np.float32)
+    tr = np.float32(v.trunc_mm)
+    enc = [_encode(np.floor(P + off * D).astype(np.int64)) for off in (-tr, np.float32(0.0), tr)]
+    enc.append(_encode(today_frame_bricks(v, depth, T_wc)))
+    return _decode(np.unique(np.concatenate(enc)))
+
+
+def test_the_block_search_is_off_by_default_and_the_search_is_the_old_one():
+    """The block search stays off unless asked for (ENGINE_PLAN SR1: a feature narrower than a voxel can be lost
+    with it): the default model's brick list is, bit for bit, the old search's."""
+    from ohs.track import recon_tsdf as RT
+
+    assert RT.BLOCK_SEARCH is False
+    v = ConfidenceTsdf(K, (W, H), voxel_mm=2.0, trunc_mm=4.0, depth_min_mm=150.0, depth_max_mm=450.0, backend="cpu")
+    assert v.block_search is False
+    rng = np.random.default_rng(7)
+    for ang in (0.0, 20.0):
+        T = make_se3(np.eye(3), np.array([ang / 10.0, 0.0, 0.0]))
+        d = feature_depth(v, T, rng)
+        b = v._frame_bricks(d, T)
+        assert len(b) > 50 and np.array_equal(b, today_frame_bricks(v, d, T)), ang
+
+
+@pytest.mark.parametrize("span", [None, -1.0])
+@pytest.mark.parametrize("size,voxel_mm", [((W, H), 2.0), ((322, 203), 4.0)])
+def test_the_block_search_finds_each_blocks_nearest_and_farthest(size, voxel_mm, span, monkeypatch):
+    """The numpy brick search with the block search on gives the plain reference's bricks (a strip and a slot
+    between the samples, a depth step, ties, blocks whose sample has no depth; the span as it is, and every
+    block); off, exactly the bricks of the search before it. On, it has every brick of the search off, and
+    those of the features too."""
+    from scipy.spatial.transform import Rotation
+
+    from ohs.track import recon_tsdf as RT
+    from ohs.track.recon_tsdf import _encode
+
+    if span is not None:
+        monkeypatch.setattr(RT, "BLOCK_SPAN", span)
+
+    on, off = feature_volume("cpu", size, voxel_mm, True), feature_volume("cpu", size, voxel_mm, False)
+    assert on._step == (2 if voxel_mm == 2.0 else 4)
+    rng = np.random.default_rng(5)
+    for k, ang in enumerate((0.0, 10.0, -25.0)):
+        T = make_se3(Rotation.from_euler("xy", [ang, 0.5 * ang], degrees=True).as_matrix(), np.array([3.0 * k, -k, 0.0]))
+        for noisy in (None, rng):
+            d = feature_depth(on, T, noisy)
+            b_on, b_off = on._frame_bricks(d, T), off._frame_bricks(d, T)
+            assert np.array_equal(b_off, today_frame_bricks(off, d, T)), (ang, noisy)
+            assert np.array_equal(b_on, reference_block_bricks(on, d, T)), (ang, noisy)
+            assert np.isin(_encode(b_off), _encode(b_on)).all() and len(b_on) > len(b_off)
+    plain = plane_depth(make_se3(np.eye(3), np.zeros(3)))[:size[1], :size[0]] if size == (W, H) else None
+    if plain is not None:  # a frame with no sample's depth at all still gets the bricks of its other pixels
+        s = on._step
+        plain[s // 2::s, s // 2::s] = np.nan
+        T0 = make_se3(np.eye(3), np.zeros(3))
+        assert len(off._frame_bricks(plain, T0)) == 0 and len(on._frame_bricks(plain, T0)) > 50
 
 
 def test_gpu_integration_needs_no_wait_after_a_frame():

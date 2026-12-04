@@ -16,6 +16,14 @@ plain averaging cancels across frames come back (``VALIDATION.md``, "Depth confi
 the CPU (sorted brick keys -> pool slot). A frame allocates the bricks its depth band ``[d - trunc,
 d + trunc]`` reaches, sampled about every 2.5 mm across the image (every 4th pixel at 1280 px width)
 and at three depths (the spacing grows with the voxel size, so the samples per brick stay the same).
+**The block search** (``block_search``, OFF by default, ``ConfidenceTsdf(block_search=True)`` turns it on;
+ENGINE_PLAN SR1; off because a feature narrower than a voxel is then fused as free space in more frames and can be
+lost, until a voxel reads more than one pixel): each sample stands for a block of
+step x step pixels; when the sample has no depth, or the block's valid depths span more than ``BLOCK_SPAN``
+times the truncation, the block's nearest and farthest valid pixel are searched as well (the first in the
+block's row-major order on a tie), so a feature narrower than the step (a strip, a slot, an edge) and a block
+whose sample has no depth still get their bricks; about 1.5-2 % more bricks. A block within the span (one
+truncation) lies in its sample's depth band and keeps the sample alone. Off: the samples alone, as before.
 With a GPU this search runs there: a hash set of the frame's bricks, of which only the list comes
 back (keys of 10 bits per axis, within 512 bricks of the first camera; beyond that, the CPU search).
 Voxel ``(x, y, z)`` of brick ``b`` sits at world position ``(8 b + (x, y, z)) *
@@ -226,6 +234,14 @@ INTEGRATE_PACE_EVERY = 64
 CHUNK_BYTES = 64 << 20
 _CANARY = 0x5AC3E197  # the self-check's pattern (module docstring, "Short launches")
 _CANARY_WORDS = 4096
+# The block search (module docstring): the default of the constructor's ``block_search`` (internal: no setting).
+# Off (ENGINE_PLAN SR1): it gains features of a voxel or more that fall between the sampled pixels, but today a
+# feature narrower than a voxel is then fused as free space in more frames and can be lost. On: block_search=True.
+BLOCK_SEARCH = False
+# ... and the span of a block's valid depths (times the truncation) above which it reads the block's nearest and
+# farthest pixel: within one truncation every pixel's depth lies in its sample's band [d - trunc, d + trunc], so
+# the sample alone stands for the block, as before (a negative value: every block)
+BLOCK_SPAN = 1.0
 
 _SRC = r"""
 // OpenCL C 1.2. Sparse confidence TSDF of ohs/track/recon_tsdf.py (see its docstring).
@@ -478,22 +494,21 @@ __kernel void recon_guard_row(__global const uchar *seed, __global float *hs, co
 // The brick search of _frame_bricks: every step-th pixel's ray at d - trunc, d and d + trunc, in bricks
 // relative to an origin brick (r and t are T_wc in bricks, t minus the origin). A key packs 10 bits per
 // axis (+-512 bricks); keys outside that are counted in count[1] and the host searches on the CPU instead.
-// A hash set (open addressing, 0xFFFFFFFF = empty) lets out[] get every brick once.
-__kernel void recon_bricks(
-    __global const float *depth, const int w, const int step, const int gw, const int gh,
+// A hash set (open addressing, 0xFFFFFFFF = empty) lets out[] get every brick once. With wide (the block
+// search), each work-item also reads its block of step x step pixels (rows j*step.., columns i*step..,
+// those inside the image) and, when the sample has no depth or the block's valid depths span more than span,
+// adds the rays of the block's nearest and farthest valid pixel (the first in row-major order on a tie; not
+// again when it is the sample itself, or the nearest one): at most 9 inserts per work-item, and a loop of
+// step x step reads whatever the depth.
+void recon_ray_bricks(
+    const int u, const int v, const float z,
     const float fx, const float fy, const float cx, const float cy, const float sk,
     const float r00, const float r01, const float r02,
     const float r10, const float r11, const float r12,
     const float r20, const float r21, const float r22,
-    const float t0, const float t1, const float t2,
-    const float trunc, const float depth_min, const float depth_max,
+    const float t0, const float t1, const float t2, const float trunc,
     __global uint *table, const int shift, __global uint *out, __global int *count)
 {
-    const int i = get_global_id(0), j = get_global_id(1);
-    if (i >= gw || j >= gh) return;
-    const int u = step / 2 + i * step, v = step / 2 + j * step;
-    const float z = depth[v * w + u];
-    if (!(z >= depth_min && z <= depth_max)) return;  // NaN compares false
     const float y = ((float)v - cy) / fy;
     const float x = ((float)u - cx - sk * y) / fx;
     const float dx = r00 * x + r01 * y + r02, dy = r10 * x + r11 * y + r12, dz = r20 * x + r21 * y + r22;
@@ -523,6 +538,52 @@ __kernel void recon_bricks(
         }
     }
 }
+
+__kernel void recon_bricks(
+    __global const float *depth, const int w, const int h, const int step, const int gw, const int gh,
+    const int wide,
+    const float fx, const float fy, const float cx, const float cy, const float sk,
+    const float r00, const float r01, const float r02,
+    const float r10, const float r11, const float r12,
+    const float r20, const float r21, const float r22,
+    const float t0, const float t1, const float t2,
+    const float trunc, const float depth_min, const float depth_max, const float span,
+    __global uint *table, const int shift, __global uint *out, __global int *count)
+{
+    const int i = get_global_id(0), j = get_global_id(1);
+    if (i >= gw || j >= gh) return;
+    const int u = step / 2 + i * step, v = step / 2 + j * step;
+    const float z = depth[v * w + u];
+    const int cok = z >= depth_min && z <= depth_max;  // NaN compares false
+    if (cok)
+        recon_ray_bricks(u, v, z, fx, fy, cx, cy, sk, r00, r01, r02, r10, r11, r12, r20, r21, r22, t0, t1, t2,
+                         trunc, table, shift, out, count);
+    if (!wide || step < 2) return;
+    const int u0 = i * step, v0 = j * step;
+    int klo = -1, khi = -1;
+    float zlo = 0.0f, zhi = 0.0f;
+    for (int dy = 0; dy < step; ++dy) {
+        const int yy = v0 + dy;
+        for (int dx = 0; dx < step; ++dx) {
+            const int xx = u0 + dx;
+            if (xx >= w || yy >= h) continue;
+            const float d = depth[yy * w + xx];
+            if (!(d >= depth_min && d <= depth_max)) continue;
+            const int k = dy * step + dx;
+            if (klo < 0 || d < zlo) { klo = k; zlo = d; }
+            if (khi < 0 || d > zhi) { khi = k; zhi = d; }
+        }
+    }
+    if (klo < 0) return;  // no valid depth in the block
+    if (cok && !(zhi - zlo > span)) return;  // within the span: the sample stands for the block
+    const int c = (step / 2) * step + step / 2;  // the sample's place in its block
+    if (klo != c)
+        recon_ray_bricks(u0 + klo % step, v0 + klo / step, zlo, fx, fy, cx, cy, sk, r00, r01, r02, r10, r11, r12,
+                         r20, r21, r22, t0, t1, t2, trunc, table, shift, out, count);
+    if (khi != klo && khi != c)
+        recon_ray_bricks(u0 + khi % step, v0 + khi / step, zhi, fx, fy, cx, cy, sk, r00, r01, r02, r10, r11, r12,
+                         r20, r21, r22, t0, t1, t2, trunc, table, shift, out, count);
+}
 """
 _I, _F = np.int32, np.float32
 _ARGS = ([None] * 12 + [_I] + [None, None] + [_I, _I, _I] + [None, None] + [_F] * 5 + [_F] * 12 + [_F] * 10
@@ -532,7 +593,7 @@ _GAP_DIST_ARGS = [None, None, _I, _I, _I]
 _GUARD_MARK_ARGS = [None, None, _I, _I, _I, _F, None, None, _I, _F, _F, _I] + [_F] * 8
 _GUARD_SEED_ARGS = [None, None, _I, _I, _F, _F, _I]
 _GUARD_ROW_ARGS = [None, None, _I, _I, _I]
-_BRICK_ARGS = [None, _I, _I, _I, _I] + [_F] * 5 + [_F] * 12 + [_F] * 3 + [None, _I, None, None]
+_BRICK_ARGS = [None, _I, _I, _I, _I, _I, _I] + [_F] * 5 + [_F] * 12 + [_F] * 4 + [None, _I, None, None]
 _KEY_BITS, _KEY_HALF = 10, 512  # compact brick keys of the GPU search: 10 bits per axis around the origin
 
 
@@ -733,6 +794,10 @@ class ConfidenceTsdf:
     initial_bricks, max_bricks:
         Pool size at the start, and its limit (bricks beyond it are dropped, with a warning in the log, and
         counted: :meth:`capacity_status`).
+    block_search:
+        The brick search also takes each block's nearest and farthest valid pixel (module docstring, "The block
+        search"); ``None`` (the default): ``BLOCK_SEARCH`` (off: the samples alone, as before). True: on (to
+        measure it; no setting shows it).
     """
 
     def __init__(self, K: np.ndarray, image_size: tuple[int, int], voxel_mm: float = 1.0, trunc_mm: float = 4.0,
@@ -742,7 +807,8 @@ class ConfidenceTsdf:
                  back_mm: float | None = None, opposite_mm: float | None = None,
                  opposite_shares: tuple[float, float] = (OPPOSITE_FROM, OPPOSITE_FULL),
                  sigma_guard_mm: float | None = None, sigma_guard_px: float | None = None,
-                 sigma_guard_angle: bool = True) -> None:
+                 sigma_guard_angle: bool = True, block_search: bool | None = None) -> None:
+        self.block_search = bool(BLOCK_SEARCH if block_search is None else block_search)
         self.voxel_mm, self.trunc_mm = float(voxel_mm), float(trunc_mm)
         self.depth_min_mm, self.depth_max_mm = float(depth_min_mm), float(depth_max_mm)
         if not (self.voxel_mm > 0 and self.trunc_mm > 0 and 0 <= self.depth_min_mm < self.depth_max_mm):
@@ -1023,7 +1089,8 @@ class ConfidenceTsdf:
             self._rays = np.stack([x, y, np.ones_like(x)], axis=-1).astype(np.float32)
         z = depth[s // 2::s, s // 2::s]
         ok = (z >= self.depth_min_mm) & (z <= self.depth_max_mm)  # also on raw depth: NaN compares false
-        if not ok.any():
+        ext = self._block_extremes(depth, ok) if self.block_search and s > 1 else None
+        if not ok.any() and (ext is None or len(ext[0]) == 0):
             return np.zeros((0, 3), dtype=np.int64)
         inv = np.float32(1.0 / (BRICK * self.voxel_mm))
         R = (T_wc[:3, :3] * inv).astype(np.float32)
@@ -1031,9 +1098,26 @@ class ConfidenceTsdf:
         zz = np.where(ok, z, np.float32(0.0)).astype(np.float32)
         P0 = D * zz[..., None] + (T_wc[:3, 3] * inv).astype(np.float32)
         tr = np.float32(self.trunc_mm)
+        if ext is not None:  # the blocks' nearest and farthest pixels, the same way
+            blk, ue, ve, ze, is_hi = ext
+            Ke = self.K
+            ye = (ve - Ke[1, 2]) / Ke[1, 1]
+            xe = (ue - Ke[0, 2] - Ke[0, 1] * ye) / Ke[0, 0]
+            De = np.stack([xe, ye, np.ones_like(xe)], axis=-1).astype(np.float32) @ R.T
+            Pe = De * ze[:, None] + (T_wc[:3, 3] * inv).astype(np.float32)
         parts = []
         for off in (-tr, np.float32(0.0), tr):
             enc = _encode(np.floor(P0 + off * D).reshape(-1, 3).astype(np.int64)).reshape(z.shape)
+            if ext is not None:
+                # those in the brick of their block's sample (when it is valid), or the farthest in that of
+                # the nearest, add nothing: dropped before the (sorting) unique; the set is the same
+                ee = _encode(np.floor(Pe + off * De).astype(np.int64))
+                same = ok.ravel()[blk] & (ee == enc.ravel()[blk])
+                n_lo = len(ee) - int(is_hi.sum())
+                lo_of = np.full(ok.size, -1, dtype=np.int64)
+                lo_of[blk[:n_lo]] = ee[:n_lo]
+                same[n_lo:] |= lo_of[blk[n_lo:]] == ee[n_lo:]
+                parts.append(ee[~same])
             # neighbouring samples mostly share a brick: drop those equal to the sample left of or
             # above them (when that one is valid) before the (sorting) unique; the set is the same
             dup = np.zeros(z.shape, dtype=bool)
@@ -1041,6 +1125,60 @@ class ConfidenceTsdf:
             dup[1:, :] |= (enc[1:, :] == enc[:-1, :]) & ok[:-1, :]
             parts.append(enc[ok & ~dup])
         return _decode(np.unique(np.concatenate(parts)))
+
+    def _block_extremes(self, depth: np.ndarray, ok_sample: np.ndarray) -> tuple[np.ndarray, ...]:
+        """The block search's extra pixels (module docstring): per block of ``_step`` x ``_step`` pixels (block
+        ``(j, i)``: rows from ``j * step``, columns from ``i * step``, those inside the image; ``ok_sample``, the
+        samples' validity, gives the grid) whose sample has no depth, or whose valid depths span more than
+        :meth:`_block_span`, the nearest valid pixel and then the farthest (the first in row-major order on a
+        tie), less those that are the block's sample or (the farthest) the nearest: ``(block (flat index on the
+        sample grid), u, v (float64), z (float32), is_farthest)``, the nearest ones first. What ``recon_bricks``
+        reads."""
+        s = self._step
+        gh, gw = ok_sample.shape
+        d = np.asarray(depth[:gh * s, :gw * s], dtype=np.float32)
+        if d.shape != (gh * s, gw * s):  # the last block row or column runs past the image: no depth there
+            p = np.full((gh * s, gw * s), np.nan, dtype=np.float32)
+            p[:d.shape[0], :d.shape[1]] = d
+            d = p
+        dn = np.where((d >= self.depth_min_mm) & (d <= self.depth_max_mm), d, np.float32(np.nan))  # NaN: none
+        inf = np.float32(np.inf)
+        # the blocks' least and greatest valid depth (fmin / fmax pass over NaN): s - 1 elementwise passes along
+        # the rows, then the columns (much faster in numpy than a reduction over the short block axes)
+        zlo, zhi = dn[:, 0::s].copy(), dn[:, 0::s].copy()
+        for k in range(1, s):
+            np.fmin(zlo, dn[:, k::s], out=zlo)
+            np.fmax(zhi, dn[:, k::s], out=zhi)
+        zlo2, zhi2 = zlo[0::s].copy(), zhi[0::s].copy()
+        for k in range(1, s):
+            np.fmin(zlo2, zlo[k::s], out=zlo2)
+            np.fmax(zhi2, zhi[k::s], out=zhi2)
+        zlo, zhi = zlo2, zhi2
+        has = ~np.isnan(zlo)  # some valid depth
+        rough = has & (~ok_sample | ((zhi - zlo) > self._block_span()))  # NaN compares false
+        jb, ib = np.nonzero(rough)
+        dy, dx = np.divmod(np.arange(s * s), s)  # row-major in the block
+        rows, cols = jb[:, None] * s + dy[None], ib[:, None] * s + dx[None]
+        g = dn[rows, cols]
+        okg = ~np.isnan(g)
+        lo = np.where(okg, g, inf).argmin(axis=1)  # the first on a tie
+        hi = np.where(okg, g, -inf).argmax(axis=1)
+        c = (s // 2) * s + s // 2
+        n = np.arange(len(jb))
+        a, b = np.flatnonzero(lo != c), np.flatnonzero((hi != lo) & (hi != c))
+        sel = np.concatenate([a, b])
+        k = np.concatenate([lo[a], hi[b]])
+        u = (ib[sel] * s + k % s).astype(np.float64)
+        v = (jb[sel] * s + k // s).astype(np.float64)
+        z = g[n[sel], k]
+        is_hi = np.zeros(len(sel), dtype=bool)
+        is_hi[len(a):] = True
+        return jb[sel] * gw + ib[sel], u, v, z, is_hi
+
+    def _block_span(self) -> np.float32:
+        """The span of a block's valid depths above which the block search takes its nearest and farthest pixel
+        (``BLOCK_SPAN`` of the truncation), as float32: the kernel's ``span``."""
+        return np.float32(BLOCK_SPAN * self.trunc_mm)
 
     def _frame_bricks_gpu(self, dbuf: Any, T_wc: np.ndarray, shape: tuple[int, int]) -> np.ndarray | None:
         """:meth:`_frame_bricks` on the GPU, from the depth already in ``dbuf``: the same bricks, in the
@@ -1050,7 +1188,8 @@ class ConfidenceTsdf:
         h, w = shape
         s = self._step
         gw, gh = len(range(s // 2, w, s)), len(range(s // 2, h, s))
-        n_max = 3 * gw * gh
+        wide = int(self.block_search and s > 1)
+        n_max = (9 if wide else 3) * gw * gh  # inserts at most: the sample's 3, and 3 each for the block's two
         if n_max == 0:
             return np.zeros((0, 3), dtype=np.int64)
         inv = 1.0 / (BRICK * self.voxel_mm)
@@ -1069,9 +1208,9 @@ class ConfidenceTsdf:
         K = self.K
         R = T_wc[:3, :3] * inv
         t = T_wc[:3, 3] * inv - self._origin
-        launches.launch(q, self._bkern, "mesh_model.brick_search", (gw, gh), None, dbuf, w, s, gw, gh,
+        launches.launch(q, self._bkern, "mesh_model.brick_search", (gw, gh), None, dbuf, w, h, s, gw, gh, wide,
                         K[0, 0], K[1, 1], K[0, 2], K[1, 2], K[0, 1], *R.ravel(), *t, self.trunc_mm, self.depth_min_mm,
-                        self.depth_max_mm, table, shift, out, count)
+                        self.depth_max_mm, self._block_span(), table, shift, out, count)
         cnt = np.zeros(2, dtype=np.int32)
         cl.enqueue_copy(q, cnt, count, is_blocking=True)
         if cnt[1] > 0:
