@@ -2102,7 +2102,7 @@ Rules:
 - **The faces**: behind the plane (all corners further than the band) everything goes; above it, a face goes when
   it faces the table's way (within 45°), lies at most `margin_mm` above the plane and is joined through such
   faces to the plane's own surface. Faces turned further away (the part's walls) stay at any height. Loose
-  pieces left wholly within the margin plus the band are crumbs of table and go too.
+  pieces left wholly within the margin plus the band are crumbs of table and go too, unless one lies flat clearly above the plane's own surface round it (4 times its scatter, where that is flat): it stays, is named, and is listed in `raised` as kept with `piece: true` (ENGINE_PLAN SR2). Where that surface cannot be measured, three or more plates close together are the table's own.
 - **Thin parts lying flat** (a shim, a gasket, a sheet): a raised area within the margin, of steady height, not
   joined to a wall that rises above the margin, is judged against the table round it (3-10 mm away): its rise
   above that table's level, against that table's scatter. From 2.5 times the scatter it is listed: kept (from 4
@@ -2972,3 +2972,16 @@ type ThinPartsHint = {
   model edge sharper than 90 degrees could read as inside (negative). On a border edge of an open piece, or where the
   faces are folded flat onto each other, the one face's sign stays as before.
 - A section's SVG: the scale bar is shortened to fit the page of a tall, narrow section.
+
+### Remove the table: a thin plate about as thick as the margin (SR2)
+
+- A loose piece left lying flat just above the table (its median height between the noise band and the margin plus the
+  band, at least 25 mm²) is no longer removed as a crumb when it rises clearly above a flat table round it: it may be a
+  thin part, or what is left of one whose top dipped into the margin. It stays, a warning names it (how large, how
+  high, where), and it is listed in `raised`. Pieces within 10 mm of each other count as one plate. The others go as
+  before, and one warning says how many and why (the table round them is uneven, they rise too little, no table round
+  them could be measured). Smaller pieces go with only the `loose_removed` count, as before.
+- A raised entry gains the optional fields `piece: boolean` (a loose piece kept and named, not a raised area of the
+  table's own mesh), `at_risk: boolean` (it lay within the margin plus the band, so it would have gone as a crumb
+  before), `top_mm: number` (the RMS flatness of its top) and `neighbours: number` (other raised areas within 80 mm).
+- In a moved-part merge these pieces are thin parts of the scan's table map: kept, and listed in the merge report.

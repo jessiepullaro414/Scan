@@ -92,6 +92,14 @@ export function drawnAreas(p: TablePreview): DrawnArea[] {
   return out;
 }
 
+/**
+ * Whether a warning of the finding is one the drawn list already shows (a raised area warned or kept, a thin part
+ * kept, a loose piece kept and named, and the "N more ..." lines after them), so the box does not say it twice.
+ */
+export function isDrawnAreaWarning(w: string): boolean {
+  return /^A raised area .* goes with the table|^A thin part lying flat is kept|^\d+ more raised areas like these|^A loose piece .* lies flat just above the table|^\d+ more loose pieces? like these (is|are) kept/.test(w);
+}
+
 /** "Keep this": a point on the area (its centre, to 0.01 mm) added to the list; given again, taken out. */
 export function toggleKeep(keep: number[][], r: TableRaised): number[][] {
   const q = r.centre.map((x) => Math.round(x * 100) / 100);

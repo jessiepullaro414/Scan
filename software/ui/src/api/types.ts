@@ -715,6 +715,10 @@ export type TableRaised = {
   by_user?: boolean;
   n_faces: number;
   faces?: string | null; // base64 of little-endian uint32 face indices (kept and warned areas, in the preview)
+  top_mm?: number; // how flat its top is (RMS about the plane through its faces at its level, mm)
+  neighbours?: number; // other raised areas within 80 mm (crowded: the table's own unevenness)
+  piece?: boolean; // a loose piece lying flat kept and named (what is left of a thin part's top), not a raised area
+  at_risk?: boolean; // that piece lay within the margin and the band: it would have gone as a crumb of table
 };
 export type TablePreview = {
   version: number; // the mesh version it was found on

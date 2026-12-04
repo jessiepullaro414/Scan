@@ -4,7 +4,7 @@
  */
 import type { TablePreview, TableRaised } from "../api/types";
 import { encodeFaces } from "./fits.ts";
-import { areaText, drawnAreas, fmtArea, TABLE_HELP, TABLE_MARGIN_MM, tableEditLabel, tableFacts, toggleKeep, validMargin } from "./table.ts";
+import { areaText, drawnAreas, fmtArea, isDrawnAreaWarning, TABLE_HELP, TABLE_MARGIN_MM, tableEditLabel, tableFacts, toggleKeep, validMargin } from "./table.ts";
 
 let checks = 0;
 function check(ok: boolean, what: string): void {
@@ -97,5 +97,18 @@ check(validMargin(-0.1) === null && validMargin(20.5) === null && validMargin(Nu
   check(JSON.stringify(k1) === "[[12.35,-6.79,300.11]]", JSON.stringify(k1));
   check(toggleKeep(k1, p.raised[0]).length === 0, "Keep this twice: not kept");
 }
+
+// the warnings the drawn list already shows are not said again in the box; the others are
+for (const w of [
+  "A loose piece 29 mm across, 1.10 mm above the table, at (-62, 0, 1) mm, lies flat just above the table: it may be a thin part lying flat (or what is left of one), so it is kept. It is a loose bit of its own now: Remove loose bits may take it if it is small.",
+  "1 more loose piece like these is kept.",
+  "3 more loose pieces like these are kept.",
+  "A thin part lying flat is kept: 30 mm across, 0.80 mm above the table, at (-62, 0, 1) mm. It is a loose bit of its own now: Remove loose bits may take it if it is small.",
+  "2 more raised areas like these go with the table; each is listed and drawn.",
+]) check(isDrawnAreaWarning(w), `drawn list shows: ${w}`);
+for (const w of [
+  "3 loose pieces lying flat, their median height up to 1.10 mm above the table, go with it as crumbs: the table round 3 of them is uneven. There a thin part lying flat whose top is less than about 1.1 mm above the table cannot be told from it.",
+  "1 loose bit besides the part is left (568 mm²): Remove loose bits takes it.",
+]) check(!isDrawnAreaWarning(w), `said in the box: ${w}`);
 
 console.log(`table.test: ${checks} checks passed`);

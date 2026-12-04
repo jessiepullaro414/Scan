@@ -308,7 +308,7 @@ export function isMergeResult(r: unknown): r is MergeResult {
 export const SETUP_TEXT = {
   same: "The table the scans share helps to line them up, and it stays in the merged scan.",
   moved:
-    "Only the part itself is matched. Each scan's table is found on its own mesh and left out of the merged scan; the part is kept right down to the table, and thin parts lying flat on it are kept. A part thinner than the scan can tell from its table (about 0.2\u202fmm) goes with the table; the merge says what it left out.",
+    "Only the part itself is matched. Each scan's table is found on its own mesh and left out of the merged scan; the part is kept right down to the table, and thin parts lying flat on it are kept, except where the table round them is uneven (near a scan's border) or they rise too little above it to be told from it. A part thinner than the scan can tell from its table (about 0.2\u202fmm) goes with the table; the merge says what it left out.",
 } as const;
 
 /**

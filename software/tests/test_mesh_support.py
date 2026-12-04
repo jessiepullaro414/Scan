@@ -21,11 +21,13 @@ as the simulated bracket's table: 0.11 mm RMS).
 from __future__ import annotations
 
 import math
+import re
 
 import numpy as np
 import pytest
 
-from ohs.mesh.support import MARGIN_MM, SupportParams, SupportRefused, find_support, remove_support
+from ohs.mesh.support import (MARGIN_MM, SupportParams, SupportRefused, find_support, remove_support, support_map,
+                              table_left)
 from ohs.mesh.topology import compact, face_areas, face_normals, vertex_normals
 
 TABLE, PART, BLEND = 0, 1, 2
@@ -406,6 +408,182 @@ def test_a_thick_part_beside_a_thin_one_loses_no_more_than_before(box_scene):
     # and the table that is not the plate still goes
     assert np.array_equal(g[(lab == TABLE) & ~_plate(V, F, np.array([-62.0, 0.0]), 13.0)],
                           g0[(lab == TABLE) & ~_plate(V, F, np.array([-62.0, 0.0]), 13.0)])
+
+
+PLATE_AT = np.array([-62.0, 0.0, 0.0])
+
+
+def _plate_kept_in_a_merge(V, F, r, radius):
+    """The share of a disc's plate (within 2 mm of its edge) a merge keeps: a frame's points on its top
+    (at its faces' centres) that the moved-part map (``support_map``) lets through."""
+    inner = _plate(V, F, PLATE_AT, radius - 2.0)
+    return float(support_map(V, F, r).keep(V[F].mean(axis=1)[inner]).mean())
+
+
+def _names_a_place_near(w: str, p, reach: float) -> bool:
+    """Whether the sentence ``w`` names a place "at (x, y, z) mm" within ``reach`` mm of ``p`` (across the table)."""
+    m = re.search(r"at \((-?\d+), (-?\d+), (-?\d+)\) mm", w)
+    return m is not None and math.hypot(float(m[1]) - p[0], float(m[2]) - p[1]) <= reach
+
+
+@pytest.mark.parametrize("t", [1.1, 1.15])
+def test_a_plate_about_the_margin_thick_beside_a_part_is_not_lost_without_a_word(box_scene, t):
+    """A plate a little thicker than the margin (1 mm) beside a larger part: its top straddles the margin.
+    What of it goes must be listed (a raised area, drawn, that the user may keep); the rest, a loose piece
+    lying wholly within the margin and the band but not on the plane, is not a crumb of table: it stays,
+    and the finding says so. A merge of a moved part keeps it."""
+    V0, F, lab, r0 = box_scene
+    V = raise_disc(V0, [0, 0, 1], 0.0, PLATE_AT, 15.0, t)
+    r = find_support(V, F)
+    gone = _removed_mask(r, len(F))
+    named = np.zeros(len(F), dtype=bool)
+    for x in r.raised:
+        named[x["faces"]] = True
+    plate = _plate(V, F, PLATE_AT, 15.0)
+    unnamed = _area(V, F, gone & plate & ~named)
+    assert unnamed <= RIM_MM * math.pi * 30.0, f"{unnamed:.0f} mm² of the plate removed without a word"
+    left = plate & ~gone
+    if _area(V, F, left) > 25.0:  # a piece of it stays: the finding names it (or keeps it as a thin part)
+        assert any(_names_a_place_near(w, PLATE_AT, 8.0) and "mm across" in w and "mm above the table" in w
+                   for w in r.warnings), r.warnings
+    assert _plate_kept_in_a_merge(V, F, r, 15.0) >= 0.99
+    foot = lab != TABLE  # the box and its foot as before
+    assert np.array_equal(gone[foot], _removed_mask(r0, len(F))[foot])
+
+
+def test_a_piece_kept_and_named_survives_the_merges_table_left(box_scene):
+    """The 1.1 mm plate's top, kept and named by Remove the table, is in the moved-part map as a thin part, so
+    the merged mesh does not lose it again as a crumb of this scan's table (``table_left``), and what the
+    merge's report says of it ("kept") can be true."""
+    V0, F, lab, r0 = box_scene
+    V = raise_disc(V0, [0, 0, 1], 0.0, PLATE_AT, 15.0, 1.1)
+    r = find_support(V, F)
+    m = support_map(V, F, r)
+    kept = ~_removed_mask(r, len(F))
+    piece = _plate(V, F, PLATE_AT, 15.0) & kept
+    assert _area(V, F, piece) > 400.0
+    # the merged mesh as the fusion leaves it, the table clipped: the box and the plate's top
+    Vm, Fm, _ = compact(V, F[kept])
+    tl = table_left(Vm, Fm, m)
+    taken = np.zeros(len(F), dtype=bool)
+    taken[np.flatnonzero(kept)[tl.faces]] = True
+    lost = _area(V, F, taken & piece)
+    assert lost <= 0.02 * _area(V, F, piece), f"{lost:.0f} mm² of the kept piece taken in the merge"
+    said = [x for x in m.info["thin_parts"] if _names_a_place_near(x["where"], PLATE_AT, 8.0)]
+    assert said and said[0]["in_merge"] == "kept", m.info["thin_parts"]
+
+
+def _unnamed_loss(V, F, r, mask):
+    gone = _removed_mask(r, len(F))
+    named = np.zeros(len(F), dtype=bool)
+    for x in r.raised:
+        named[x["faces"]] = True
+    return _area(V, F, gone & mask & ~named)
+
+
+def test_a_plate_cut_in_three_is_one_plate_not_a_crowd(box_scene):
+    """A 1.1 mm plate cut across by two grooves down to the table: three pieces within 80 mm of each other, on a
+    flat table. They are one plate (pieces this close together are one), and each rises clearly above the flat
+    table round it: crowding must not remove it."""
+    V0, F, lab, r0 = box_scene
+    V = raise_disc(V0, [0, 0, 1], 0.0, PLATE_AT, 15.0, 1.1)
+    on = (np.linalg.norm(V[:, :2] - PLATE_AT[:2], axis=1) < 16.0) & (V[:, 2] > 0.5)
+    groove = on & ((np.abs(V[:, 0] + 67.0) < 1.2) | (np.abs(V[:, 0] + 57.0) < 1.2))
+    V[groove, 2] -= 1.0
+    C = V[F].mean(axis=1)
+    in_groove = (np.abs(C[:, 0] + 67.0) < 2.2) | (np.abs(C[:, 0] + 57.0) < 2.2)
+    plate = _plate(V, F, PLATE_AT, 15.0) & ~in_groove
+    lost = _unnamed_loss(V, F, find_support(V, F), plate)
+    assert lost <= RIM_MM * math.pi * 30.0, f"{lost:.0f} mm² of the plate removed without a word"
+
+
+def test_three_shims_near_each_other_are_kept(box_scene):
+    """Three 1.1 mm shims 20 mm across, 35 mm apart, on a flat table beside the box: real parts, each rising
+    clearly above the flat table round it. Lying near each other does not make them the table's unevenness."""
+    V0, F, lab, r0 = box_scene
+    V = V0
+    at = [np.array([-62.0, y, 0.0]) for y in (-35.0, 0.0, 35.0)]
+    for c in at:
+        V = raise_disc(V, [0, 0, 1], 0.0, c, 10.0, 1.1)
+    r = find_support(V, F)
+    for c in at:
+        lost = _unnamed_loss(V, F, r, _plate(V, F, c, 10.0))
+        assert lost <= RIM_MM * math.pi * 20.0, f"{lost:.0f} mm² of the shim at {c[:2]} removed without a word"
+    assert not any("crumbs" in w and "uneven" in w for w in r.warnings), r.warnings
+
+
+def test_the_table_round_a_piece_is_the_plane_not_the_plate():
+    """A plate 50 mm across, 1.02 mm thick: much of its top dips into the 1 mm margin and goes with the table rule.
+    The table round a piece of it left is measured on the plane's own faces, not on that dipped top, so the piece
+    is not taken for a crumb of an uneven table."""
+    V0, F, lab = box_on_table(seed=2, half=140.0)
+    c = np.array([-78.0, 0.0, 0.0])
+    V = raise_disc(V0, [0, 0, 1], 0.0, c, 25.0, 1.02)
+    r = find_support(V, F)
+    assert not any("crumbs" in w for w in r.warnings), r.warnings
+    assert _unnamed_loss(V, F, r, _plate(V, F, c, 25.0)) <= RIM_MM * math.pi * 50.0
+
+
+def test_the_crumbs_and_more_pieces_sentences_agree_in_number():
+    from ohs.mesh.support import _crumbs_sentence, _more_pieces_sentence
+
+    assert _more_pieces_sentence(1) == "1 more loose piece like these is kept."
+    assert _more_pieces_sentence(3) == "3 more loose pieces like these are kept."
+    one = _crumbs_sentence({"n": 1, "hi": 1.06, "unmeasured": 1}, 4.0)
+    assert one.startswith("1 loose piece lying flat, its median height up to 1.06 mm above the table, goes with it as crumbs: "
+                          "no table round it could be measured, and it rises less than 4 times the table's own scatter.")
+    assert "uneven" not in one
+    many = _crumbs_sentence({"n": 5, "hi": 1.9, "uneven": 1, "low": 1, "crowded": 1, "unmeasured": 2}, 4.0)
+    assert many.startswith("5 loose pieces lying flat, their median height up to 1.90 mm above the table, go with it as crumbs: ")
+    for part in ("the table round 1 of them is uneven", "1 of them rises less than 4 times the scatter of the table round it",
+                 "1 of them lies among many such pieces close by, where no table round it could be measured",
+                 "for 2 of them no table round them could be measured, and they rise less than 4 times"):
+        assert part in many, many
+    several = _crumbs_sentence({"n": 4, "hi": 1.5, "low": 3, "crowded": 1}, 4.0)
+    assert "3 of them rise less than 4 times the scatter of the table round them" in several
+
+
+def test_the_limit_says_the_heights_the_rule_judges(box_scene):
+    """The limit names the median heights a loose piece is judged at: from the noise band to the margin plus the
+    band, for any margin."""
+    import dataclasses
+
+    r = box_scene[3]
+    for margin in (1.0, 20.0):
+        x = dataclasses.replace(r, margin_mm=margin)
+        top = max(margin, x.band_mm)
+        assert f"from {x.band_mm:.2f} to {top + x.band_mm:.2f} mm above the table" in x.limit, x.limit
+        assert f"near the margin ({top:g} mm)" in x.limit
+
+
+_FINE: dict = {}
+
+
+def _fine_box(seed: int):
+    """The box on a table meshed at 0.5 mm (a fine voxel, the thin preset)."""
+    if seed not in _FINE:
+        _FINE[seed] = box_on_table(step=0.5, seed=seed)
+    return _FINE[seed]
+
+
+@pytest.mark.parametrize("seed,t", [(0, 0.8), (1, 1.0)])
+def test_a_thin_plate_with_a_steep_rim_beside_a_part_stays(seed, t):
+    """A plate 0.8 or 1 mm thick on a 0.5 mm mesh, its edge smeared over 0.2 mm: its rim is steeper than 45°,
+    so its top is not joined to the table through faces that face the table's way. It is a thin part lying
+    flat: it stays and the finding names it (how large, how high, where), not removed as a crumb of table;
+    a merge of a moved part keeps it. (On seed 1 the 1 mm plate was lost whole, without a word.)"""
+    V0, F, lab = _fine_box(seed)
+    V = raise_disc(V0, [0, 0, 1], 0.0, PLATE_AT, 15.0, t, smear=0.2)
+    r = find_support(V, F)
+    gone = _removed_mask(r, len(F))
+    plate = _plate(V, F, PLATE_AT, 15.0)
+    lost = _area(V, F, gone & plate)
+    assert lost <= RIM_MM * math.pi * 30.0, f"{lost:.0f} mm² of the plate lost"
+    assert any(_names_a_place_near(w, PLATE_AT, 8.0) and "mm across" in w and "mm above the table" in w
+               for w in r.warnings), r.warnings
+    assert _plate_kept_in_a_merge(V, F, r, 15.0) >= 0.99
+    assert _area(V, F, gone & (lab == TABLE) & ~_plate(V, F, PLATE_AT, 17.0)) >= 0.999 * _area(
+        V, F, (lab == TABLE) & ~_plate(V, F, PLATE_AT, 17.0))  # the table round it still goes
 
 
 def _wide_scene(noise=0.07, seed=31):

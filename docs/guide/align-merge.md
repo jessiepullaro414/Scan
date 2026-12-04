@@ -45,7 +45,7 @@ Under **Between the two scans** the page asks: **Did you move or turn the part b
 
 | Answer | What it means | What the alignment and the merge do |
 |---|---|---|
-| **Yes** | You turned the part over or moved it on the table. Each scan has its own table. | Only the part itself is matched. Each scan's table is found on its own mesh and left out of the merged scan; the part is kept right down to the table, and thin parts lying flat on it are kept. A part thinner than the scan can tell from its table (about 0.2 mm) goes with the table; the merge says what it left out. |
+| **Yes** | You turned the part over or moved it on the table. Each scan has its own table. | Only the part itself is matched. Each scan's table is found on its own mesh and left out of the merged scan; the part is kept right down to the table, and thin parts lying flat on it are kept, except where the table round them is uneven (near a scan's border) or they rise too little above it to be told from it. A part thinner than the scan can tell from its table (about 0.2 mm) goes with the table; the merge says what it left out. |
 | **No** | The part stayed where it was on the table; you only moved the scanner. | The table both scans share helps to line them up, and it stays in the merged scan. |
 
 Answer **No** only if the part really did not move: the shared table is then used for height and tilt. If the two tables do not line up after all, the figures say **Not used: the two scans' tables did not line up**.

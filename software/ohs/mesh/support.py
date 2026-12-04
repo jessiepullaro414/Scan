@@ -89,9 +89,21 @@ mesh edit: :func:`find_support` says which faces are the table (or refuses, in w
 
 3. **What is left** is the part. Pieces of it (joined by edges) that lie wholly within the margin
    plus the band above the plane are crumbs of table the rule did not reach (noisy faces at the
-   scan's border, folds) and go too, unless they hold a thin part kept; the largest piece always stays. Any other loose piece (a bit
-   of the part, something else standing on the table) is left for Remove floaters, and the result
-   says how many.
+   scan's border, folds) and go too, unless they hold a thin part kept; the largest piece always
+   stays. A plate about the margin thick beside a larger part has its top cut off from its rim where
+   the top dips into the margin, and that top is such a piece too: so a piece that lies flat at a
+   thin part's height (its median above the band, within the margin and the band, at least
+   ``thin_min_mm2``) is judged as a raised area is (2b.), against the table round it: the faces of
+   the plane itself (removed, within the band) 3 to 10 mm from it, not a thin part's own top that
+   dipped into the margin. It stays, and is named (where, how large, how high), when it rises at
+   least ``thin_keep_k`` times the scatter of that table and that table is flat; otherwise it is the
+   table's own and goes as a crumb, said once with the reason. Crowding (``crowd_n`` other plates
+   within ``crowd_mm``) decides only where no table round the piece could be measured, and counts
+   plates, not fragments: pieces within 10 mm of each other are one. A piece kept is listed with the
+   raised areas as kept (``piece``), so that a merge holds it as a thin part. Any other loose piece
+   (a bit of the part, something else standing on the table) is left for Remove floaters, and the
+   result says how many. A thin part kept whose rim is steeper than ``facing_deg`` (a fine mesh) is
+   not joined to the table at all; it is listed and kept all the same.
 
 The result (:class:`SupportFinding`) says what was found and done: the plane, its share of the
 scan, how much lies in front of and behind it, its flatness, the faces removed and their area,
@@ -152,6 +164,12 @@ MARGIN_MM = 1.0
 FACING_DEG = 45.0
 _REFINE_DEG = 30.0  # faces fitted to the plane: within this of its normal
 _REACH_MIN_MM = 10.0
+#: the table round a raised area or a loose piece (2b., 3.) is measured from at least this many faces; with fewer
+#: (it fills the view) the table's own level and RMS stand in for it
+_RING_MIN_FACES = 20
+#: the scatter of the table round a raised area or a piece is taken as at least this times the table's RMS (a
+#: ring of a few very flat faces must not make a tiny rise look clear)
+_SCATTER_FLOOR_K = 0.5
 #: a merge (module docstring, 4.): a single frame's depth and laser points on bare table are left out up to
 #: this far above the plane (the old slab's margin: a frame scatters several times more than a fused mesh)
 CLIP_MM = 2.0
@@ -259,16 +277,24 @@ class SupportFinding:
                 "and is joined through such faces to the plane's own surface, unless it is a thin part lying flat: a "
                 "raised area of steady height at least 4 times the table's scatter above it. Faces turned further away "
                 f"(the part's walls) stay at any height. Loose bits left wholly within {top + self.band_mm:.2g} mm of the plane are "
-                "crumbs of table and go too; any other loose bit is left for Remove loose bits.")
+                "crumbs of table and go too, unless one lies flat clearly above the plane's own surface round it (4 times "
+                "its scatter, where that is flat): that may be a thin part, and it stays and is named. Where that surface "
+                "could not be measured, many such pieces close together are the table's own. Any other loose bit is left "
+                "for Remove loose bits.")
 
     @property
     def limit(self) -> str:
         """The scan's own limit for thin parts lying flat, in words."""
         if not math.isfinite(self.thin_limit_mm):
             return ""
+        top = max(self.margin_mm, self.band_mm)
         return (f"On this table a part lying flat that is thinner than {self.thin_limit_mm:.2f} mm cannot be told from it. "
-                f"From {self.thin_keep_mm:.2f} mm (and 20 mm across) it stays, where the table round it is as flat as here; "
-                "between the two it goes with the table, drawn and listed, unless you keep it.")
+                f"From {self.thin_keep_mm:.2f} mm (and 20 mm across) it stays, where the table round it is as flat as here. "
+                f"Where its top lies near the margin ({top:g} mm), it can dip into the margin in places: those places may go "
+                "with the table, drawn and listed. What is left of its top is then a loose piece; one whose median height is "
+                f"from {self.band_mm:.2f} to {top + self.band_mm:.2f} mm above the table stays and is named where it rises "
+                "clearly above the table round it, else goes with the table as crumbs, said in one sentence. Between the "
+                "two limits a part goes with the table, drawn and listed, unless you keep it.")
 
     @property
     def summary(self) -> str:
@@ -477,12 +503,12 @@ def _raised(V: np.ndarray, F: np.ndarray, fa: np.ndarray, hc: np.ndarray, hmax: 
     out = []
     for i, (k, f, w, core, m) in enumerate(steady):
         rf = ring_f[starts[i]:starts[i + 1]]
-        if len(rf) >= 20:
+        if len(rf) >= _RING_MIN_FACES:
             base = float(np.median(hc[rf]))
             scatter = 1.4826 * float(np.median(np.abs(hc[rf] - base)))
         else:  # no table round it to speak of (it fills the view): the table's own level and spread
             base, scatter = 0.0, rms
-        scatter = max(scatter, 0.5 * rms)
+        scatter = max(scatter, _SCATTER_FLOOR_K * rms)
         rise = m - base
         if rise < float(p.thin_find_k) * scatter:
             continue  # within the unevenness of the table round it: the table's own
@@ -515,6 +541,45 @@ def _raised(V: np.ndarray, F: np.ndarray, fa: np.ndarray, hc: np.ndarray, hmax: 
                 r["verdict"], r["kept"] = "uneven", False
     out.sort(key=lambda r: -r["area_mm2"])
     return out
+
+
+def _more_pieces_sentence(m: int) -> str:
+    """The line for kept loose pieces past the first eight named (3.)."""
+    return f"{m} more loose piece{'s' if m != 1 else ''} like these {'are' if m != 1 else 'is'} kept."
+
+
+def _crumbs_sentence(c: dict, keep_k: float) -> str:
+    """The one sentence for loose pieces lying flat that go as crumbs (3.): ``c`` holds ``n`` (how many), ``hi``
+    (the highest median height, mm) and how many went for each reason (``uneven``, ``low``, ``crowded``,
+    ``unmeasured``)."""
+    k, hi, kk = int(c["n"]), float(c["hi"]), f"{keep_k:g}"
+    why = []
+    if k == 1:
+        one = {"uneven": "the table round it is uneven",
+               "low": f"it rises less than {kk} times the scatter of the table round it",
+               "crowded": "it lies among many such pieces close by, where no table round it could be measured",
+               "unmeasured": f"no table round it could be measured, and it rises less than {kk} times the table's own scatter"}
+        why = [one[key] for key in one if c.get(key)]
+    else:
+        for key in ("uneven", "low", "crowded", "unmeasured"):
+            m = int(c.get(key, 0))
+            if not m:
+                continue
+            s, them, it = (m != 1), ("them" if m != 1 else "it"), ("they" if m != 1 else "it")
+            if key == "uneven":
+                why.append(f"the table round {m} of them is uneven")
+            elif key == "low":
+                why.append(f"{m} of them rise{'' if s else 's'} less than {kk} times the scatter of the table round {them}")
+            elif key == "crowded":
+                why.append(f"{m} of them lie{'' if s else 's'} among many such pieces close by, where no table round {them} "
+                           "could be measured")
+            else:
+                why.append(f"for {m} of them no table round {them} could be measured, and {it} rise{'' if s else 's'} less "
+                           f"than {kk} times the table's own scatter")
+    return (f"{k} loose piece{'s' if k != 1 else ''} lying flat, {'their' if k != 1 else 'its'} median height up to "
+            f"{hi:.2f} mm above the table, go{'' if k != 1 else 'es'} with it as crumbs: {'; '.join(why)}. There a "
+            f"thin part lying flat whose top is less than about {math.ceil(10 * hi) / 10:.1f} mm above the table "
+            "cannot be told from it.")
 
 
 def find_support(V: np.ndarray, F: np.ndarray, *, normals: np.ndarray | None = None, sigma: np.ndarray | None = None,
@@ -631,7 +696,10 @@ def find_support(V: np.ndarray, F: np.ndarray, *, normals: np.ndarray | None = N
         seed_area = np.bincount(lab, weights=np.where(np.abs(hc[ci]) <= band, fa[ci], 0.0), minlength=nc)
         table[ci] = seed_area[lab] >= float(p.min_patch_mm2)
     # thin parts lying flat (module docstring, 2b.): kept, or said
-    raised = [r for r in _raised(V, F, fa, hc, hmax, cand, behind, pairs, n, rms, top, band, p) if table[r["faces"]].any()]
+    # those the table rule reaches, and a thin part kept that it does not reach: one whose rim is steeper than
+    # facing_deg (a fine mesh) is not joined to the table, and must be said and kept, not taken for a crumb (3.)
+    raised = [r for r in _raised(V, F, fa, hc, hmax, cand, behind, pairs, n, rms, top, band, p)
+              if r["kept"] or table[r["faces"]].any()]
     # "Keep this": a raised area the user chose to keep (a point on it, mm), whatever the rule said of it
     if keep:
         from scipy.spatial import cKDTree  # noqa: PLC0415
@@ -663,20 +731,130 @@ def find_support(V: np.ndarray, F: np.ndarray, *, normals: np.ndarray | None = N
     ri, npc, lab = _components(~gone, pairs)
     loose_removed = loose_left = 0
     loose_left_mm2 = 0.0
+    unsure_left: list[dict] = []
+    crumbs_flat = {"n": 0}
     if npc:
         area = np.bincount(lab, weights=fa[ri], minlength=npc)
         high = np.full(npc, -np.inf)
         np.maximum.at(high, lab, hmax[ri])
-        crumb = high <= top + band
-        crumb[int(np.argmax(area))] = False
+        low_piece = high <= top + band
+        low_piece[int(np.argmax(area))] = False
         has_thin = np.zeros(npc, dtype=bool)
         has_thin[lab[thin[ri]]] = True
-        crumb &= ~has_thin  # a thin part kept is not a crumb
+        low_piece &= ~has_thin  # a thin part kept is not a crumb
+        # a piece lying flat at a thin part's height (its median above the band, within the margin and the band;
+        # at least thin_min_mm2) may be a thin part's top, cut off from its rim where it dips into the margin (a
+        # plate about the margin thick). It is judged as a raised area is (2b.), against the table round it: it
+        # stays, and is named, when it rises at least thin_keep_k times that table's scatter and that table is flat
+        # (crowding only where that table could not be measured, below). Otherwise it is the table's own: a crumb
+        # as before when it lies within the margin and the band, said once with the reason
+        flat_lie = np.zeros(npc, dtype=bool)
+        clear = np.zeros(npc, dtype=bool)
+        # why a piece is not clear: 1 uneven table round it, 2 too low above it, 3 crowded, 4 no table round it
+        # measured and too low above the table's own level
+        why = np.zeros(npc, dtype=np.int8)
+        ring_sc = np.full(npc, np.nan)
+        med = np.zeros(npc)
+        idx_big = np.flatnonzero((area >= float(p.thin_min_mm2)) & ~has_thin)
+        idx_big = idx_big[idx_big != int(np.argmax(area))]
+        Cu = X = None
+        if len(idx_big):
+            from scipy.spatial import cKDTree  # noqa: PLC0415
+
+            Cu = (V[F[:, 0]] + V[F[:, 1]] + V[F[:, 2]]) / 3.0
+            X = Cu - (Cu @ n)[:, None] * n  # seen along the normal
+            for k in idx_big:
+                f = ri[lab == k]
+                med[k] = float(_wquant(hc[f], fa[f], 0.5))
+                flat_lie[k] = band < med[k] <= top + band
+        look = np.flatnonzero(flat_lie)
+        if len(look):
+            # the table round a piece: faces of the plane itself (removed by the table rule and within the band),
+            # not a thin part's own top that dipped into the margin and went with the table rule
+            ring_c = np.flatnonzero(table & ~behind & (np.abs(hc) <= band))
+            ring_tree = cKDTree(X[ring_c]) if len(ring_c) else None
+            cen = np.zeros((npc, 3))
+            measured = np.zeros(npc, dtype=bool)
+            for k in look:
+                f = ri[lab == k]
+                w = fa[f]
+                cen[k] = (w[:, None] * Cu[f]).sum(axis=0) / w.sum()
+                base, scatter = 0.0, rms
+                if ring_tree is not None:
+                    reach = float(np.max(np.linalg.norm(X[f] - X[f].mean(axis=0), axis=1))) + float(p.ring_mm[1])
+                    near = ring_c[ring_tree.query_ball_point(X[f].mean(axis=0), reach)]
+                    if len(near):
+                        dist, _ = cKDTree(X[f]).query(X[near], k=1, distance_upper_bound=float(p.ring_mm[1]))
+                        rf = near[np.isfinite(dist) & (dist >= float(p.ring_mm[0]))]
+                        if len(rf) >= _RING_MIN_FACES:
+                            base = float(np.median(hc[rf]))
+                            scatter = 1.4826 * float(np.median(np.abs(hc[rf] - base)))
+                            measured[k] = True
+                scatter = max(scatter, _SCATTER_FLOOR_K * rms)
+                ring_sc[k] = scatter
+                if scatter > max(float(p.flat_table_mm), 1.5 * rms):
+                    why[k] = 1
+                elif med[k] - base < float(p.thin_keep_k) * scatter:
+                    why[k] = 2 if measured[k] else 4  # 4: no table round it measured; judged on the table's own RMS
+                else:
+                    clear[k] = True
+            # crowding (2b.: a scan's far edge, where the table rises in many places) decides only where the table
+            # round a piece could not be measured: where it is flat and the piece rises clearly above it, pieces
+            # lying near each other are parts (two or three shims). And it counts plates, not fragments: pieces
+            # within ring_mm[1] of each other (a plate's top cut where it dips into the margin) are one
+            cs = cen[look] - (cen[look] @ n)[:, None] * n
+            near_i = cKDTree(cs).query_ball_point(cs, float(p.crowd_mm))
+            group = np.arange(len(look))
+            if len(look) > 1:
+                from scipy.sparse import coo_matrix  # noqa: PLC0415
+                from scipy.sparse.csgraph import connected_components  # noqa: PLC0415
+
+                fk = [ri[lab == k] for k in look]
+                rad = [float(np.max(np.linalg.norm(X[f] - c, axis=1))) for f, c in zip(fk, cs)]
+                ia, ib = [], []
+                for i in range(len(look)):
+                    tree_i = None
+                    for j in near_i[i]:
+                        if j <= i or np.linalg.norm(cs[i] - cs[j]) > rad[i] + rad[j] + float(p.ring_mm[1]):
+                            continue
+                        tree_i = tree_i or cKDTree(X[fk[i]])
+                        if np.isfinite(tree_i.query(X[fk[j]], k=1, distance_upper_bound=float(p.ring_mm[1]))[0]).any():
+                            ia.append(i)
+                            ib.append(j)
+                A = coo_matrix((np.ones(len(ia)), (ia, ib)), shape=(len(look), len(look)))
+                _, group = connected_components(A, directed=False)
+            for i, k in enumerate(look):
+                if measured[k]:
+                    continue
+                if len({int(group[j]) for j in near_i[i]} - {int(group[i])}) >= int(p.crowd_n):
+                    clear[k], why[k] = False, 3
+        crumb = low_piece & ~clear
+        flat_crumbs = np.flatnonzero(crumb & flat_lie)
         gone[ri[crumb[lab]]] = True
         loose_removed = int(crumb.sum())
         left = ~crumb & ~has_thin  # a thin part is a part, not a loose bit for Remove floaters
         left[int(np.argmax(area))] = False
+        # a piece kept and named is a thin part (or what is left of one), not a loose bit: listed with the raised
+        # areas as kept, so that a merge's map holds it as a thin part and what is left of the table in the merged
+        # mesh (table_left) does not take it as a crumb
+        named_k = np.flatnonzero(left & clear)
+        left[named_k] = False
         loose_left, loose_left_mm2 = int(left.sum()), float(area[left].sum())
+        for k in named_k[np.argsort(-area[named_k], kind="stable")]:
+            f = ri[lab == k]
+            w = fa[f]
+            Xk = X[f] - (cen[k] - (cen[k] @ n) * n)
+            cc = (w[:, None] * Cu[f]).sum(axis=0) / w.sum()
+            _, U = np.linalg.eigh(((Cu[f] - cc) * w[:, None]).T @ (Cu[f] - cc))
+            unsure_left.append({"centre": [float(x) for x in cen[k]], "size_mm": 2.0 * float(np.percentile(np.linalg.norm(Xk, axis=1), 98)),
+                                "area_mm2": float(area[k]), "height_mm": float(med[k]), "scatter_mm": float(ring_sc[k]),
+                                "tilt_deg": float(np.degrees(np.arccos(min(1.0, abs(float(U[:, 0] @ n)))))),
+                                "top_mm": float(np.sqrt(np.average(((Cu[f] - cc) @ U[:, 0]) ** 2, weights=w))),
+                                "verdict": "kept", "kept": True, "by_user": False, "piece": True,
+                                "at_risk": bool(low_piece[k]), "faces": f})
+        crumbs_flat = {"n": len(flat_crumbs), "hi": float(med[flat_crumbs].max()) if len(flat_crumbs) else 0.0,
+                       "uneven": int((why[flat_crumbs] == 1).sum()), "low": int((why[flat_crumbs] == 2).sum()),
+                       "crowded": int((why[flat_crumbs] == 3).sum()), "unmeasured": int((why[flat_crumbs] == 4).sum())}
     faces = np.flatnonzero(gone)
     kept = np.flatnonzero(~gone)
     lowest = float(hv[np.unique(F[kept])].min()) if len(kept) else float("nan")
@@ -687,7 +865,7 @@ def find_support(V: np.ndarray, F: np.ndarray, *, normals: np.ndarray | None = N
         return "at ({:.0f}, {:.0f}, {:.0f}) mm".format(*r["centre"])
 
     for r in raised:
-        if r["kept"]:
+        if r["kept"] and not r.get("piece"):
             who = "kept, as you chose" if r["by_user"] else "kept"
             warnings.append(f"A thin part lying flat is {who}: {r['size_mm']:.0f} mm across, {r['height_mm']:.2f} mm above the "
                             f"table, {at(r)}. It is a loose bit of its own now: Remove loose bits may take it if it is small.")
@@ -698,6 +876,15 @@ def find_support(V: np.ndarray, F: np.ndarray, *, normals: np.ndarray | None = N
                         "To keep it, choose Keep this, or select it by hand.")
     if len(warned) > 8:
         warnings.append(f"{len(warned) - 8} more raised areas like these go with the table; each is listed and drawn.")
+    for r in unsure_left[:8]:
+        warnings.append(f"A loose piece {r['size_mm']:.0f} mm across, {r['height_mm']:.2f} mm above the table, {at(r)}, lies flat "
+                        "just above the table: it may be a thin part lying flat (or what is left of one)"
+                        f"{', so it is kept' if r['at_risk'] else ''}. It is a loose bit of its own now: Remove loose bits may "
+                        "take it if it is small.")
+    if len(unsure_left) > 8:
+        warnings.append(_more_pieces_sentence(len(unsure_left) - 8))
+    if crumbs_flat["n"]:
+        warnings.append(_crumbs_sentence(crumbs_flat, float(p.thin_keep_k)))
     uneven = [r for r in raised if r["verdict"] == "uneven"]
     if uneven:
         hi = max(r["height_mm"] for r in uneven)
@@ -722,7 +909,7 @@ def find_support(V: np.ndarray, F: np.ndarray, *, normals: np.ndarray | None = N
                           facing_deg=float(p.facing_deg), faces=faces, kept=kept, area_mm2=float(fa[gone].sum()),
                           area_left_mm2=float(fa[~gone].sum()), lowest_mm=lowest, loose_removed=loose_removed,
                           loose_left=loose_left, loose_left_mm2=loose_left_mm2, skipped=[w for _, w in tried],
-                          raised=raised, thin_limit_mm=float(p.thin_find_k) * rms, thin_keep_mm=float(p.thin_keep_k) * rms,
+                          raised=raised + unsure_left, thin_limit_mm=float(p.thin_find_k) * rms, thin_keep_mm=float(p.thin_keep_k) * rms,
                           warnings=warnings, ms=round(1e3 * (time.perf_counter() - t0), 1))
 
 
@@ -955,7 +1142,8 @@ def support_map(V: np.ndarray, F: np.ndarray, finding: SupportFinding, *, cell_m
     if math.isfinite(finding.thin_limit_mm):
         limit = (f"On this table a part lying flat that is thinner than {finding.thin_limit_mm:.2f} mm, or smaller than about "
                  f"{2.0 * math.sqrt(float(p.thin_min_mm2) / math.pi):.0f} mm across, cannot be told from it and is left out "
-                 f"with it. Thicker, it is kept.")
+                 "with it. Thicker, it is kept, except where the table itself is uneven (near a scan's border, where it "
+                 "rises in many places): there it can go with the table.")
     m.info = {"share": float(finding.share), "flatness_mm": float(finding.flatness_mm), "table_area_mm2": float(finding.area_mm2),
               "table_faces": int(finding.n_faces), "thin_parts": thin_parts,
               "uneven": {"count": len(uneven), "highest_mm": float(max(r["height_mm"] for r in uneven))} if uneven else None,

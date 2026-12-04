@@ -23,6 +23,7 @@ import { decodeFaces } from "../../lib/fits";
 import {
   areaText,
   drawnAreas,
+  isDrawnAreaWarning,
   TABLE_HELP,
   TABLE_MARGIN_HELP,
   TABLE_MARGIN_MAX_MM,
@@ -165,7 +166,7 @@ export function TableSection({
 
   const facts = phase.kind === "shown" ? tableFacts(phase.preview) : null;
   const drawn = phase.kind === "shown" ? drawnAreas(phase.preview) : [];
-  const areaWarnings = (w: string) => /^A raised area .* goes with the table|^A thin part lying flat is kept|^\d+ more raised areas like these/.test(w);
+  const areaWarnings = isDrawnAreaWarning;
 
   return (
     <div className="space-y-2.5 border-t border-line pt-3">
