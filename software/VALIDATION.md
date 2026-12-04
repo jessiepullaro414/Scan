@@ -8917,6 +8917,142 @@ passes there. It passes on the processor path.
 **What the review did not cover.** The reviews read their main files whole and others in part; the app's pages least of
 all. No finding in an area means none was found, not that there is none. Nothing here was tried on the real scanner.
 
+## The source review, round 2 (2026-12-04): the open items worked
+
+The plan is in docs/ENGINE_PLAN.md, "The open items of the source review, worked". Each piece was checked from a frozen
+copy of the staged files, on the graphics card (through the safe runner) and on the processor path, with ruff; the count
+of graphics-driver timeouts was 5 before and after every run.
+
+| Piece | Commit | Graphics card | Processor | Notes |
+|---|---|---|---|---|
+| Lining up several scans (SR6) | c138194 | 31 passed | 31 passed | poses byte for byte as before |
+| Frames lost, shown in the app (SR7) | d25cedb | 111 passed | 111 passed | app: 94 test files, type check clean |
+| Compare with CAD (SR4) | d7dd5f0 | 63 passed | 63 passed | simulated shapes only |
+| Remove the table and a thin plate (SR2) | 804e4ac | 133 passed | 133 passed | the scorecard was not rerun |
+| The pipeline (SR5) | f01e81e | 238 passed, 9 skipped | 241 passed, 6 skipped | the fallback with a stand-in matcher |
+| The wider brick search, off (SR1) | e5c050e | 72 passed, 4 skipped | 55 passed, 21 skipped | default unchanged |
+| The fusion pool's growth (SR8) | ee1f1b8 | 128 passed, 4 skipped | 104 passed, 28 skipped | the merged mesh byte for byte as before |
+
+**The whole suite, run twice.** On ee1f1b8: graphics card 3,131 passed, 18 skipped, 1 failed; processor 3,054 passed,
+95 skipped, 1 failed; the same test on both, `test_server_error_words.py::test_no_retired_name_in_the_engines_sentences`:
+the new sentences of 804e4ac said "loose piece", a name the glossary retired for "loose bit". Mended in 4a00304 (215
+passed on each path); that piece's own check had not included the file. On 4a00304: graphics card 3,131 passed, 18
+skipped, 1 failed; processor 3,054 passed, 95 skipped, 1 failed; two different tests, each on one path only, and both
+replay a recording through the live server in real time:
+
+- `test_server_second_pass.py::test_two_passes_through_the_route_give_a_merged_scan_whose_check_share_is_higher`
+  (graphics card): the merged scan's share 0.8939754 was not above the first scan's 0.8939789.
+- `test_server_record_stop.py::test_a_scan_stops_by_itself_when_the_disk_cannot_keep_up` (processor): the notice
+  arrived, but no status message carried the reason.
+
+Each was then run alone on this code and on yesterday's (cfa0753): the disk test passed 8 of 8 on each; the second-pass
+test passed 3 of 3 on each, with the same numbers to the last digit on both codes wherever the live session had
+recorded the same frames. Its outcome follows how many frames the live replay happens to record, which depends on
+how busy the PC is:
+
+| First scan, frames recorded | Pass, frames recorded (of 60) | Share, first scan | Share, merged |
+|---|---|---|---|
+| 154 | 44 | 0.894346 | 0.910568 |
+| 154 | 50 (yesterday's code) | 0.894346 | 0.911936 |
+| 155 | 50 | 0.893929 | 0.895784 |
+| 156 | 50 | 0.893979 | 0.893999 |
+| 156 | 51 (the failed run) | 0.893979 | 0.893975 |
+
+On the surface both scans hold, the share rose in every run (0.894 to between 0.902 and 0.905). So neither failure
+comes from this round's changes; both tests depend on timing, and making them independent of the PC's load is the
+next piece of work. The count of graphics-driver timeouts stayed 5 through all runs. The exe rebuilt from 4a00304 is 527 MB and starts in 2 s; its alignment check passes and it gives the same wall and hole readings as the Python engine (4 of 4 and 12 of 12).
+
+**Remove the table and a plate about as thick as the margin (SR2).** Simulated scenes, the box scene with a plate
+beside it. On the original code:
+
+| Case | Before | After |
+|---|---|---|
+| 1.1 mm plate (725 mm2) beside the part, seed 0 | all 725 mm2 removed, no word; the merge's table map kept 51 % of it | 163 mm2 removed (two listed raised areas and the rim), the rest kept and named; the map keeps 100 % |
+| 1.15 mm plate | its 632 mm2 top left as "1 loose bit", no place or size | kept and named |
+| 1.0 mm plate with a rim steeper than 45 degrees (0.5 mm mesh) | 744 mm2 lost, nothing said; the map kept 0 % | kept, listed; the map keeps it |
+| A plate cut in three by its dips | 372 mm2 lost unnamed | kept (pieces within 10 mm count as one plate) |
+| Three 1.1 mm shims within 80 mm | 259 mm2 lost | kept |
+| A 50 mm plate, 1.02 mm, most of its top inside the margin | a piece went as a crumb of an "uneven table" | kept (the table is measured on the plane's own faces) |
+
+A sweep of 15 cases (three seeds, 1.05 to 1.3 mm): the merge's map keeps 100 % of the plate in every case; what is
+removed changes only for seed 0 at 1.1 mm. Against the original code on every existing scene, each call of
+`find_support` compared face by face: nothing kept before goes now; one piece that went now stays (64.7 mm2, 9 mm
+across, 1.89 mm high, a crumb at the border of the merge-table scene, named in a warning; the other 18 crumbs there
+still go, as do the 26 of the server's remove-table scene). The judgement's numbers: the plate rises 12 to 13 times a
+table scatter of 0.09 mm; the border crumbs rise 1.6 to 4.1 times a table of 0.4 to 1.0 mm.
+
+**Compare with CAD beside a sharp edge (SR4).** A prism with a 30 degree edge, points 0.2 mm outside all round the
+edge: 300 of 1,125 read inside (negative) before, none after. Signs elsewhere: 0 changes on the three block cases and
+the lifted sheet, 5 corrections on a noisy scan of the prism. A sheet folded back on itself at 0.06 degrees: 136 of
+264 signs differed from the nearest face's in a first version; faces whose summed normal is shorter than 0.05 now keep
+the one face's sign. An STL written with separate vertices for every triangle, read through the server's loader, is
+welded and reads +0.2 mm all round the edge.
+
+**The speckle filter and a small free-standing feature (SR3, a probe; no engine change).** Plane at 280 mm, a bar at
+250 mm, 1280 x 800, the processor matcher at its full-resolution defaults with the flip average. Valid depth pixels on
+the bar (within 5 mm of 250), filter off -> filter on (speckle window 200 px):
+
+| Bar (px) | Area | Seed 1 | Seed 2 |
+|---|---|---|---|
+| 3 x 40 | 120 | 0 -> 0 | 0 -> 0 |
+| 4 x 50 | 200 | 0 -> 0 | 6 -> 0 |
+| 4 x 60 | 240 | 0 -> 0 | 6 -> 0 |
+| 5 x 60 | 300 | 0 -> 0 | 24 -> 0 |
+| 6 x 80 | 480 | 41 -> 0 | 28 -> 0 |
+| 8 x 25 | 200 | 77 -> 0 | 0 -> 0 |
+| 10 x 20 | 200 | 91 -> 0 | 0 -> 0 |
+| 10 x 30 | 300 | 134 -> 0 | 0 -> 0 |
+| 12 x 40 | 480 | 202 -> 202 | 57 -> 0 |
+| 16 x 30 | 480 | 298 -> 298 | 47 -> 0 |
+
+Bars 3 to 6 px wide are barely resolved by the matcher itself (its window is 7 px); what it does find is then erased.
+From 8 px the filter erases every resolved patch under 200 px (up to 134 px seen) and keeps 202 px and more.
+
+**The wider brick search (SR1): what it gains and what it loses.** Processor path, voxel 1 mm, simulated pictures. A
+strip 1.8 mm wide (3 px, on columns 643 to 645 between the sampled columns 642 and 646), the camera moving along it:
+0 vertices with the search off, 380 to 384 with it on. The probe of round 1 used a strip of 0.5 mm, narrower than a
+voxel; with a denser search that strip, meshed until then in the frames a sample hit it, lost its mesh. A sweep across
+strips of several widths (a wall seen edge-on, three sub-pixel positions), vertices on the strip's top and its measured
+width in mm, search off -> on; over 10 frames every row is the same or better with the search on, over 30 frames:
+
+| Width, position | 30 frames, off | 30 frames, on |
+|---|---|---|
+| 0.3 mm, 0 | 45, 0.93 | 0, 0.22 (lost) |
+| 0.5 mm, 0 | 45, 0.72 | 15, 0.43 |
+| 0.5 mm, 1/3 | 15, 0.65 | 0, 0.19 (lost) |
+| 0.7 mm, 1/3 | 15, 0.47 | 15, 0.41 |
+| 1.0 mm, 1/3 | 45, 1.19 | 45, 0.95 |
+| 1.0 mm, 2/3 | 15, 1.36 | 15, 1.25 |
+| 1.5 mm, 1/3 | 60, 1.93 | 60, 1.76 |
+| 1.5 mm at 0 and 2/3; 2.0 mm, all three | same | same |
+| 0.3 mm at 1/3 and 2/3; 0.5 mm at 2/3 | none | none |
+
+With the search on, a strip's bricks are fused in many more frames; in most of them a voxel's one pixel lands on the
+plane behind, and the voxel is fused as empty space. The strips of 1.0 and 1.5 mm come out nearer their true width
+with the search on, the strips under a voxel are thinned or lost. Cost with it on: 1.4 % more bricks on fins-s0 and
+1.8 % on panel200-s0 (a brick is 20 KiB, 32 KiB with the opposite-sides channels); the search takes 14.3 ms against
+7.0 ms and 10.4 ms against 6.0 ms a frame on the processor. The fins' 0.5, 1 and 2 mm walls were identical with every
+valid pixel searched (742, 900 and 548 vertices). Not adopted; ENGINE_PLAN SR1b.
+
+**The memory of merging two thin-preset scans (SR8).** `test_server_merge_preset.py::test_two_thin_scans_merge_at_the_thin_presets_voxel` alone on the graphics card, this
+PC (20 GB, the Radeon shares it), free memory sampled every 2 s. The merged scan holds 77,598 bricks at a 0.5 mm
+voxel, 32 KiB each (2.4 GB); the cap is 187,088 bricks (5,846.5 MB).
+
+| | Before (f01e81e) | After (ee1f1b8) |
+|---|---|---|
+| Pool at the end (`mesh_capacity.mb`) | 4,096 MB (131,072 bricks, by doubling) | 3,280.5 MB (104,976 bricks, by half) |
+| Least free memory during the run | 0.65 GB of 9.7 GB free at the start | 4.01 GB of 9.7 GB |
+| So the peak was about | 9.05 GB | 5.7 GB |
+| Time of the test | 43.4 s | 43.1 s |
+| The merged mesh.ply, mesh.stl, laser_points.ply | | byte for byte the same |
+
+The cause, read from the code and then measured: the pool doubled, the old and the new pool were both held whole
+during a growth (2 GiB + 4 GiB at the last one), the graphics card touches every byte of the new pool, and meshing
+made a host copy of all 16 channels beside the device pool. The processor path reserves the same pool lazily, which
+is why it needed far less. Growth by half makes more copies (8 steps and 201,760 bricks copied for 80,000 bricks,
+against 5 steps and 126,976 by doubling); the time of the test did not change. Not verified: a real out-of-memory
+on this graphics card; the rollback is tested with a stand-in that fails the n-th allocation.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

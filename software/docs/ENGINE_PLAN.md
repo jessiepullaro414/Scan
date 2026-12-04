@@ -1918,7 +1918,7 @@ both compute paths (numbers in VALIDATION.md, "A source review by area"):
   in a frame where it falls between samples and too few over ten frames to pass the meshing threshold. A remedy
   (allocate from each block's nearest and farthest valid depth) changes scan results and touches the GPU kernel, so it is
   a measured task: scorecard, memory and time, both paths.
-- [ ] **SR2. Remove the table can delete a thin plate lying beside a larger part** (`mesh/support.py` about 634 and
+- [x] **SR2. Remove the table can delete a thin plate lying beside a larger part** (`mesh/support.py` about 634 and
   663-679): a plate about 1.0 to 1.3 mm thick ends as a loose bit within the band of the table and is removed as a crumb,
   with only a count; a moved-part merge then loses it too. Read in the code, not yet shown by a test (the tests have a
   thin plate alone on a table, where it is the largest piece). Guard test first; the remedy changes what Remove the table
@@ -1926,26 +1926,77 @@ both compute paths (numbers in VALIDATION.md, "A source review by area"):
 - [ ] **SR3. A small free-standing patch is erased by the speckle filter without a count** (`vision/depth.py`,
   speckle window 200 px at full resolution; the GPU does the same): a pin or tab under 200 px and more than about 3 mm
   off its surroundings. First step: count what the filter removes in the report (no result changes).
-- [ ] **SR4. Compare with CAD:** "furthest out" prints a deviation on a side where there is none (`inspect/reference.py`
+- [x] **SR4. Compare with CAD:** "furthest out" prints a deviation on a side where there is none (`inspect/reference.py`
   about 1176); the report's headline rounds a share to "100 % within" (about 1214; the app's own sentence is mended); the
   sign of a deviation beside an edge of the CAD model sharper than 90 degrees may be wrong (plausible, depends on a
   library's tie-break: test first); a section's scale bar runs off a tall, narrow page (`cad/svg.py`).
-- [ ] **SR5. The pipeline:** with `start_detail="window"` and more than 10 start frames, frames 11 and later are dropped
+- [x] **SR5. The pipeline:** with `start_detail="window"` and more than 10 start frames, frames 11 and later are dropped
   (off by default); a GPU matcher that falls back to the processor mid-scan runs without the flip average; the gap limit
   for frames in turn mixes recorded frames with dot-frame intervals; a docstring in `frame_kind.py` says "half its
   pixels" where the code compares with half the bounding box.
-- [ ] **SR6. Lining up several scans:** the links of the pose graph may be labelled wrongly after Open3D prunes one
+- [x] **SR6. Lining up several scans:** the links of the pose graph may be labelled wrongly after Open3D prunes one
   (`align/many.py` about 114; poses unaffected; depends on Open3D, test first). The merge report's slab margin is always
   printed as 2 mm.
-- [ ] **SR7. The app does not show the new counts.** `camera_skipped` and `frames_not_written` are in the session's
+- [x] **SR7. The app does not show the new counts.** `camera_skipped` and `frames_not_written` are in the session's
   figures since 156c967, but the scan entry, the "Scan saved" notice and the page do not carry them
   (`server/studio.py`, the app's types and a place to show them, the guide, APP_API.md).
-- [ ] **SR8. Merging two thin-preset scans takes about 9 GB on the GPU path** in the test's small scene
+- [x] **SR8. Merging two thin-preset scans takes about 9 GB on the GPU path** in the test's small scene
   (`test_two_thin_scans_merge_at_the_thin_presets_voxel`; the same at 89bd90f). Not looked into.
-- [ ] **SR9. Small ones left as found:** a pose-between reason for a laser frame at exactly a dot frame's time; the
+- [x] **SR9. Small ones left as found:** a pose-between reason for a laser frame at exactly a dot frame's time; the
   command-line recorder only logs a firmware stop; a 500 with an empty body reads "Can't reach the engine" in the app;
   opening a kept "-X" section; three guide pictures show old words (settings-page.png, compare-deviation.png,
   viewer-confidence.png).
+
+### The open items of the source review, worked (2026-12-04)
+
+The owner said to start them. Each piece was written by an agent, reviewed independently (twice where it changes what
+a scan keeps), mended, checked on both compute paths from a frozen copy and committed on its own; the numbers are in
+VALIDATION.md, "The source review, round 2".
+
+- **SR6 (c138194):** the links Open3D keeps are found by their nodes; the merge report says the slab margin used.
+- **SR7 (d25cedb):** the frames the camera skipped and the frames not saved are on the saved scan, in the "Scan saved"
+  notice and on the project page; absent means not known. With it, of SR9: the command-line recorder warns of a
+  firmware stop, an empty 500 no longer reads "Can't reach the engine", a kept "-X" section keeps its side.
+- **SR4 (d7dd5f0):** the sign beside edges and corners of the CAD model comes from all the faces there (it was real: on
+  a 30 degree edge 300 of 1,125 points outside read inside); the worst values are null on an empty side; the sentence
+  never rounds to 100 % or 0 %; the SVG scale bar fits the page.
+- **SR2 (804e4ac):** Remove the table keeps a thin plate about as thick as the margin and names it; pieces close
+  together count as one plate; the merge keeps it.
+- **SR5 (f01e81e):** every frame of a long "window" start; after a matcher fallback the engine uses what the defaults
+  table gives for the new combination; the gap limit for frames picked by motion; the reason "same_time" (SR9).
+- **SR1 (e5c050e): written and switched off.** The wider brick search finds a 1.8 mm strip between the sampled pixels
+  (0 vertices before, about 380 with it), but over a 30-frame sweep it loses strips of 0.3 and 0.5 mm that are meshed
+  today, so by E-D1 it does not go on. `ConfidenceTsdf(block_search=True)` turns it on for measuring.
+- **SR3: probed, no engine change** (the table is in VALIDATION.md): the speckle filter erases every resolved patch
+  under 200 px of a free-standing feature, without a word; for bars 3 to 6 px wide the matcher's 7 px window is the
+  first limit.
+- **SR8 (ee1f1b8):** the fusion pool grows one channel at a time and by half, a growth without memory leaves the model whole and is said (`no_memory`), and meshing works in pieces. The merge of two thin-preset scans peaks at about 5.7 GB on this PC against 9.05 GB, with the same mesh byte for byte.
+- **SR9, the guide pictures (77d2bb8):** settings-page.png, compare-deviation.png, viewer-confidence.png and
+  projects-project-page.png retaken.
+
+**Open after this round** (none started):
+
+- [ ] **SR1b. A voxel reads one pixel (thin-parts rule; the reason SR1's search is off).** In fusion each voxel takes
+  the depth of the one pixel its centre projects to (`recon_integrate` and `_integrate_cpu` in `recon_tsdf.py`). A
+  feature narrower than a voxel is then fused as empty space in every frame where that pixel lands on what is behind
+  it. The remedy to measure: the nearest valid depth over the voxel's footprint in the picture (about 3 x 3 pixels at
+  1 mm and 250 mm), with the pixel chosen carried to everything read with it (sigma, the gap guard and hole factor,
+  the four neighbours for the normal, the colour count), bit-matched on both paths. It changes every fused surface, so
+  it is a measured task: the scorecard on both paths, the strips of VALIDATION.md, time (about nine depth reads a
+  voxel in the launch that dominates a frame). When it holds, measure SR1's search again and switch it on if it is
+  then better or the same everywhere.
+- [ ] **SR3b. The speckle filter and small free-standing features.** A count of what the filter removes would not
+  tell a pin from noise. To measure: keep a removed patch that is seen again at the same place in the next frames, or
+  that is long and narrow; on the scorecard and on a pin and a tab.
+- [ ] **SR5b. The processor matcher with the graphics-card tracking model was never measured with the flip average**
+  (MAINTENANCE F14 measured the Open3D model only). A scan that starts in that combination, or falls into it when the
+  graphics-card matcher fails, runs without it. Measure both ways on the scorecard, then set the table.
+- [ ] **Known limits left as they are, said to the user:** Remove the table removes a loose piece under 25 mm2 just
+  above the table with only a count (a washer about 5 mm across); the older rule for raised areas can still call the
+  tops of shims lying close together "uneven", said in a warning; at a matcher fallback the tracker's weight threshold
+  steps from 3 to 8 at once, as on any scan that starts on the processor path.
+- [ ] **Small:** `scan_support_from_mesh` has no margin argument (no caller needs one); the `velocity_from_rest`
+  branch of the fallback has no test; a laser frame at the last dot frame's own time still reads "at the ends".
 
 ## Small things found by the review
 
