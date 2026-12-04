@@ -8841,6 +8841,77 @@ passed. Graphics card 223 passed, 3 skipped (eighteen files); processor 220 pass
 
 Work files: `D:\OpenHandScan-work\scratch\x24b` (the agent's; `apply_final.jsonl`), `x24b_review`.
 
+## A source review by area (2026-12-03 and 04): six pieces mended
+
+The plan and the open items are in docs/ENGINE_PLAN.md, "A source review by area". Each piece was checked from a frozen
+copy of the staged files, on the graphics card (through the safe runner) and on the processor path, with ruff; "timeouts"
+is the count of graphics-driver timeouts, 5 before and after every run.
+
+| Piece | Commit | Graphics card | Processor | Notes |
+|---|---|---|---|---|
+| The app | 4f7dbf6 | n/a | n/a | 92 app test files pass, type check clean |
+| The control board | 6a5ebbb | 361 passed, 1 skipped | 361 passed, 1 skipped | no real board used |
+| Recording | 156c967 | 250 passed | 250 passed | fakes only: no real camera, no full disk |
+| The fused mesh's order | cfb9204 | 258 passed, 9 skipped | 230 passed, 37 skipped | the scorecard was not rerun |
+| The server | a0e0dfd | 330 passed | 329 passed, 4 skipped | 3 tests of one file not run on the graphics card (below) |
+| Calibration | cfa0753 | 405 passed, 6 skipped | 405 passed, 6 skipped | app side: 93 test files, type check clean |
+
+**The whole suite on 89bd90f (2026-12-03), before the review.** Graphics card: 2,995 passed, 18 skipped. Processor: 2,918
+passed, 94 skipped, 1 failed: `test_track_spacetime.py::test_the_refined_mesh_is_closer_to_the_truth`, p95 of the moves
+0.3003 mm against its limit of 0.3.
+
+**Why that test failed: the fused mesh came out in a different order on every run.** The code under test had not changed
+since the last clean run. Run alone it passed, with a different value each time:
+
+| Runs | p95 of the moves (mm) | Patches kept |
+|---|---|---|
+| 17 runs before the mend | 0.2849 to 0.3003 (10 fusions in one process: mean 0.2921, standard deviation about 0.0036) | 157 to 173 |
+| 5 runs after the mend, separate processes | 0.2903 every time | 169 every time |
+
+The recording, the rectified frames and the poses were identical between runs; the fused mesh had the same 309,904
+vertices and 614,012 faces at the same positions, in another order each time (three extractions of one grid in one
+process gave three orders; one thread made no difference). Refine from the images itself was deterministic: given one
+saved mesh it gave bit-identical results in two processes. Its parameters depend on the order (4,000 vertices are sampled
+by index, so the patch half-size varied from 3.3793 to 3.3803 mm). The mend puts the mesh in one fixed order after the
+extraction; positions, triangles and per-vertex values are unchanged. Its cost on 411,064 vertices: about 0.53 s per
+extraction with the confidence model (0.66 s to 1.21 s) and 0.38 s for the tracking model (0.12 s to 0.50 s); the live
+preview's snapshot skips it. The limit of the test is unchanged and now sits 0.0097 mm above the value.
+
+**The step size in the laser-curve adjustment's report** counted the x part only. With the length, in the five cases
+whose reports are pinned by hash, six values changed per case and nothing else (reports compared field by field; poses
+bit-identical):
+
+| Case | step_mm before | step_mm now |
+|---|---|---|
+| orbit_drift (and the kinds column of both) | 0.2065 to 2.7976 | 0.2158 to 4.8658 |
+| orbit_drift_reference_30_frames | 0.1037 to 3.8276 | 0.1244 to 5.6242 |
+| small_true | 0.0469 to 0.752 | 0.0604 to 3.6352 |
+| small_drift_crossings | 0.0408 to 1.0889 | 0.0893 to 6.2423 |
+
+**A probe of fusion and thin features (no engine change; ENGINE_PLAN SR1).** 1280 x 800 picture, focal length 1000 px, the
+confidence model at its defaults (voxel 1 mm, truncation 4 mm), processor path, sampling step 4 px (columns 2 + 4k). A
+plane at 300 mm with a strip 2 px wide (0.5 mm) at 250 mm:
+
+| Case | Voxels of the strip observed | In the mesh |
+|---|---|---|
+| One frame, strip on columns 643-644 or 644-645 (between samples) | 0 (no brick allocated) | no |
+| One frame, strip on 645-646 (touches a sampled column) | 1,198 | no: the 0.5 mm strip falls between the 1 mm voxel centres |
+| One frame, strip on 642-643 (on a sampled column) | 1,198 | yes, 601 vertices |
+| Ten frames, camera moved 0.07 to 0.25 mm a frame, strip starting between samples | 599, largest weight 3 | no: the meshing threshold keeps weight above 3 |
+| Ten frames, strip starting on a sampled column | weight up to 6 | yes, 601 vertices |
+
+So a feature that falls between the sampled pixels is not allocated in that frame, and over a pass it can collect too few
+looks to be meshed. Being narrower than a voxel is a second, separate way to lose it. Simulated pictures only.
+
+**Memory of one merge test on the graphics-card path (ENGINE_PLAN SR8).**
+`test_server_merge_preset.py::test_two_thin_scans_merge_at_the_thin_presets_voxel`, run alone with 10 GB of this PC's
+20 GB free: available memory fell from 9.7 GB to about 1.4 GB within 15 s, at 89bd90f and at cfb9204 alike, and the safe
+runner stopped it both times (its limit for available memory). The whole-suite script has no such guard, and the test
+passes there. It passes on the processor path.
+
+**What the review did not cover.** The reviews read their main files whole and others in part; the app's pages least of
+all. No finding in an area means none was found, not that there is none. Nothing here was tried on the real scanner.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

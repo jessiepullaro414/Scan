@@ -1893,6 +1893,60 @@ a pinned set of Python package versions for the Windows bundle; a permanent regr
 recording for the 506 mm wrong alignment that was accepted. Not taken now: splitting the
 large files, continuous integration (A5, parked by the owner).
 
+### A source review by area (2026-12-03): six pieces mended, the rest open
+
+The owner asked for a review of the source with one rule: a change may only improve what the program does. Nine read-only
+reviews (one per area: the control board, calibration, recording, the pipeline and vision, tracking and fusion, mesh and
+merge, measuring and CAD, the server, the app) gave about 50 findings; their notes are kept outside the repository. Each
+finding that was mended has a test that failed first. The pieces, each written by an agent, reviewed, mended and checked on
+both compute paths (numbers in VALIDATION.md, "A source review by area"):
+
+- [x] the app (4f7dbf6): the viewer's state per scan, shares never rounded to 100 % or 0 %, the automatic mesh's quality,
+  downloads checked, "R 7" in a diameter box;
+- [x] the control board (6a5ebbb): a firmware stop is told to the user, a late reply is not taken for the next one, a port
+  in use is said so, the configured port, pin names;
+- [x] recording (156c967): frames not written are said at once, skipped camera frames counted, the close after an error;
+- [x] the fused mesh in one fixed order (cfb9204): the same scan gives the same result on every run;
+- [x] the server (a0e0dfd): a late cancel, Straighten's files after a cancel, the trash;
+- [x] calibration (cfa0753): what "good" needs, dated copies of the file, stale laser planes, the check's third outcome.
+
+**Open, found by the same review** (none started; the owner decides the order):
+
+- [ ] **SR1. Fusion misses features narrower than its sampling step (thin-parts rule).** Each frame allocates only the
+  bricks reached by one sampled pixel per 4 x 4 block (`recon_tsdf.py`, `_step`, `_frame_bricks`, and the GPU kernel
+  `recon_bricks`). A probe confirmed it (VALIDATION.md): a strip 2 px wide, 50 mm proud of a plane, gets no observation
+  in a frame where it falls between samples and too few over ten frames to pass the meshing threshold. A remedy
+  (allocate from each block's nearest and farthest valid depth) changes scan results and touches the GPU kernel, so it is
+  a measured task: scorecard, memory and time, both paths.
+- [ ] **SR2. Remove the table can delete a thin plate lying beside a larger part** (`mesh/support.py` about 634 and
+  663-679): a plate about 1.0 to 1.3 mm thick ends as a loose bit within the band of the table and is removed as a crumb,
+  with only a count; a moved-part merge then loses it too. Read in the code, not yet shown by a test (the tests have a
+  thin plate alone on a table, where it is the largest piece). Guard test first; the remedy changes what Remove the table
+  keeps, so it is measured on the support and merge-table tests.
+- [ ] **SR3. A small free-standing patch is erased by the speckle filter without a count** (`vision/depth.py`,
+  speckle window 200 px at full resolution; the GPU does the same): a pin or tab under 200 px and more than about 3 mm
+  off its surroundings. First step: count what the filter removes in the report (no result changes).
+- [ ] **SR4. Compare with CAD:** "furthest out" prints a deviation on a side where there is none (`inspect/reference.py`
+  about 1176); the report's headline rounds a share to "100 % within" (about 1214; the app's own sentence is mended); the
+  sign of a deviation beside an edge of the CAD model sharper than 90 degrees may be wrong (plausible, depends on a
+  library's tie-break: test first); a section's scale bar runs off a tall, narrow page (`cad/svg.py`).
+- [ ] **SR5. The pipeline:** with `start_detail="window"` and more than 10 start frames, frames 11 and later are dropped
+  (off by default); a GPU matcher that falls back to the processor mid-scan runs without the flip average; the gap limit
+  for frames in turn mixes recorded frames with dot-frame intervals; a docstring in `frame_kind.py` says "half its
+  pixels" where the code compares with half the bounding box.
+- [ ] **SR6. Lining up several scans:** the links of the pose graph may be labelled wrongly after Open3D prunes one
+  (`align/many.py` about 114; poses unaffected; depends on Open3D, test first). The merge report's slab margin is always
+  printed as 2 mm.
+- [ ] **SR7. The app does not show the new counts.** `camera_skipped` and `frames_not_written` are in the session's
+  figures since 156c967, but the scan entry, the "Scan saved" notice and the page do not carry them
+  (`server/studio.py`, the app's types and a place to show them, the guide, APP_API.md).
+- [ ] **SR8. Merging two thin-preset scans takes about 9 GB on the GPU path** in the test's small scene
+  (`test_two_thin_scans_merge_at_the_thin_presets_voxel`; the same at 89bd90f). Not looked into.
+- [ ] **SR9. Small ones left as found:** a pose-between reason for a laser frame at exactly a dot frame's time; the
+  command-line recorder only logs a firmware stop; a 500 with an empty body reads "Can't reach the engine" in the app;
+  opening a kept "-X" section; three guide pictures show old words (settings-page.png, compare-deviation.png,
+  viewer-confidence.png).
+
 ## Small things found by the review
 
 - [x] "Known limitations of the pipeline" in `VALIDATION.md` was out of date: it said the
