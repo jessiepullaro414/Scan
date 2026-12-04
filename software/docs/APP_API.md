@@ -2985,3 +2985,14 @@ type ThinPartsHint = {
   table's own mesh), `at_risk: boolean` (it lay within the margin plus the band, so it would have gone as a crumb
   before), `top_mm: number` (the RMS flatness of its top) and `neighbours: number` (other raised areas within 80 mm).
 - In a moved-part merge these pieces are thin parts of the scan's table map: kept, and listed in the merge report.
+
+### The fusion model's memory (SR8)
+
+- `mesh_capacity` (in a scan's and a merged scan's report) gains `no_memory: boolean`: the pool could not grow because
+  the computer had no memory left for it, so it stopped short of `max_bricks`. Surface seen after that is refused and
+  counted exactly as when the pool is full (`full`, `bricks_refused`, ...), and the warning then reads "... ran out of
+  room ...: the computer had no memory left to make it larger, so surface seen after that was not added (...). The mesh
+  is incomplete there. Close other programs and make the mesh again, scan a smaller area at a time, or make the mesh at
+  a coarser mesh detail." When the limit itself was reached the warning is the one it was.
+- `mesh_capacity.mb` is what the pool holds. The pool now grows by half, not by doubling, so `mb` is no longer a power
+  of two (a merge of two thin-preset scans with 77,598 bricks: 3280.5, was 4096). No result of a scan changes.

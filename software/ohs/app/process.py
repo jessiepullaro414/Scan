@@ -474,6 +474,10 @@ def pool_full_warning(cap: dict) -> str:
     The page shows this one as a warning ("The mesh is incomplete") and tells it by its first words
     (``INCOMPLETE_SENTENCE`` in ``ui/src/lib/pathWarning.ts``): change the two together."""
     when, counts = _pool_words(cap, "while the frames of the scan's start were fused")
+    if cap.get("no_memory"):  # it could not grow: the computer's memory, not the model's limit (ENGINE_PLAN SR8)
+        return (f"The mesh model ran out of room {when}: the computer had no memory left to make it larger, so surface "
+                f"seen after that was not added ({counts}). The mesh is incomplete there. Close other programs and "
+                "make the mesh again, scan a smaller area at a time, or make the mesh at a coarser mesh detail.")
     return (f"The mesh model ran out of room {when}: surface seen after that was not added ({counts}). "
             "The mesh is incomplete there. Scan a smaller area at a time, or make the mesh at a coarser mesh detail.")
 

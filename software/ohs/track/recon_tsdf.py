@@ -12,8 +12,11 @@ the simulator (median +15-25 %, more spurious surface): the weights span many or
 so a few "confident" frames outvote many frames that agree, and the camera-fixed dot errors that
 plain averaging cancels across frames come back (``VALIDATION.md``, "Depth confidence").
 
-**Layout.** Bricks of 8^3 voxels (8 mm at 1 mm voxels) in a pool that grows by doubling, indexed on
-the CPU (sorted brick keys -> pool slot). A frame allocates the bricks its depth band ``[d - trunc,
+**Layout.** Bricks of 8^3 voxels (8 mm at 1 mm voxels) in a pool that grows by half (``POOL_GROWTH``), indexed on
+the CPU (sorted brick keys -> pool slot). The pool grows one channel at a time, each channel's old storage released
+as soon as it is copied, so the old and the new pool are never held whole at once. A growth that cannot get its
+memory leaves the pool as it was, and the surface that needed the room is refused as a full pool refuses it, with
+``no_memory`` in :meth:`ConfidenceTsdf.capacity_status` (ENGINE_PLAN SR8). A frame allocates the bricks its depth band ``[d - trunc,
 d + trunc]`` reaches, sampled about every 2.5 mm across the image (every 4th pixel at 1280 px width)
 and at three depths (the spacing grows with the voxel size, so the samples per brick stay the same).
 **The block search** (``block_search``, OFF by default, ``ConfidenceTsdf(block_search=True)`` turns it on;
@@ -151,7 +154,9 @@ the two sides of a wall).
 frame's bricks, so no voxel is written twice). ``"cpu"``: the same arithmetic in numpy, which is
 also the tests' reference. ``"auto"`` picks the GPU when there is one.
 
-**Meshing** copies the bricks into a CPU Open3D ``VoxelBlockGrid`` (block resolution 8). Its
+**Meshing** copies the bricks into a CPU Open3D ``VoxelBlockGrid`` (block resolution 8), in pieces of
+``MESH_PIECE_BRICKS`` bricks (all it computes is per voxel, so the pieces change nothing; the host never holds the
+whole model at once). Its
 ``weight`` is ``nobs``, so ``weight_threshold`` keeps meaning "fused more than so many times", and
 its ``color`` carries ``(sigma, nlook, wsum)``, which marching cubes interpolates like a colour
 (Open3D scales colours by 1/255 on the way out; undone here).
@@ -232,6 +237,10 @@ INTEGRATE_FIRST_BRICKS = 16384
 INTEGRATE_MAX_BRICKS = 32768
 INTEGRATE_PACE_EVERY = 64
 CHUNK_BYTES = 64 << 20
+# The pool (module docstring, "Layout"; ENGINE_PLAN SR8): it grows by this share of itself until the bricks fit (by half:
+# 77,598 bricks get 104,976, not 131,072 as by doubling), and meshing takes the bricks in pieces of this many
+POOL_GROWTH = 0.5
+MESH_PIECE_BRICKS = 4096
 _CANARY = 0x5AC3E197  # the self-check's pattern (module docstring, "Short launches")
 _CANARY_WORDS = 4096
 # The block search (module docstring): the default of the constructor's ``block_search`` (internal: no setting).
@@ -615,6 +624,28 @@ def _chunks(nbytes: int, size: int | None = None) -> list[tuple[int, int, bool]]
     return out or [(0, 0, True)]
 
 
+_OOM_CODES = ("MEM_OBJECT_ALLOCATION_FAILURE", "OUT_OF_RESOURCES", "OUT_OF_HOST_MEMORY")
+
+
+def _is_out_of_memory(e: BaseException, cl: Any = None) -> bool:
+    """Whether ``e`` says storage could not be had: numpy's ``MemoryError``, and with OpenCL (``cl``, the pyopencl
+    module) its ``MemoryError`` or any of its errors whose code is an allocation failure (``_OOM_CODES``)."""
+    if isinstance(e, MemoryError):
+        return True
+    if cl is None:
+        return False
+    err = getattr(cl, "MemoryError", None)
+    if err is not None and isinstance(e, err):
+        return True
+    if not isinstance(e, cl.Error):
+        return False
+    try:
+        code = int(e.code)
+    except Exception:  # noqa: BLE001 - an error without a code is not one of these
+        return False
+    return code in {int(getattr(cl.status_code, n)) for n in _OOM_CODES if hasattr(cl.status_code, n)}
+
+
 def bias_scale(voxel_mm: float) -> float:
     """Factor on the model's bias constants that are lengths (``A_GAP``, ``A_CURV``, ``A_BORDER``,
     ``BORDER_MM``): the voxel size in mm, and never below the 1 mm they were fitted at."""
@@ -945,7 +976,9 @@ class ConfidenceTsdf:
 
     @property
     def memory_mb(self) -> float:
-        return self.capacity * NVOX * 4 * (len(self._channels) + 1) / 2 ** 20
+        """What the pool's channels hold (MB): ``capacity`` bricks in each, unless a growth failed part way, after
+        which the channels it had copied hold more."""
+        return sum(getattr(self, "_sizes", {}).values()) * NVOX * 4 / 2 ** 20
 
     # ------------------------------------------------------------------ storage
     def _wait(self) -> None:
@@ -971,6 +1004,7 @@ class ConfidenceTsdf:
         self._n_refused_requests = 0
         self._n_refused_calls = 0
         self._first_refused_call: int | None = None
+        self._grow_failed = False  # a growth found no memory: the pool stays as it is until the next reset
         self._release_storage()
         self._alloc(self._initial)
 
@@ -979,39 +1013,60 @@ class ConfidenceTsdf:
             for b in getattr(self, "_bufs", {}).values():
                 b.release()
         self._bufs: dict[str, Any] = {}
+        self._sizes: dict[str, int] = {}  # bricks each channel's storage holds (memory_mb)
+
+    def _new_channel(self, c: str, cap: int) -> Any:
+        """One channel's storage for ``cap`` bricks: zeros on the CPU; on the GPU a buffer, zeroed by :meth:`_alloc`."""
+        if self.dev is None:
+            return np.zeros(cap * NVOX, dtype=np.uint32 if c == "luv" else np.float32)
+        return self.cl.Buffer(self.dev.ctx, self.cl.mem_flags.READ_WRITE, size=cap * NVOX * 4)
 
     def _alloc(self, cap: int) -> None:
-        """(Re)allocate the pool for ``cap`` bricks, keeping the first ``n_bricks``."""
+        """(Re)allocate the pool for ``cap`` bricks, keeping the first ``n_bricks``: one channel at a time, each
+        channel's old storage released as soon as it is copied, so the old and the new pool are never held whole at
+        once. On the GPU each new buffer is zeroed whole and waited for here, so that its memory is taken (drivers
+        take it lazily) where a failure can be undone. When storage cannot be had the error is raised
+        (:func:`_is_out_of_memory`) with the model whole at its old capacity: the channels already copied are then
+        larger than it (``memory_mb`` counts them), which nothing reads beyond it."""
         n = self.n_bricks
         keys = np.zeros((cap, 3), dtype=np.int32)
         if n:
             keys[:n] = self._keys[:n]
-        self._keys = keys
-        if self.dev is None:
-            new = {c: np.zeros(cap * NVOX, dtype=np.float32) for c in self._channels}
-            new["luv"] = np.zeros(cap * NVOX, dtype=np.uint32)
-            for c, a in self._bufs.items():
-                new[c][: n * NVOX] = a[: n * NVOX]
-            self._bufs = new
-        else:
-            cl, q = self.cl, self.queue
-            new = {}
-            for c in (*self._channels, "luv"):
-                b = cl.Buffer(self.dev.ctx, cl.mem_flags.READ_WRITE, size=cap * NVOX * 4)
+        cl, q = (self.cl, self.queue) if self.dev is not None else (None, None)
+        for c in (*self._channels, "luv"):
+            old = self._bufs.get(c)
+            if self.dev is None:
+                b = self._new_channel(c, cap)
+                if old is not None:
+                    b[: n * NVOX] = old[: n * NVOX]
+                self._bufs[c], self._sizes[c] = b, cap
+                del old, b  # the old array goes now, before the next channel's is made
+                continue
+            b = self._new_channel(c, cap)
+            try:
                 for o, s, last in _chunks(cap * NVOX * 4):  # short commands (module docstring, "Short launches")
                     launches.note("mesh_model.pool_fill", cl.enqueue_fill_buffer(q, b, np.uint32(0), o, s), s // 4)
                     if not last:
                         q.finish()
-                if n and c in self._bufs:
-                    for o, s, last in _chunks(n * NVOX * 4):
-                        launches.note("mesh_model.pool_copy", cl.enqueue_copy(q, b, self._bufs[c], byte_count=s,
+                q.finish()  # the memory is taken here, where a failure is undone below
+                if n and old is not None:
+                    for o, s, last in _chunks(n * NVOX * 4):  # short commands (module docstring, "Short launches")
+                        launches.note("mesh_model.pool_copy", cl.enqueue_copy(q, b, old, byte_count=s,
                                                                               src_offset=o, dst_offset=o), s // 4)
                         if not last:
                             q.finish()
-                new[c] = b
-            q.finish()
-            self._release_storage()
-            self._bufs = new
+                q.finish()  # the copy (and every fusion before it) is done: nothing queued reads the old buffer
+            except BaseException:
+                try:
+                    q.finish()
+                except Exception:  # noqa: BLE001 - the first error is the one to raise
+                    pass
+                b.release()
+                raise
+            self._bufs[c], self._sizes[c] = b, cap  # every launch takes its buffers from _bufs: none gets the old one
+            if old is not None:
+                old.release()
+        self._keys = keys
         self.capacity = cap
 
     def _slots_for(self, keys: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -1028,11 +1083,21 @@ class ConfidenceTsdf:
         new = np.flatnonzero(slots < 0)
         if len(new):
             need = self.n_bricks + len(new)
-            if need > self.capacity and self.capacity < self.max_bricks:
+            if need > self.capacity and self.capacity < self.max_bricks and not self._grow_failed:
                 cap = self.capacity
                 while cap < need:
-                    cap *= 2
-                self._alloc(min(cap, self.max_bricks))
+                    cap += max(1, int(cap * POOL_GROWTH))
+                cap = min(cap, self.max_bricks)
+                # the growth comes first and is all or nothing: the bricks, their keys and the index change only below
+                try:
+                    self._alloc(cap)
+                except Exception as e:
+                    if not _is_out_of_memory(e, self.cl if self.dev is not None else None):
+                        raise
+                    # the pool stays as it was: what needs the room is refused below, as a full pool refuses it
+                    self._grow_failed = True
+                    log.warning("confidence TSDF: no memory to grow the pool from %d to %d bricks (%s); it stays at %d",
+                                self.capacity, cap, e, self.capacity)
             room = self.capacity - self.n_bricks
             if room < len(new):
                 if not self._warned_full:
@@ -1069,13 +1134,15 @@ class ConfidenceTsdf:
         2^20 bricks on the CPU), ``bricks_refused`` (distinct bricks a frame reached that got no room: their surface
         is missing), ``requests_refused`` (the same, counted per frame that asked), ``calls_refused`` (integrations
         that lost surface), ``first_refused_call`` (0-based count of integrations before the first such one, or
-        None) and ``voxel_mm``. A brick is 8 voxels on a side."""
+        None), ``voxel_mm``, and ``no_memory``: the pool could not grow for lack of memory (ENGINE_PLAN SR8; it then
+        stopped short of ``max_bricks``, and ``mb`` counts what it holds, which can be more than ``bricks`` need). A
+        brick is 8 voxels on a side."""
         per_brick_mb = NVOX * 4 * (len(self._channels) + 1) / 2 ** 20
         return {"full": self.pool_full, "bricks": int(self.n_bricks), "mb": round(self.memory_mb, 1),
                 "max_bricks": int(self.max_bricks), "max_mb": round(self.max_bricks * per_brick_mb, 1),
                 "bricks_refused": int(len(self._refused_enc)), "requests_refused": int(self._n_refused_requests),
                 "calls_refused": int(self._n_refused_calls), "first_refused_call": self._first_refused_call,
-                "voxel_mm": float(self.voxel_mm)}
+                "voxel_mm": float(self.voxel_mm), "no_memory": bool(self._grow_failed)}
 
     def _frame_bricks(self, depth: np.ndarray, T_wc: np.ndarray) -> np.ndarray:
         """Brick coordinates (M,3) int64 that the frame's depth band reaches (module docstring)."""
@@ -1643,36 +1710,57 @@ class ConfidenceTsdf:
         n = self.n_bricks
         self._wait()  # the last frame's fusion
         self.self_check()  # a driver reset part way must not become a mesh
+        return self._keys[:n].copy(), self._download(0, n, (*self._channels, "luv"))
+
+    def _download(self, b0: int, b1: int, channels: tuple[str, ...]) -> dict[str, np.ndarray]:
+        """``{channel: (b1 - b0, 8, 8, 8)}`` of bricks ``b0 .. b1`` (host copies; the caller waited for the device)."""
+        m = b1 - b0
         out: dict[str, np.ndarray] = {}
-        for c in (*self._channels, "luv"):
+        for c in channels:
             if self.dev is None:
-                a = self._bufs[c][: n * NVOX].copy()
+                a = self._bufs[c][b0 * NVOX: b1 * NVOX].copy()
             else:
-                a = np.empty(n * NVOX, dtype=np.uint32 if c == "luv" else np.float32)
-                if n:
-                    for o, s, _ in _chunks(n * NVOX * 4):  # short commands (module docstring, "Short launches")
+                a = np.empty(m * NVOX, dtype=np.uint32 if c == "luv" else np.float32)
+                if m:
+                    base = b0 * NVOX * 4
+                    for o, s, _ in _chunks(m * NVOX * 4):  # short commands (module docstring, "Short launches")
                         launches.note("mesh_model.download", self.cl.enqueue_copy(
-                            self.queue, a[o // 4:(o + s) // 4], self._bufs[c], src_offset=o, is_blocking=True), s // 4)
-            out[c] = a.reshape(n, BRICK, BRICK, BRICK)
-        return self._keys[:n].copy(), out
+                            self.queue, a[o // 4:(o + s) // 4], self._bufs[c], src_offset=base + o, is_blocking=True),
+                            s // 4)
+            out[c] = a.reshape(m, BRICK, BRICK, BRICK)
+        return out
 
     def to_open3d(self, o3d: Any, o3c: Any) -> Any:
         """A CPU ``VoxelBlockGrid`` (block resolution 8): ``tsdf`` / trunc, ``weight`` = observations,
-        ``color`` = ``(sigma mm, independent looks, weight sum)``; ``None`` when empty."""
-        keys, ch = self.download()
-        if len(keys) == 0:
+        ``color`` = ``(sigma mm, independent looks, weight sum)``; ``None`` when empty. The bricks are copied and
+        worked out in pieces of ``MESH_PIECE_BRICKS`` (module docstring, "Meshing"): every value is per voxel, so
+        the grid is the one a single piece gives."""
+        n = self.n_bricks
+        self._wait()  # the last frame's fusion
+        self.self_check()  # a driver reset part way must not become a mesh
+        if n == 0:
             return None
-        sig = voxel_sigma(ch["wsum"], ch["m2"], ch["nobs"], ch["nlook"], ch["mxc"], ch["hnear"], ch["snh2"],
-                          voxel_mm=self.voxel_mm)
+        keys = self._keys[:n].copy()
         vbg = o3d.t.geometry.VoxelBlockGrid(
             attr_names=("tsdf", "weight", "color"), attr_dtypes=(o3c.float32, o3c.float32, o3c.float32),
             attr_channels=((1), (1), (3)), voxel_size=self.voxel_mm, block_resolution=BRICK,
             block_count=int(len(keys) + 64), device=o3c.Device("CPU:0"))
         buf, _ = vbg.hashmap().activate(o3c.Tensor(np.ascontiguousarray(keys, np.int32)))
         idx = buf.cpu().numpy().astype(np.int64)
-        vbg.attribute("tsdf").numpy()[idx] = np.clip(self.fused_tsdf(ch) / np.float32(self.trunc_mm), -1.0, 1.0)[..., None]
-        vbg.attribute("weight").numpy()[idx] = ch["nobs"][..., None]
-        vbg.attribute("color").numpy()[idx] = np.stack([sig, ch["nlook"], ch["wsum"]], axis=-1)
+        tsdf, weight, color = (vbg.attribute(a).numpy() for a in ("tsdf", "weight", "color"))
+        need = ("tsdf", "wsum", "m2", "nobs", "nlook", "mxc", "hnear", "snh2")
+        if self.opposite_mm is not None:
+            need += _OPP_CHANNELS
+        step = max(1, int(MESH_PIECE_BRICKS))
+        for b0 in range(0, n, step):
+            b1 = min(n, b0 + step)
+            ch = self._download(b0, b1, need)
+            sig = voxel_sigma(ch["wsum"], ch["m2"], ch["nobs"], ch["nlook"], ch["mxc"], ch["hnear"], ch["snh2"],
+                              voxel_mm=self.voxel_mm)
+            i = idx[b0:b1]
+            tsdf[i] = np.clip(self.fused_tsdf(ch) / np.float32(self.trunc_mm), -1.0, 1.0)[..., None]
+            weight[i] = ch["nobs"][..., None]
+            color[i] = np.stack([sig, ch["nlook"], ch["wsum"]], axis=-1)
         return vbg
 
     def opposite_share(self, ch: dict[str, np.ndarray]) -> np.ndarray:
