@@ -9,6 +9,9 @@ import {
   axisNames,
   distance2d,
   fitView,
+  frameAxis,
+  frameControls,
+  fromMinusAfter,
   panBy,
   planeFromDef,
   planeFromFit,
@@ -96,6 +99,23 @@ const frame = {
   check(near(front.normal, [1, 0, 0]) && near(front.u, R[0]) && near(front.v, R[2]), "Y = c seen from -Y: the front view in X and Z");
   check(front.description.endsWith("seen from -Y"), "said in its description");
   check(throws(() => planeFromFrame(frame, "W", 1), "axis must be"), "an unknown axis refused");
+  // ENGINE_PLAN SR7 (small one): a kept "-Y" section opened, then its value changed: still seen from -Y (the drawing
+  // does not flip over); an axis picked by hand is seen from its + side as before
+  const kept = frameControls("-Y");
+  const moved = planeFromFrame(frame, frameAxis(kept.axis, kept.fromMinus), 3);
+  check(kept.axis === "Y" && near(moved.normal, front.normal) && near(moved.u, front.u) && near(moved.v, front.v), `a kept -Y section keeps its side when its value changes (normal ${moved.normal.join(",")})`);
+  // review: a kept "-Y" frame section, then a kept fit-plane section, then the mode set to "frame" by hand: plain Y
+  let minus = fromMinusAfter(false, { kind: "open", def: { kind: "frame", axis: "-Y", value_mm: 2 } });
+  check(minus, "a kept -Y section: seen from -Y");
+  check(fromMinusAfter(minus, { kind: "value" }), "its value moved: still from -Y");
+  minus = fromMinusAfter(minus, { kind: "open", def: { kind: "fit", fit: "f-1" } });
+  check(!fromMinusAfter(minus, { kind: "mode", from: "fit", to: "frame" }), "a fit section opened after it, then the frame mode by hand: plain");
+  check(!fromMinusAfter(true, { kind: "open", def: { kind: "points", points: [[0, 0, 0], [1, 0, 0], [0, 1, 0]] } }), "a points section opened: plain");
+  check(!fromMinusAfter(true, { kind: "open", def: null }), "a kept section that could not be put in the controls: plain");
+  check(!fromMinusAfter(true, { kind: "mode", from: "frame", to: "fit" }) && !fromMinusAfter(true, { kind: "clear" }), "another mode, or clearing: plain");
+  check(fromMinusAfter(true, { kind: "mode", from: "frame", to: "frame" }), "the same mode again: unchanged");
+  const plain = frameControls("Z");
+  check(plain.axis === "Z" && !plain.fromMinus && frameAxis("Z", false) === "Z" && frameAxis("Y", true) === "-Y", "the controls and the axis they name");
   const names = axisNames(z, frame);
   check(names.u === "X" && names.v === "Y", "the part's axes are named in capitals");
   check(axisNames(front, frame).u === "X" && axisNames(front, frame).v === "Z", "the front view's axes");

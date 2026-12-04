@@ -34,6 +34,7 @@ import { hasMesh, hasRecording, mergedFromText } from "../lib/align";
 import { passOfText } from "../lib/pass";
 import { scanHealthLine, scanHealthOf } from "../lib/calibHealth";
 import { incompleteChip, notesChip, pathWarningChip } from "../lib/pathWarning";
+import { lostFramesChip } from "../lib/lostFrames";
 import { dependentsSentence, scanBusyReason, scanDependents } from "../lib/scanTrash";
 import { projectDiskText, scanDiskTitle, trashText } from "../lib/diskUse";
 import { canRemake, keepLabel, keepTitle } from "../lib/keepMode";
@@ -153,6 +154,7 @@ function ScanRow({
   const HealthIcon = health && own ? HEALTH_ICON[own.state] : null;
   const pathWarn = hasResult ? pathWarningChip(scan.result?.report) : null;
   const incomplete = hasResult ? incompleteChip(scan.result?.report) : null;
+  const lost = lostFramesChip(scan);
   // UX_PLAN R1: the report's other notes (a merge's: what it left out) under their own title, not the path's
   const notes = hasResult ? notesChip(scan.result?.report, !recorded) : null;
   // the secondary actions the menu holds under about 1100 px (U16), beside Rename… and Move to trash… (U7)
@@ -224,6 +226,12 @@ function ScanRow({
           // ENGINE_PLAN R2-5: the mesh model ran out of room, surface is missing (the sentence on hover); it warns only
           <span className="inline-flex cursor-help items-center gap-1 text-warn" title={incomplete.title} role="note" aria-label={`${incomplete.text}. ${incomplete.title}`}>
             <TriangleExclamationPoint size={12} aria-hidden /> {incomplete.text}
+          </span>
+        ) : null}
+        {lost ? (
+          // ENGINE_PLAN SR7: frames the recording lost (the sentence on hover); it warns only
+          <span className="inline-flex cursor-help items-center gap-1 text-warn" title={lost.title} role="note" aria-label={`${lost.text}. ${lost.title}`}>
+            <TriangleExclamationPoint size={12} aria-hidden /> {lost.text}
           </span>
         ) : null}
         {notes ? (

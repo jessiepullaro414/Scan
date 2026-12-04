@@ -100,6 +100,31 @@ WRITE_FAILED_TEXT = ("frames are not being saved: the disk may be full or unplug
 REPLAY_IMU_LOOKAHEAD_S = 0.05
 
 
+def _firmware_stops(pico: Any) -> int:
+    """How many times the control board switched its emitters off by itself (0 for a stand-in without the count)."""
+    n = getattr(pico, "firmware_stops", 0)
+    return n if isinstance(n, int) else 0
+
+
+def firmware_stop_text(emitters_off: bool, imu_stopped: bool, reason: Any) -> str:
+    """The control board switched the lasers and dots off by itself and/or stopped the motion sensor (review 1
+    hardware F1): what the person at the command line is told, once, as the app's user is (ohs/server/devices.py
+    ``_on_firmware_stop``). Nothing is switched back on: a warning, the session goes on."""
+    if imu_stopped:
+        return ("the control board lost contact with the motion sensor and stopped it"
+                + (", and switched the lasers and dots off for safety. " if emitters_off
+                   else ". The lasers and dots are off. ")
+                + "The frames from now on are taken without them. Stop, check the motion sensor's wiring, then start "
+                  "again.")
+    if str(reason or "") == "watchdog":
+        return ("the control board switched the lasers and dots off by itself because it heard nothing from the PC "
+                "for over a second (the PC was too busy). They stay off: the frames from now on are taken without "
+                "them. Stop, then start again to light them.")
+    return ("the control board hit an error and switched the lasers and dots off for safety. They stay off: the frames "
+            "from now on are taken without them. Stop, then start again to light them. If it happens again, unplug "
+            "the control board and plug it in again.")
+
+
 # --------------------------------------------------------------------------- devices / folders
 def make_camera(cfg: Any, replay: str | Path | None = None) -> Any:
     """Session camera: a real-time ``ReplayCamera`` for a recording, else ``StereoCamera(cfg.camera)``."""
@@ -1111,6 +1136,8 @@ class LiveSession:
 
     def _pico_loop(self) -> None:
         pico = self.pico
+        stops_seen = 0  # the count starts at 0 at Pico.open(): a stop before this loop started is told too
+        imu_told = False
         while not self._stop.is_set():
             try:
                 samples = pico.read_imu() if self.imu_live else []
@@ -1122,6 +1149,22 @@ class LiveSession:
                 self._on_imu(samples)
             for e in events:
                 self._on_event(e, control=True)
+            if getattr(pico, "imu_stopped", False) is not True:
+                imu_told = False  # running (again): a later stop is told again
+            imu_stopped = not imu_told and getattr(pico, "imu_stopped", False) is True
+            if imu_stopped or _firmware_stops(pico) != stops_seen:
+                # the firmware sends "E imu-read ..." and "L emitters-off ..." one after the other: let both
+                # arrive, so that one event is said once
+                self._stop.wait(0.1)
+                imu_stopped = not imu_told and getattr(pico, "imu_stopped", False) is True
+                stops = _firmware_stops(pico)
+                log.warning("the control board stopped by itself: emitters off %s (%s), motion sensor stopped %s",
+                            stops != stops_seen, getattr(pico, "firmware_stop_reason", None) or "no reason given",
+                            imu_stopped)
+                if not self._stop.is_set():
+                    self._post("warn", firmware_stop_text(stops != stops_seen, imu_stopped,
+                                                          getattr(pico, "firmware_stop_reason", None)))
+                stops_seen, imu_told = stops, imu_told or imu_stopped
             if not pico.connected:
                 if not self._stop.is_set():
                     self._post("pico-lost", str(pico.error or "disconnected"))

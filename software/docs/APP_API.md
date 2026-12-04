@@ -2935,3 +2935,25 @@ type ThinPartsHint = {
   `warnings` and `Scan.result.report.warnings` carry it too, whether or not the step's mesh
   became the base. Nothing is removed: the thin walls it did not reach keep the surface
   Make mesh made. The result page says the sentence once, in the thin walls' note.
+
+## Found by the source review (ENGINE_PLAN SR4 to SR7, since 2026-12-04)
+
+### Frames lost while recording (SR7)
+
+```ts
+// Scan gains: camera_skipped?: number; frames_not_written?: number
+```
+
+- `camera_skipped`: frames the camera delivered while recording that the recording did not take (gaps in the camera's
+  frame numbers between two recorded frames: the PC or the USB link was too slow). 0 for a replay and the simulator.
+- `frames_not_written`: frames that could not be saved while recording (the disk); they are not in `n_frames`.
+- Both are set at Stop, on the scan's entry (`GET /api/projects/{pid}` and the scan routes) and in the `{scan}` that
+  `POST /api/scan/stop` returns. **Absent means not known, not zero:** a scan saved before they were counted has
+  neither, and `frames_not_written` is also absent when the recording could not be closed. 0 means none were lost.
+- When either is above zero the "Scan saved" notice (`log`) is sent as `warn` instead of `info` and adds one sentence,
+  for example "2 frames could not be saved (the disk may be full or unplugged), and the camera skipped 7 frames (the PC
+  or the USB link may have been too slow)." The app shows the same words on the Scan page's "Scan saved" card and as a
+  chip "N frames lost" on the project page. It warns; it never blocks.
+- The app's reading of a failed request: an answer with status 500 (or another 5xx) and an empty body reads "The engine
+  failed on this request (status 500)."; only no answer at all, or an empty 502, 503 or 504 (a proxy with no engine
+  behind it), reads "Can't reach the OpenHandScan engine".

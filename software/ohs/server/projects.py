@@ -309,6 +309,9 @@ class ProjectStore:
             out["freed"] = entry["freed"]
         if entry.get("thinned"):  # R3: the recording holds only the frames Standard quality uses (at this rate)
             out["thinned"] = entry["thinned"]
+        for k in ("camera_skipped", "frames_not_written"):  # ENGINE_PLAN SR7: absent on older scans (not known)
+            if isinstance(entry.get(k), int):
+                out[k] = entry[k]
         out["has_recording"] = (self.root / pid / "scans" / sid / "recording" / "frames.csv").is_file()
         thumb = self.root / pid / "scans" / sid / "thumbnail.jpg"
         out["thumbnail_url"] = f"{base}/thumbnail.jpg" if thumb.is_file() else None

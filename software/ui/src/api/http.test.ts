@@ -126,6 +126,22 @@ async function failure(): Promise<unknown> {
   check(err instanceof ApiError && err.status === 404 && err.detail === "no such file" && err.hint === "scan again", "HTTP error: ApiError with detail and hint");
 }
 
+// ENGINE_PLAN SR7 (small one): an empty 500 comes from the engine itself (it was reached and failed); only the dev
+// proxy's empty 502 (the engine is not running) says that the engine can't be reached
+{
+  setFetch(async () => new Response(null, { status: 500 }));
+  const err = await failure();
+  check(
+    err instanceof ApiError && err.status === 500 && !err.unreachable && !/can't reach/i.test(err.detail) && /engine failed/i.test(err.detail),
+    `an empty 500: the engine failed, it was reached (${err instanceof ApiError ? `${err.status} ${err.detail}` : String(err)})`,
+  );
+  const viaSend = await api.session().catch((e: unknown) => e);
+  check(viaSend instanceof ApiError && viaSend.status === 500 && !viaSend.unreachable, `the same for a JSON request (${String(viaSend)})`);
+  setFetch(async () => new Response(null, { status: 502 }));
+  const down = await failure();
+  check(down instanceof ApiError && down.unreachable && down.detail === "Can't reach the OpenHandScan engine", `an empty 502: unreachable (${String(down)})`);
+}
+
 // ---------------------------------------------------------------- the per-vertex maps: deviation and lasers
 // both are read as {name}.json then {name}.bin, and must be of one mesh version
 for (const name of ["deviation", "lasers"] as const) {

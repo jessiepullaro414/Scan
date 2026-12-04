@@ -471,8 +471,9 @@ class ScanSession:
         for w in (self._preview_worker, self._mesh_worker):
             if w is not None:
                 w.close(timeout=5.0)
+        # frames_not_written only when the recording's close counted them (absent: not known, ENGINE_PLAN SR7)
         summary: dict = {"n_frames": int(self.n_recorded), "duration_s": 0.0, "error": None,
-                         "frames_not_written": 0, "camera_skipped": int(self.camera_skipped)}
+                         "camera_skipped": int(self.camera_skipped)}
         if rec is not None:
             s = safe_call("closing the recording", lambda: rec.close(
                 mode=self.mode, live_stats={"processed": self.n_processed, "tracked": self.n_tracked,
@@ -480,7 +481,9 @@ class ScanSession:
                 cuts=[list(c) for c in self._cuts], active_s=round(self._active_s, 3)))
             if s:  # the frames that could not be written are not counted as recorded
                 summary.update(n_frames=int(s.get("n_written", s["n_frames"])), duration_s=float(s["duration_s"]),
-                               error=s["error"], frames_not_written=int(s.get("n_failed", 0)))
+                               error=s["error"])
+                if s.get("n_failed") is not None:
+                    summary["frames_not_written"] = int(s["n_failed"])
         summary["elapsed_s"] = round(self._active_s, 3)
         summary["thumbnail"] = safe_call("writing the thumbnail", self._write_thumbnail)
         # release the rewind buffer and the last mesh (up to a few hundred MB on long scans)

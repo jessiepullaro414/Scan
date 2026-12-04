@@ -105,6 +105,25 @@ def _laser_words(problem: str) -> str:
     return plain_reason(problem.removeprefix("lasers.lines: ").removeprefix("lasers.brightness: "), "")
 
 
+def _lost_frames_words(counts: dict) -> str:
+    """ENGINE_PLAN SR7: the frames a recording lost, as one sentence for the "Scan saved" notice; "" when none (or
+    not known). The app says the same words (ui/src/lib/lostFrames.ts)."""
+    def frames(n: int) -> str:
+        return f"{n} frame" if n == 1 else f"{n} frames"
+
+    parts = []
+    if counts.get("frames_not_written", 0) > 0:
+        n = counts["frames_not_written"]
+        parts.append(f"{frames(n)} could not be saved (the disk may be full or unplugged)")
+    if counts.get("camera_skipped", 0) > 0:
+        parts.append(f"the camera skipped {frames(counts['camera_skipped'])} (the PC or the USB link may have been "
+                     "too slow)")
+    if not parts:
+        return ""
+    text = ", and ".join(parts)
+    return text[0].upper() + text[1:] + "."
+
+
 def process_params(cfg: Any, mode: str, quality: str, image_width: int) -> Any:
     """``ProcessParams`` for a quality (:func:`ohs.server.protocol.normalize_quality`; ``ValueError`` if unknown).
 
@@ -589,6 +608,9 @@ class Studio:
                                   "duration_s": round(float(summary.get("duration_s", 0.0)), 3)}
         if summary.get("error"):
             fields["error"] = f"recording problem: {summary['error']}"
+        # ENGINE_PLAN SR7: the frames the recording lost, kept with the scan (absent on older scans: not known)
+        counts = {k: int(summary[k]) for k in ("frames_not_written", "camera_skipped") if summary.get(k) is not None}
+        fields.update(counts)
         try:
             scan = self.projects.update_scan(s.project_id, s.scan_id, **fields)
         except ApiError as e:  # the project vanished meanwhile: the recording folder is still there
@@ -599,11 +621,13 @@ class Studio:
         self.publish_session()
         self.publish_device()
         msg = f"Scan saved: {fields['n_frames']} frames, {fields['duration_s']:.1f} s"
-        self.notify("info", msg + (f" ({reason.rstrip('.')})." if reason else "."))
+        lost = _lost_frames_words(counts)
+        self.notify("warn" if lost else "info",
+                    msg + (f" ({reason.rstrip('.')})" if reason else "") + (f". {lost}" if lost else "."))
         if s.meta.get("continues"):  # FEATURE_PLAN N2: the pass is processed, aligned and merged, as jobs
             safe_call("starting the second pass's steps", lambda: self.passes.after_stop(s.project_id, s.scan_id))
             scan = safe_call("reading the scan", lambda: self.projects.get_scan(s.project_id, s.scan_id)) or scan
-        return {"scan": scan}
+        return {"scan": {**scan, **counts}}
 
     # ------------------------------------------------------------------ projects / processing
     def delete_project(self, pid: str) -> None:

@@ -105,6 +105,27 @@ def test_frames_the_camera_skipped_while_recording_are_counted(session):
     assert session.stop()["camera_skipped"] == 4
 
 
+def test_frames_not_written_is_left_out_when_the_close_gave_no_count(session, monkeypatch):
+    """ENGINE_PLAN SR7 review: closing the recording failed, so how many frames could not be saved is not known: the
+    summary leaves the count out (absent: not known), never a 0 that says none were lost."""
+    for i in range(3):
+        session.on_frame(_frame(i), time.perf_counter())
+
+    def broken(**_meta):
+        raise OSError("the disk went away")
+
+    monkeypatch.setattr(session._recorder, "close", broken)
+    summary = session.stop()
+    assert "frames_not_written" not in summary, summary
+
+
+def test_frames_not_written_is_left_out_without_a_recording(session):
+    rec, session._recorder = session._recorder, None  # as if the recording never opened
+    summary = session.stop()
+    rec.close()
+    assert "frames_not_written" not in summary, summary
+
+
 @pytest.mark.parametrize("session", ["replay", "sim"], indirect=True)
 def test_a_replay_re_emits_its_indices_and_skips_nothing(session):
     """Second review: a replayed recording (or the simulator's) gives the indices it was recorded with; their gaps

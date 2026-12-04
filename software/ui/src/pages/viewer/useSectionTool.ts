@@ -11,7 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api } from "../../api/http";
 import type { KeptSection, PartFrameView, SectionAnswer, SectionPlane, SectionPlaneDef } from "../../api/types";
 import { latestOnly } from "../../lib/latest";
-import { planeFromDef, type PlaneFit, type Vec3 } from "../../lib/section";
+import { frameAxis, frameControls, fromMinusAfter, planeFromDef, type PlaneFit, type Vec3 } from "../../lib/section";
 
 export type SectionMode = "fit" | "frame" | "points";
 export type SectionAxis = "X" | "Y" | "Z";
@@ -95,6 +95,8 @@ export function useSectionTool({
   const [fitId, setFitIdRaw] = useState("");
   const [offset, setOffsetRaw] = useState(0);
   const [axis, setAxisRaw] = useState<SectionAxis>("Z");
+  // a kept section opened as "-X": seen from the axis's - side (the controls offer only the + side)
+  const [fromMinus, setFromMinus] = useState(false);
   const [value, setValueRaw] = useState(0);
   const [points, setPoints] = useState<Vec3[]>([]);
   const [keptId, setKeptId] = useState<string | null>(null);
@@ -108,10 +110,23 @@ export function useSectionTool({
     setKeptId(null);
     set(v);
   };
-  const setMode = useCallback(live(setModeRaw), []); // eslint-disable-line react-hooks/exhaustive-deps
+  const modeNow = useRef(mode);
+  modeNow.current = mode;
+  // a mode chosen (by hand, or by the tool turning on): a frame plane from then on is seen from its + side
+  const changeMode = useCallback((m: SectionMode) => {
+    setFromMinus((f) => fromMinusAfter(f, { kind: "mode", from: modeNow.current, to: m }));
+    setModeRaw(m);
+  }, []);
+  const setMode = useCallback(live(changeMode), []); // eslint-disable-line react-hooks/exhaustive-deps
   const setFitId = useCallback(live(setFitIdRaw), []); // eslint-disable-line react-hooks/exhaustive-deps
   const setOffset = useCallback(live(setOffsetRaw), []); // eslint-disable-line react-hooks/exhaustive-deps
-  const setAxis = useCallback(live(setAxisRaw), []); // eslint-disable-line react-hooks/exhaustive-deps
+  const setAxis = useCallback(
+    live((a: SectionAxis) => {
+      setFromMinus((f) => fromMinusAfter(f, { kind: "axis" })); // picked by hand: its + side, as the controls offer it
+      setAxisRaw(a);
+    }),
+    [], // eslint-disable-line react-hooks/exhaustive-deps
+  );
   const setValue = useCallback(live(setValueRaw), []); // eslint-disable-line react-hooks/exhaustive-deps
   const addPoint = useCallback((p: Vec3) => {
     setKeptId(null);
@@ -119,6 +134,7 @@ export function useSectionTool({
   }, []);
   const clearPoints = useCallback(() => {
     setKeptId(null);
+    setFromMinus((f) => fromMinusAfter(f, { kind: "clear" }));
     setPoints([]);
   }, []);
 
@@ -129,9 +145,9 @@ export function useSectionTool({
       const have = fits.some((f) => f.id === fitId);
       if (mode === "fit" && !have) {
         if (fits.length) setFitIdRaw(fits[0].id);
-        else setModeRaw(frame ? "frame" : "points");
+        else changeMode(frame ? "frame" : "points");
       }
-      if (mode === "frame" && !frame) setModeRaw(fits.length ? "fit" : "points");
+      if (mode === "frame" && !frame) changeMode(fits.length ? "fit" : "points");
     }
     wasOn.current = on;
   }, [on]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -143,9 +159,9 @@ export function useSectionTool({
 
   const def = useMemo<SectionPlaneDef | null>(() => {
     if (mode === "fit") return fits.some((f) => f.id === fitId) ? { kind: "fit", fit: fitId, offset_mm: offset } : null;
-    if (mode === "frame") return frame ? { kind: "frame", axis, value_mm: value } : null;
+    if (mode === "frame") return frame ? { kind: "frame", axis: frameAxis(axis, fromMinus), value_mm: value } : null;
     return points.length === 3 ? { kind: "points", points: points.map((p) => [...p]) } : null;
-  }, [mode, fits, fitId, offset, frame, axis, value, points]);
+  }, [mode, fits, fitId, offset, frame, axis, fromMinus, value, points]);
 
   const local = useMemo<{ plane: SectionPlane | null; error: string | null }>(() => {
     if (!def) return { plane: null, error: null };
@@ -191,18 +207,25 @@ export function useSectionTool({
     (s: KeptSection) => {
       // the controls show how it was named (the cut stays the kept plane's until one is changed)
       const d = s.definition;
+      let shown: SectionPlaneDef | null = null; // the definition put in the controls, if any
       if (d.kind === "fit" && fits.some((f) => f.id === d.fit)) {
         setModeRaw("fit");
         setFitIdRaw(d.fit);
         setOffsetRaw(d.offset_mm ?? 0);
+        shown = d;
       } else if (d.kind === "frame" && frame) {
         setModeRaw("frame");
-        setAxisRaw(d.axis.replace("-", "") as SectionAxis);
+        // "-X" is X seen from its - side: kept when the value is changed afterwards (the drawing does not flip over)
+        setAxisRaw(frameControls(d.axis).axis);
         setValueRaw(d.value_mm);
+        shown = d;
       } else if (d.kind === "points") {
         setModeRaw("points");
         setPoints(d.points.map((p) => [p[0], p[1], p[2]] as Vec3));
+        shown = d;
       }
+      // any other kept section opened leaves a "-X" one: its side is not carried over
+      setFromMinus((f) => fromMinusAfter(f, { kind: "open", def: shown }));
       setKeptId(s.id);
     },
     [fits, frame],

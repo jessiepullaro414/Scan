@@ -1,9 +1,10 @@
 /** The scan control bar (Start / Pause / Resume / Stop / Rewind) and the post-scan call to action. */
-import { CircleCheck, CircleExclamationPoint, Eye, FolderOpen, Pause, Play, Plus, Square, Undo2 } from "lucide-react";
+import { CircleCheck, CircleExclamationPoint, Eye, FolderOpen, Pause, Play, Plus, Square, TriangleExclamationPoint, Undo2 } from "lucide-react";
 import { JobProgress, MakeMeshButton, ProcessButton } from "../../components/ScanBits";
 import { Button } from "../../components/ui/Button";
 import { Spinner } from "../../components/ui/Feedback";
 import { fmtDuration, fmtInt } from "../../lib/format";
+import { lostCounts, lostFramesText } from "../../lib/lostFrames";
 import { makeMeshEnded, meshKept } from "../../lib/making";
 import { shouldRefocus } from "../../lib/focusAfter";
 import { useEffect, useRef, type MouseEvent } from "react";
@@ -35,6 +36,7 @@ export function PostScanCard() {
   // UX_PLAN R2: a Make mesh again that was cancelled or failed leaves the scan's earlier mesh as it was
   const kept = (cancelled || failed) && !!job && meshKept(job);
   const ended = kept ? makeMeshEnded(job) : null;
+  const lost = lostFramesText(lostCounts(fresh, last.scan));
   const newScan = () => {
     clear();
     useLive.getState().resetScan();
@@ -68,6 +70,12 @@ export function PostScanCard() {
                     ? `${fmtInt(scan.n_frames)} frames · ${fmtDuration(scan.duration_s)}. The finished mesh is on screen.`
                     : `${fmtInt(scan.n_frames)} frames · ${fmtDuration(scan.duration_s)} · raw recording saved. The live preview is rough; the mesh is made from the recording at full resolution.`}
           </div>
+          {lost ? (
+            // ENGINE_PLAN SR7: frames the recording lost; a warning only, the scan is kept as usual
+            <div className="mt-1 flex items-start gap-1 text-xs text-warn" role="note">
+              <TriangleExclamationPoint size={12} className="mt-0.5 shrink-0" aria-hidden /> <span>{lost}</span>
+            </div>
+          ) : null}
         </div>
       </div>
       {active && job ? <JobProgress job={job} className="mt-3.5" /> : null}

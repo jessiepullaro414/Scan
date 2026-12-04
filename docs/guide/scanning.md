@@ -217,6 +217,7 @@ After **Stop** the recording is saved, and a card appears at the bottom of the v
 
 - If **Make the mesh as soon as a scan stops** is on in [Settings](settings.md#after-a-scan) (the default), the mesh is made right away, at the quality the scan's preset names (Standard when it names none). The card shows **Making the mesh…** with its progress. You can turn the model or leave the page: the job keeps running (see **Jobs** in the top bar).
 - If it is off, the card says **Scan saved**. Press **Make mesh** to make it.
+- If the recording lost frames, the card warns in orange, for example **2 frames could not be saved (the disk may be full or unplugged), and the camera skipped 7 frames (the PC or the USB link may have been too slow).** The scan is kept and its mesh can be made as usual. The scan's row on the project page warns too (**N frames lost**, the sentence on hover). Scans saved before the app counted these frames say nothing.
 
 When the mesh is ready the card says **Mesh ready**, and the finished mesh takes the live model's place. Then:
 
@@ -360,6 +361,8 @@ The full rules are in [software/README.md](../../software/README.md), section 11
 | **The live preview is slow on this computer.** | The live view runs at a low frame rate. | Move more slowly. Every frame is still recorded. |
 | **No new frames** | The camera picture has not changed for a few seconds. | Check the camera cable and the device. |
 | **Waiting for camera frames…** | The device is connected but no picture has arrived. | Wait, or reconnect on the Device page. |
+| **N frames could not be saved (the disk may be full or unplugged).** | After Stop: frames of the recording were not saved, so they are missing from the scan. | Check the disk has room and is plugged in before the next scan. The scan can still be made into a mesh. |
+| **The camera skipped N frames (the PC or the USB link may have been too slow).** | After Stop: the camera delivered frames the recording did not take, so there are gaps in it. | Close other programs before the next scan. The scan can still be made into a mesh. |
 | **Making the mesh failed** | The mesh job failed. The raw recording is kept. | Press **Try again**. |
 | **Making the mesh was cancelled** | The mesh job was cancelled. The raw recording is kept. | Press **Make mesh** any time. |
 | **Couldn't start the scan** / **Couldn't stop the scan** | The engine refused the request. | Read the reason in the message and try again. |

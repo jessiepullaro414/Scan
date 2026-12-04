@@ -1027,6 +1027,62 @@ def test_record_warns_once_when_frames_fail_before_their_write(tmp_path, monkeyp
     assert "could not be written" in outp and "Recorded" not in outp, outp
 
 
+def _firmware_watchdog(sim: SimPico) -> None:
+    with sim.lock:  # what the firmware does when its watchdog runs out
+        sim.fw.all_off()
+        sim.fw.log("emitters-off watchdog")
+
+
+def _firmware_error(sim: SimPico) -> None:
+    with sim.lock:  # an unexpected exception in the firmware: its own safety path
+        sim.fw.fault("loop", RuntimeError("test"))
+
+
+def _imu_read_fails(sim: SimPico) -> None:
+    real = sim.imu.read_raw
+
+    def broken():  # one failed read; the firmware stops the sensor and switches the emitters off
+        sim.imu.read_raw = real
+        raise OSError(5, "EIO")
+
+    sim.imu.read_raw = broken
+
+
+@pytest.mark.parametrize("make_stop, words", [
+    (_firmware_watchdog, "heard nothing from the PC"),
+    (_firmware_error, "hit an error"),
+    (_imu_read_fails, "lost contact with the motion sensor"),
+])
+def test_record_says_when_the_control_board_switches_the_emitters_off(tmp_path, sim, monkeypatch, capsys, make_stop,
+                                                                       words):
+    """Review 1 hardware F1 (ENGINE_PLAN SR7, command line): the control board switching the lasers and dots off by
+    itself (its watchdog, an error, a failed motion sensor read) is said to the person at the command line while
+    recording, once, as the app says it; the recording goes on (a warning, as in the app). The simulated firmware
+    takes its own safety path, so its emitters are really off afterwards."""
+    _devices(monkeypatch, FakeCamera(fps=60), sim)
+    _wrap_stop_recording(monkeypatch)
+    out = tmp_path / "rec"
+
+    def stop_by_firmware() -> None:
+        _wait_for(lambda: (out / "meta.json").exists())
+        time.sleep(0.3)
+        make_stop(sim)
+
+    th = threading.Thread(target=stop_by_firmware, daemon=True)
+    th.start()
+    rc = cli.main(["record", str(out), "--no-gui", "--start-now", "--seconds", "2.0"])
+    th.join(5)
+    outp = capsys.readouterr().out
+    lines_out = outp.splitlines()
+    # every firmware-stop warning, whichever of the wordings (firmware_stop_text): said once, for the one event
+    warn = [i for i, ln in enumerate(lines_out) if ln.startswith("warning: the control board")]
+    assert len(warn) == 1, outp
+    assert "lasers and dots off" in lines_out[warn[0]] or "lasers and dots are off" in lines_out[warn[0]], outp
+    assert words in lines_out[warn[0]], outp
+    assert warn[0] < lines_out.index("<<stop_recording>>"), outp  # while recording
+    assert rc == 0 and "Recorded" in outp  # a warning: the recording went on to its end
+
+
 def test_an_imu_batch_that_arrives_during_the_start_is_recorded_once(tmp_path):
     """Review 1 F5, second review: a batch kept in the recent history just before the start copies it, and handed
     to the recording just after, is in imu.csv once."""

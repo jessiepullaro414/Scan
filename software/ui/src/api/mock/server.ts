@@ -942,6 +942,10 @@ class MockBackend {
     s.scan.n_frames = this.session.frames;
     s.scan.duration_s = Math.round(s.T * 10) / 10;
     s.scan.status = "recorded";
+    // SR7: the frames the recording lost; a scan named "... (lost frames)" shows the warning in the demo
+    const lossy = /lost frames/i.test(s.scan.name);
+    s.scan.camera_skipped = lossy ? 12 : 0;
+    s.scan.frames_not_written = lossy ? 3 : 0;
     const p = this.projects.get(s.projectId);
     if (p) p.modified = nowIso();
     // last mesh of the session stays on screen
@@ -1385,6 +1389,8 @@ class MockBackend {
           status: x.status ?? "recorded",
           result: null,
           ...(x.preset ? { preset: x.preset } : {}), // P2: a demo scan that carries a preset
+          ...(x.camera_skipped !== undefined ? { camera_skipped: x.camera_skipped } : {}), // SR7: absent on older scans
+          ...(x.frames_not_written !== undefined ? { frames_not_written: x.frames_not_written } : {}),
         };
         if (s.status === "processed") {
           const base = `/api/projects/${encodeURIComponent(p.id)}/scans/${encodeURIComponent(s.id)}/files`;
@@ -1401,7 +1407,8 @@ class MockBackend {
       { name: "Bracket underside", status: "processed", n_frames: 612, duration_s: 20.4 }, // with "Bracket top": two scans to align (M4)
       { name: "Bracket side", status: "processed", n_frames: 900, duration_s: 15 }, // and a third: several at once (M4 second slice); 60 frames a second (R3)
       // recorded only: shows "Make mesh"; scanned with "Thin sheet metal and small parts" (P3: the Process page shows it)
-      { name: "Bracket end", status: "recorded", n_frames: 390, duration_s: 13, preset: { id: "thin-sheet-small-parts", name: "Thin sheet metal and small parts", hand: {} } },
+      // SR7: the camera skipped frames while it was recorded (the scan row warns)
+      { name: "Bracket end", status: "recorded", n_frames: 390, duration_s: 13, camera_skipped: 14, frames_not_written: 0, preset: { id: "thin-sheet-small-parts", name: "Thin sheet metal and small parts", hand: {} } },
       { name: "Quick test (fail)", status: "failed", n_frames: 96, duration_s: 3.2 },
     ]);
     mk("Fender flare, left", 27, [

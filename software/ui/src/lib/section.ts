@@ -90,6 +90,36 @@ export function planeFromFrame(frame: PartFrameView, axis: string, value: number
   return makePlane(p, e.map((x) => sign * x), frame, `Section at ${a} = ${g(value)}\u202fmm in the part's axes${sign < 0 ? `, seen from -${a}` : ""}`);
 }
 
+/** The Section tool's controls for a frame definition's axis: the axis ("X", "Y" or "Z") and whether the plane is seen
+ * from its - side ("-X"). */
+export function frameControls(axis: string): { axis: "X" | "Y" | "Z"; fromMinus: boolean } {
+  const a = String(axis).trim().toUpperCase();
+  return { axis: a.replace(/^[+-]+/, "") as "X" | "Y" | "Z", fromMinus: a.startsWith("-") };
+}
+
+/** The frame definition's axis of the Section tool's controls ("X", or "-X" seen from the - side). */
+export function frameAxis(axis: "X" | "Y" | "Z", fromMinus: boolean): string {
+  return fromMinus ? `-${axis}` : axis;
+}
+
+/** A change of the Section tool's controls, for {@link fromMinusAfter}. `open`: a kept section opened (`def` null when
+ * its plane could not be put in the controls). */
+export type SectionChange =
+  | { kind: "open"; def: SectionPlaneDef | null }
+  | { kind: "mode"; from: string; to: string }
+  | { kind: "axis" }
+  | { kind: "value" }
+  | { kind: "clear" };
+
+/** Whether the frame plane is seen from the axis's - side after a change: only while a kept "-X" section opened is
+ * the one in the controls (a value moved keeps its side); any other plane chosen is seen from the + side. */
+export function fromMinusAfter(fromMinus: boolean, change: SectionChange): boolean {
+  if (change.kind === "open") return change.def?.kind === "frame" ? frameControls(change.def.axis).fromMinus : false;
+  if (change.kind === "mode") return change.from === change.to ? fromMinus : false;
+  if (change.kind === "value") return fromMinus;
+  return false; // an axis picked by hand, or the points cleared
+}
+
 /** The plane through three points; its normal by the right-hand rule, (p2 − p1) x (p3 − p1). */
 export function planeFromPoints(p1: ArrayLike<number>, p2: ArrayLike<number>, p3: ArrayLike<number>, frame: PartFrameView | null): SectionPlane {
   const a = vec(Array.from(p1), "first point"),

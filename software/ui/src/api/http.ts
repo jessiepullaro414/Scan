@@ -185,9 +185,13 @@ async function toApiError(res: Response, path: string): Promise<ApiError> {
     }
   }
   if (!detail) {
-    if (res.status >= 500 && !text) {
-      // The Vite dev proxy answers 5xx with an empty body when the engine is not running.
+    if (res.status >= 502 && res.status <= 504 && !text) {
+      // The Vite dev proxy answers 502 with an empty body when the engine is not running (a gateway's 503 / 504 too).
       return new ApiError(502, "Can't reach the OpenHandScan engine", UNREACHABLE_HINT, path);
+    }
+    if (res.status >= 500 && !text) {
+      // the engine itself answered: it was reached, and failed on this request (ENGINE_PLAN SR7)
+      return new ApiError(res.status, `The engine failed on this request (status ${res.status}).`, null, path, extra);
     }
     detail = `${res.status} ${res.statusText || "error"} (${path})`;
   }

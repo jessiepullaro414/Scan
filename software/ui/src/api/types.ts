@@ -88,6 +88,10 @@ export type Scan = {
   preset?: ScanPresetKept;
   /** N2: present on a second pass: the scan it belongs to, what was asked for, and its steps after Stop. */
   continues?: PassLink;
+  /** SR7: the frames the camera skipped while recording; absent on a scan saved before it was counted (not known). */
+  camera_skipped?: number;
+  /** SR7: the frames that could not be saved while recording (not in `n_frames`); absent on older scans (not known). */
+  frames_not_written?: number;
 };
 
 /** R3: what a recording thinned to the frames Standard quality uses holds, and held before. */
@@ -1951,8 +1955,9 @@ export type MergeRequest = MergeTwoRequest | MergeScansRequest;
 /**
  * What a merge left out of one scan when the part was moved (`same_setup: false`): its table, found on
  * the scan's own mesh and left out place by place ("map": the part kept down to the table, thin parts
- * lying flat kept), or, where no table could be found on the mesh, as before ("slab": everything within
- * 2 mm of the alignment's support plane, with the part's bottom edge) or nothing ("none").
+ * lying flat kept), or, where no table could be found on the mesh, as before ("slab": everything on or
+ * behind the plane the alignment found and up to N mm in front of it (N: the engine's `margin_mm`, 2 by default), with the part's
+ * bottom edge) or nothing ("none").
  */
 export type MergeTable = {
   id: string;
