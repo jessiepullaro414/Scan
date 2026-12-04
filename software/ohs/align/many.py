@@ -111,8 +111,12 @@ def _pose_graph(T: list[np.ndarray | None], links: dict[tuple[int, int], np.ndar
         out[k] = ref @ np.asarray(g.nodes[m].pose, dtype=np.float64)
     out[ids[0]] = np.asarray(T[ids[0]], dtype=np.float64)
     kept = set()
-    for e, key in zip(g.edges, order):  # the pruned graph keeps edges in order, with a confidence
-        if not e.uncertain or e.confidence >= 0.25:
+    # Open3D hands back the graph with the pruned links taken out, so its edges are found by their nodes, not
+    # their place (an edge runs from scan j's node to scan i's: the key (i, j))
+    key_of = {(node[j], node[i]): (i, j) for i, j in order}
+    for e in g.edges:
+        key = key_of.get((int(e.source_node_id), int(e.target_node_id)))
+        if key is not None and (not e.uncertain or e.confidence >= 0.25):
             kept.add(key)
     return out, kept
 

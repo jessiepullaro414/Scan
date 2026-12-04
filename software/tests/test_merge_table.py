@@ -396,6 +396,31 @@ def test_a_merge_with_the_part_moved_says_what_it_left_out(two_frames, tmp_path)
     assert on_disk["warnings"] == rep["warnings"] and on_disk["scans"][0]["table"]["rule"] == "map"
 
 
+def test_the_slab_report_says_the_margin_the_merge_used(two_frames, tmp_path, monkeypatch):
+    """Review SR6 F3: a scan on the old slab is clipped ``support_margin_mm`` in front of its plane, and the
+    report says that margin (not always 2 mm), and that everything behind the plane goes too."""
+    from ohs.align.merge import ScanInput, merge_scans
+    from ohs.app.pipeline import FramePipeline
+
+    clips = []
+    real = FramePipeline.process
+
+    def spy(self, frame, pose=None, clip_plane=None):
+        clips.append(clip_plane)
+        return real(self, frame, pose=pose, clip_plane=clip_plane)
+
+    monkeypatch.setattr(FramePipeline, "process", spy)
+    plane = (np.array([0.0, 0.0, 1.0]), 10_000.0)  # far away: nothing is clipped, only the words are checked
+    rep = merge_scans([ScanInput(two_frames["rec"], two_frames["rows"], name="Other", support=plane)], tmp_path / "m",
+                      _params(), support_margin_mm=5.0)
+    Tf = {i: T for i, _, _, T in two_frames["rows"]}[two_frames["rows"][0][0]]
+    assert clips[0][1] == pytest.approx(float(Tf[2, 3]) + 10_000.0 - 5.0)  # the clip used 5 mm
+    tb = rep["scans"][0]["table"]
+    assert tb["rule"] == "slab" and tb["margin_mm"] == 5.0, tb
+    assert "up to 5 mm in front of it" in tb["summary"] and "thinner than 5 mm" in tb["summary"], tb["summary"]
+    assert "2 mm" not in tb["summary"] and "on or behind the plane" in tb["summary"], tb["summary"]
+
+
 def test_a_merge_with_the_part_not_moved_is_a_plain_fusion(two_frames, tmp_path, monkeypatch):
     """No supports: no clip, no rule on the mesh, and the merged mesh is byte for byte what fusing the
     frames at their poses gives (the merge before this change did exactly that)."""
@@ -567,3 +592,7 @@ def test_a_scan_on_the_old_slab_says_that_thin_parts_go_with_it(monkeypatch):
     assert sup is not None and not isinstance(sup, SupportMap)
     assert "thinner than 2 mm" in warnings[0], warnings[0]
     assert "thinner than 2 mm" in _table_entry(sup, warnings)["summary"]
+    # another margin (review SR6 F3): the words say it, and that everything behind the surface goes too
+    _, warnings = scan_support(V, F, name="Upside down", margin_mm=5.0)
+    assert "up to 5 mm in front of it" in warnings[0] and "thinner than 5 mm" in warnings[0], warnings[0]
+    assert "2 mm" not in warnings[0] and "on or behind the largest flat surface" in warnings[0], warnings[0]

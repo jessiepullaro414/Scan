@@ -100,12 +100,13 @@ class ScanInput:
 
 
 def scan_support(V: np.ndarray, F: np.ndarray, *, normals: np.ndarray | None = None, sigma: np.ndarray | None = None,
-                 name: str | None = None) -> tuple[SupportMap | tuple[np.ndarray, float] | None, list[str]]:
+                 name: str | None = None, margin_mm: float = SLAB_MM) -> tuple[SupportMap | tuple[np.ndarray, float] | None, list[str]]:
     """What of a scan to leave out of a merge when the part was moved, from the scan's mesh ``(V, F)``
     (``normals``, ``sigma``: as :func:`ohs.mesh.support.find_support` takes them): ``(support, warnings)``
     for :class:`ScanInput`. The map of its table (module docstring); or, when no table can be told
     apart on the mesh, the alignment's support plane (the old slab, with the part's bottom edge) and a
-    warning naming the scan, or nothing at all, also said."""
+    warning naming the scan, or nothing at all, also said. ``margin_mm``: the ``support_margin_mm`` the
+    merge will be given (the warning says it)."""
     from ohs.align.pairwise import scan_cloud  # noqa: PLC0415
     from ohs.mesh.topology import vertex_normals  # noqa: PLC0415
 
@@ -121,10 +122,11 @@ def scan_support(V: np.ndarray, F: np.ndarray, *, normals: np.ndarray | None = N
         except ValueError:
             plane = None
         if plane is not None:
-            return plane, [f"No table could be told apart on {who}: {why} Its table is left out as before: everything within "
-                           f"{SLAB_MM:g} mm of the largest flat surface the alignment found, and with it about {SLAB_MM:g} mm of "
-                           f"the part's bottom edge (or of whatever that surface is), and any part lying flat on it that is "
-                           f"thinner than {SLAB_MM:g} mm."]
+            m = float(margin_mm)
+            return plane, [f"No table could be told apart on {who}: {why} Its table is left out as before: everything on or "
+                           f"behind the largest flat surface the alignment found and up to {m:g} mm in front of it, and with it "
+                           f"about {m:g} mm of the part's bottom edge (or of whatever that surface is), and any part lying flat "
+                           f"on it that is thinner than {m:g} mm."]
         return None, [f"No table could be told apart on {who}: {why} Nothing of it is left out, so its table, if it has one, "
                       "is in the merged scan."]
     return _support.support_map(V, F, f), []
@@ -148,18 +150,20 @@ def scan_support_from_mesh(path: str | Path, name: str | None = None) -> tuple[S
     return scan_support(V, F, sigma=S if S is not None and len(S) == len(V) else None, name=name)
 
 
-def _table_entry(sup: Any, warnings: list[str]) -> dict | None:
-    """What the report says of a scan's table, before the merge has run (its counts are added after)."""
+def _table_entry(sup: Any, warnings: list[str], margin_mm: float = SLAB_MM) -> dict | None:
+    """What the report says of a scan's table, before the merge has run (its counts are added after);
+    ``margin_mm``: how far in front of the support plane the slab reaches (``merge_scans``'s ``support_margin_mm``)."""
     if isinstance(sup, SupportMap):
         e = {"rule": "map", **sup.to_dict()}
         e["warnings"] = list(warnings) + e["warnings"]
         return e
     if sup is not None:
-        return {"rule": "slab", "plane": {"normal": [float(x) for x in sup[0]], "d": float(sup[1])}, "margin_mm": SLAB_MM,
+        m = float(margin_mm)
+        return {"rule": "slab", "plane": {"normal": [float(x) for x in sup[0]], "d": float(sup[1])}, "margin_mm": m,
                 "warnings": list(warnings),
-                "summary": f"Its table is left out as before this map existed: everything within {SLAB_MM:g} mm of the "
-                           f"plane the alignment found, and with it about {SLAB_MM:g} mm of the part's bottom edge and any "
-                           f"part lying flat on it that is thinner than {SLAB_MM:g} mm."}
+                "summary": f"Its table is left out as before this map existed: everything on or behind the plane the "
+                           f"alignment found and up to {m:g} mm in front of it, and with it about {m:g} mm of the part's "
+                           f"bottom edge and any part lying flat on it that is thinner than {m:g} mm."}
     if warnings:
         return {"rule": "none", "warnings": list(warnings), "summary": "Nothing of it is left out: no table was found on its mesh."}
     return None
@@ -412,7 +416,7 @@ def merge_scans(scans: Sequence[ScanInput], out_dir: str | Path, params: Process
         elif sc.support is not None:
             sn = np.asarray(sc.support[0], dtype=np.float64).reshape(3)
             support = (sn / np.linalg.norm(sn), float(sc.support[1]) / float(np.linalg.norm(sn)))
-        tables.append(_table_entry(support, list(sc.warnings)))
+        tables.append(_table_entry(support, list(sc.warnings), support_margin_mm))
         plan.append((name, reader, poses, positions, T, support, ci))
     n = sum(len(pl[3]) for pl in plan)
     pp = p.pipeline
