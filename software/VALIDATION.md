@@ -8860,6 +8860,11 @@ is the count of graphics-driver timeouts, 5 before and after every run.
 passed, 94 skipped, 1 failed: `test_track_spacetime.py::test_the_refined_mesh_is_closer_to_the_truth`, p95 of the moves
 0.3003 mm against its limit of 0.3.
 
+**The whole suite on cfa0753 (2026-12-04), after the six pieces.** Graphics card: 3,070 passed, 18 skipped (1 h 17 min).
+Processor: 2,994 passed, 94 skipped, none failed (1 h 09 min). This run has no memory guard, so it includes the three
+merge-preset tests left out of the server piece's check on the graphics card; they pass. Driver timeouts: 5 before and
+after. The exe rebuilt from 8dd291d is 527 MB; its alignment check passes and it gives the same wall and hole readings as the Python engine (4 of 4 and 12 of 12).
+
 **Why that test failed: the fused mesh came out in a different order on every run.** The code under test had not changed
 since the last clean run. Run alone it passed, with a different value each time:
 
