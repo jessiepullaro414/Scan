@@ -501,6 +501,180 @@ def test_records_are_plain():
     assert "within ± 0.3 mm" in res.summary
 
 
+def test_furthest_out_is_only_said_on_a_side_that_has_some():
+    """Review 1, F1: a sheet 0.2 mm out everywhere has nothing below the CAD model, so there is no
+    "furthest below" (not +0.2 mm called "below"); 0.2 mm in everywhere has no "furthest above"."""
+    Vr, Fr = _sheet(step=3.0)
+    ref = reference_from_arrays(Vr, Fr)
+    al = given_alignment(np.eye(4), "test")
+    for lift in (0.2, -0.2):
+        V, F = _sheet(step=2.0, lift_from=0.0, lift_mm=lift)
+        dev = deviation_from_reference(ScanSurface(V, F), ref, al)
+        off = dev.offset[np.isfinite(dev.offset)]
+        assert len(off) and np.all(np.sign(off) == np.sign(lift)), (float(off.min()), float(off.max()))
+        tol = tolerance_summary(dev, 0.3)
+        # (about 0.2 mm: the coarse reference's facets across the bend add up to 0.1 mm either way)
+        if lift > 0:
+            assert tol.worst_below_mm is None and tol.worst_above_mm == pytest.approx(float(off.max()))
+        else:
+            assert tol.worst_above_mm is None and tol.worst_below_mm == pytest.approx(float(off.min()))
+        assert 0.15 < abs(tol.worst_above_mm or tol.worst_below_mm) < 0.35
+        d = tol.to_dict()
+        assert (d["worst_below_mm"] if lift > 0 else d["worst_above_mm"]) is None
+
+
+def test_the_sentence_never_rounds_a_share_to_all_or_nothing():
+    """Review 1, F2: a little of the compared surface above the tolerance is never "100 % within",
+    and a share above that is not 0 never reads "0.0 %"."""
+    from dataclasses import replace
+
+    Vr, Fr = _sheet(step=3.0)
+    ref = reference_from_arrays(Vr, Fr)
+    V, F = _sheet(step=1.0)
+    dev = deviation_from_reference(ScanSurface(V, F), ref, given_alignment(np.eye(4), "test"))
+    assert dev.face_compared.all()
+    a = face_areas(dev.V, F)
+    whole = tolerance_summary(dev, 0.3)
+    assert whole.share_within == 1.0 and whole.sentence == "100 % within ± 0.3 mm"
+    import re
+
+    for n_faces in (8, 1):
+        off = dev.offset.copy()
+        off[np.unique(F[:n_faces])] = 0.6
+        tol = tolerance_summary(replace(dev, offset=off), 0.3)
+        lifted = off[F].mean(axis=1) > 0.3  # a face's deviation: the mean of its corners'
+        assert tol.share_above == pytest.approx(float(a[lifted].sum() / a.sum()))
+        assert 0.0 < tol.share_above < 0.005 and tol.share_below == 0.0 and tol.share_within < 1.0
+        m = re.fullmatch(r"(over )?([0-9.]+) % within ± 0\.3 mm \((under )?([0-9.]+) % above, 0\.0 % below\)", tol.sentence)
+        assert m, tol.sentence
+        within, above = float(m.group(2)), float(m.group(4))
+        assert within < 100.0 and above > 0.0, tol.sentence  # never all, never nothing
+        if not m.group(1):
+            assert abs(within - 100 * tol.share_within) <= 0.05 + 1e-9, tol.sentence
+        if not m.group(3):
+            assert abs(above - 100 * tol.share_above) <= 0.05 + 1e-9, tol.sentence
+        if n_faces == 1:  # one small face: "over 99.9 % within ± 0.3 mm (under 0.1 % above, ...)"
+            assert m.group(1) and m.group(3), tol.sentence
+
+
+def _prism(apex_deg: float = 30.0, length: float = 40.0, width: float = 40.0, ny: int = 8):
+    """A closed prism along y, wound outward: its section (x, z) a triangle with a sharp ``apex_deg``
+    edge along the y axis, the open side of the triangle at x = ``length``."""
+    h = length * math.tan(math.radians(apex_deg / 2))
+    sec = np.array([[0.0, 0.0], [length, h], [length, -h]])
+    ys = np.linspace(0.0, width, ny + 1)
+    V = np.array([[x, y, z] for y in ys for x, z in sec])
+    F = []
+    for j in range(ny):
+        for a, b in ((0, 1), (1, 2), (2, 0)):
+            p, q, r, s = 3 * j + a, 3 * j + b, 3 * (j + 1) + a, 3 * (j + 1) + b
+            F += [[p, q, s], [p, s, r]]
+    F = np.array(F + [[0, 2, 1], [3 * ny, 3 * ny + 1, 3 * ny + 2]])
+    n = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
+    inward = np.einsum("ij,ij->i", n, V[F].mean(axis=1) - V.mean(axis=0)) < 0
+    F[inward] = F[inward][:, ::-1]
+    return V, F
+
+
+@pytest.mark.parametrize("source", ["arrays", "stl"])
+def test_a_surface_round_a_sharp_edge_reads_outside(source, tmp_path):
+    """Review 1, F3: a scan 0.2 mm outside all round a 30 degree edge of the CAD model (a rounded
+    band about the edge, its normals pointing away from it) reads +0.2 mm everywhere, also where it
+    is more than 90 degrees from one of the two faces' normals. ``stl``: the prism written as an STL
+    (three own corners per triangle) and read as the server reads it: the reader joins corners at
+    the same place, so every edge has its two faces and the edge's sign works on real files too."""
+    Vr, Fr = _prism(30.0)
+    if source == "stl":
+        write_stl(tmp_path / "prism.stl", Vr[Fr].reshape(-1, 3), np.arange(3 * len(Fr)).reshape(-1, 3))
+        ref = read_reference(tmp_path / "prism.stl")
+        assert len(ref.V) == len(Vr)  # joined
+    else:
+        ref = reference_from_arrays(Vr, Fr)
+    et = ref._topology()[0]
+    assert np.all(et.counts == 2)  # closed: every edge between two faces
+    ang = np.radians(np.linspace(106.0, 254.0, 75))  # the edge's outside: between the two faces' normals
+    ys = np.linspace(2.5, 37.5, 15)
+    A, Y = np.meshgrid(ang, ys, indexing="ij")
+    N = np.column_stack([np.cos(A.ravel()), np.zeros(A.size), np.sin(A.ravel())])
+    V = 0.2 * N + np.column_stack([np.zeros(A.size), Y.ravel(), np.zeros(A.size)])
+    i = (np.arange(A.size).reshape(A.shape))[:-1, :-1].ravel()
+    m = len(ys)
+    F = np.vstack([np.stack([i, i + 1, i + m + 1], 1), np.stack([i, i + m + 1, i + m], 1)])
+    n = np.cross(V[F[:, 1]] - V[F[:, 0]], V[F[:, 2]] - V[F[:, 0]])
+    flip = np.einsum("ij,ij->i", n, N[F[:, 0]]) < 0
+    F[flip] = F[flip][:, ::-1]
+    dev = deviation_from_reference(ScanSurface(V, F, N=N), ref, given_alignment(np.eye(4), "test"))
+    assert dev.face_compared.all()
+    wrong = dev.offset < 0
+    assert not wrong.any(), (f"{int(wrong.sum())} of {len(V)} read inside, at "
+                             f"{sorted({round(float(np.degrees(a))) for a in A.ravel()[wrong]})[:10]} degrees")
+    assert np.allclose(dev.offset, 0.2, atol=1e-3)
+
+
+def _signs(ref, P):
+    """``(outside by the edge / corner rule, outside by the one nearest face (the old rule), how many
+    of the closest points lie on a corner)`` for the points ``P``."""
+    from ohs.mesh.offset import surface_offset
+
+    Q, prim, uv = ref.closest().query(P)
+    w = np.column_stack([1.0 - uv[:, 0] - uv[:, 1], uv[:, 0], uv[:, 1]])
+    return ref.outside(ref.F, P, Q, prim, uv), surface_offset(P, ref.V, ref.F) >= 0, int(((w < 1e-4).sum(axis=1) >= 2).sum())
+
+
+def _cone(normals, n=200, seed=0) -> np.ndarray:
+    """Unit directions spread over the cone of ``normals`` (a corner's outside)."""
+    W = np.random.default_rng(seed).dirichlet(np.ones(len(normals)), n)
+    D = W @ np.asarray(normals, float)
+    return D / np.linalg.norm(D, axis=1, keepdims=True)
+
+
+def test_points_round_a_corner_read_outside():
+    """Review 2: just outside a corner of the 30 degree prism (where its sharp edge meets an end)
+    every point reads outside; round a cube's corner the sign is the one nearest face's, as before."""
+    from mesh_shapes import box
+
+    Vr, Fr = _prism(30.0)
+    ref = reference_from_arrays(Vr, Fr)
+    h = math.radians(15.0)
+    for corner, end in (((0.0, 0.0, 0.0), (0.0, -1.0, 0.0)), ((0.0, 40.0, 0.0), (0.0, 1.0, 0.0))):
+        D = _cone([(-math.sin(h), 0.0, math.cos(h)), (-math.sin(h), 0.0, -math.cos(h)), end])
+        new, old, at_corner = _signs(ref, np.asarray(corner) + 0.2 * D)
+        assert at_corner > 100  # the corner branch is what is tested
+        assert new.all(), f"{int((~new).sum())} of {len(D)} read inside (the one face said {int((~old).sum())})"
+    Vc, Fc = box(20.0, 4)
+    cube = reference_from_arrays(Vc, Fc)
+    D = _cone(np.eye(3))
+    new, old, at_corner = _signs(cube, np.array([10.0, 10.0, 10.0]) + 0.2 * D)
+    assert at_corner > 100 and new.all() and np.array_equal(new, old)
+
+
+def test_a_fold_with_no_thickness_keeps_the_nearest_faces_sign():
+    """Review 2: an open sheet folded flat back on itself (the two faces at the fold face opposite
+    ways, their summed normal about zero) cannot tell outside from inside by that sum: there the
+    one nearest face's sign is kept, never worse than before."""
+    xs, ys = np.arange(0.0, 10.01, 2.0), np.arange(0.0, 20.01, 2.0)
+    X, Y = np.meshgrid(xs, ys, indexing="ij")
+    flat = np.column_stack([X.ravel(), Y.ravel(), np.zeros(X.size)])
+    back = flat.copy()
+    back[:, 2] = 0.01 * (10.0 - back[:, 0]) / 10.0  # rises 0.01 mm over 10 mm: a fold of about 0.06 degrees
+    i = np.arange(X.size).reshape(X.shape)[:-1, :-1].ravel()
+    m = len(ys)
+    Fa = np.vstack([np.stack([i, i + m, i + m + 1], 1), np.stack([i, i + m + 1, i + 1], 1)])
+    on_fold = np.flatnonzero(np.isclose(flat[:, 0], 10.0))
+    idx_b = np.arange(X.size) + X.size
+    idx_b[on_fold] = on_fold  # the fold line is shared
+    V = np.vstack([flat, back])
+    F = np.vstack([Fa, idx_b[Fa][:, ::-1]])
+    ref = reference_from_arrays(V, F)
+    assert np.all(ref._topology()[0].counts[ref._topology()[0].counts > 0] <= 2)
+    th = np.radians(np.linspace(-80.0, 80.0, 33))
+    yy = np.linspace(3.0, 17.0, 8)
+    T, YY = np.meshgrid(th, yy, indexing="ij")
+    P = np.column_stack([10.0 + 0.2 * np.cos(T.ravel()), YY.ravel(), 0.2 * np.sin(T.ravel())])
+    new, old, _ = _signs(ref, P)
+    assert np.array_equal(new, old), f"{int((new != old).sum())} of {len(P)} differ from the nearest face's sign"
+
+
 # --------------------------------------------------------------------------- a simulated scan
 N_FRAMES = 60
 

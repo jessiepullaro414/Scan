@@ -94,7 +94,8 @@ def svg_text(section, *, title: str | None = None) -> str:
     font = f'font-family="sans-serif" font-size="{_num(FONT_MM)}" fill="#000000"'
     y_title = H - FOOT_MM + 4.0
     out.append(f'<text x="{_num(MARGIN_MM)}" y="{_num(y_title)}" {font}>{_esc(title)}</text>')
-    L = _scale_length(max(du, dv))
+    # about a quarter of the drawing, but never longer than fits on the page beside its label (review 1, F4)
+    L = _scale_length(min(max(du, dv), 4.0 * (W - 2 * MARGIN_MM - 15.0)))
     y_bar = H - 4.0
     x1, x2 = MARGIN_MM, MARGIN_MM + L
     out.append('<g id="scale-bar" stroke="#000000" stroke-width="0.35">')

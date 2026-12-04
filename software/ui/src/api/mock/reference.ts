@@ -33,6 +33,7 @@ import type {
   ToleranceRegion,
   UnitsFinding,
 } from "../types";
+import { fmtShareAt } from "../../lib/check.ts";
 import { encodeFaces } from "../../lib/fits.ts";
 import { parsePly } from "../../three/plyParse.ts";
 import { plyMesh } from "./geom.ts";
@@ -940,8 +941,9 @@ export class MockReferences {
     }
     regions.sort((x, y) => y.area_mm2 - x.area_mm2);
     const within = Math.max(0, 1 - above / total - below / total);
-    let sentence = `${(100 * within).toFixed(0)} % within ± ${tol} mm`;
-    if (above || below) sentence += ` (${((100 * above) / total).toFixed(1)} % above, ${((100 * below) / total).toFixed(1)} % below)`;
+    // never "100 %" or "0.0 %" for a share that is not (review 1, F2), as the engine's sentence
+    let sentence = `${fmtShareAt(within, 0)} within ± ${tol} mm`;
+    if (above || below) sentence += ` (${fmtShareAt(above / total, 1)} above, ${fmtShareAt(below / total, 1)} below)`;
     const med = quant(0.5);
     return {
       ...base,
@@ -950,8 +952,8 @@ export class MockReferences {
       share_above: above / total,
       share_below: below / total,
       share_uncertain: sigma ? unc / total : null,
-      worst_above_mm: worstA,
-      worst_below_mm: worstB,
+      worst_above_mm: worstA > 0 ? worstA : null, // none on a side where nothing lies (review 1, F1)
+      worst_below_mm: worstB < 0 ? worstB : null,
       stats: { mean_mm: mean / total, rms_mm: Math.sqrt(sq / total), median_mm: med, p05_mm: quant(0.05), p95_mm: quant(0.95) },
       min_area_mm2: minArea,
       n_regions: nRegions,

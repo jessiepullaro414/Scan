@@ -2957,3 +2957,18 @@ type ThinPartsHint = {
 - The app's reading of a failed request: an answer with status 500 (or another 5xx) and an empty body reads "The engine
   failed on this request (status 500)."; only no answer at all, or an empty 502, 503 or 504 (a proxy with no engine
   behind it), reads "Can't reach the OpenHandScan engine".
+
+### Compare with CAD: the worst values and the sentence (SR4)
+
+- `ToleranceAnswer.worst_above_mm` is null when no compared vertex lies above the CAD model (offset above 0), and
+  `worst_below_mm` is null when none lies below it (offset below 0); before, the smallest deviation of the other side
+  was given there. Both are null, as before, when nothing could be compared. The report's "Furthest out" line names
+  only a side that has something.
+- `sentence` never reads "100 %" or "0.0 %" for a share that is not exactly that: it adds a decimal ("99.6 % within")
+  or reads "over 99.9 %" / "under 0.1 %", as the app's own sentence does.
+- The sign of a deviation beside an edge or a corner of the CAD model: where a scan vertex's closest point lies on an
+  edge, the side is decided by the two faces together (the sum of their normals), and at a corner by all its faces
+  (weighted by their angle there), not by one face picked at a tie. Distances are unchanged. Before, a point outside a
+  model edge sharper than 90 degrees could read as inside (negative). On a border edge of an open piece, or where the
+  faces are folded flat onto each other, the one face's sign stays as before.
+- A section's SVG: the scale bar is shortened to fit the page of a tall, narrow section.

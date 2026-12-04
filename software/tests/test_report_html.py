@@ -508,6 +508,19 @@ def test_print_styles_are_there(full):
     assert re.search(r"color\s*:\s*#000", printed) and re.search(r"background\s*:\s*#fff", printed)
 
 
+def test_furthest_out_names_only_a_side_that_has_some():
+    """Review 1, F1: a comparison with nothing below the CAD model (its worst below is null) says
+    how far out it is above and nothing about below."""
+    from ohs.report import build_html
+
+    tol = {"tolerance_mm": 0.3, "k": 2, "share_within": 0.9, "share_above": 0.1, "share_below": 0.0,
+           "worst_above_mm": 0.41, "worst_below_mm": None, "sentence": "90 % within ± 0.3 mm (10.0 % above, 0.0 % below)"}
+    page = Page(build_html({"comparison": {"tolerance": tol}}))
+    assert not page.errors
+    t = page.text("comparison")
+    assert "Furthest out" in t and "0.41 mm above" in t and "mm below" not in t
+
+
 def test_the_same_data_gives_the_same_bytes():
     from ohs.report import build_html
 

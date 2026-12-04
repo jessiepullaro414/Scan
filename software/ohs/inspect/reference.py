@@ -60,7 +60,8 @@ a scan of the part as it is. The answer is "93 % within ± 0.5 mm", and where th
 
 3. **The deviation** (:func:`deviation_from_reference`): each scan vertex's signed distance from
    the reference surface (:func:`ohs.mesh.offset.surface_offset`), in the reference's frame, with
-   the scan's own sigma beside it. Filled faces (made up, not measured) and vertices without a
+   the scan's own sigma beside it; beside a reference edge or corner its sign is taken from all the
+   faces there (:meth:`ReferenceModel.outside`), not one. Filled faces (made up, not measured) and vertices without a
    usable sigma are left out. **Not on the reference** (the table the part stands on, a clamp,
    surface far off): a measured vertex is compared only when it lies within ``near_mm`` (3 mm) of
    the reference surface, inside the reference's box grown by ``near_mm``, and, unless it is
@@ -132,6 +133,9 @@ SIZE_MAX_MM = 1e7  # ... and larger than 10 km
 NEAR_MM = 3.0  # module docstring, 3.
 SNAP_MM = 0.3
 NORMAL_DEG = 70.0
+#: an edge's or corner's summed normal shorter than this (of unit faces) cannot say outside from inside:
+#: faces folded onto each other within about 3 degrees; a 30 degree edge sums to 0.52
+PSEUDO_MIN = 0.05
 COVER_EDGES = 3.0  # cover_mm: this many median scan edges, at least COVER_MIN_MM
 COVER_MIN_MM = 1.0
 SAMPLES_MAX = 2_000_000  # points spread over the reference, at most
@@ -527,12 +531,7 @@ class ReferenceModel:
         w = np.column_stack([1.0 - uv[:, 0] - uv[:, 1], uv[:, 0], uv[:, 1]])
         small = w < 1e-4
         ns = small.sum(axis=1)
-        if "topology" not in self._cache:
-            flat = self.F.reshape(-1)
-            order = np.argsort(flat, kind="stable")
-            ptr = np.searchsorted(flat[order], np.arange(len(self.V) + 1))
-            self._cache["topology"] = (edge_table(self.F, len(self.V)), order // 3, ptr)
-        et, vfaces, ptr = self._cache["topology"]
+        et, vfaces, ptr = self._topology()
         q = np.flatnonzero(~ok & (ns == 1))  # on an edge: the face across it
         if len(q):
             k = (np.argmax(small[q], axis=1) + 1) % 3  # the edge from corner k to k + 1 lies opposite the small one
@@ -551,6 +550,67 @@ class ReferenceModel:
             agree = np.einsum("ij,ij->i", N[q][which], fn[vfaces[at]]) >= cos
             ok[q] = np.bincount(which, weights=agree.astype(np.float64), minlength=len(q)) > 0
         return ok
+
+    def _topology(self):
+        """``(edge table, face of each corner sorted by vertex, each vertex's start in it)``, built once."""
+        if "topology" not in self._cache:
+            flat = self.F.reshape(-1)
+            order = np.argsort(flat, kind="stable")
+            ptr = np.searchsorted(flat[order], np.arange(len(self.V) + 1))
+            self._cache["topology"] = (edge_table(self.F, len(self.V)), order // 3, ptr)
+        return self._cache["topology"]
+
+    def outside(self, F: np.ndarray, P: np.ndarray, Q: np.ndarray, prim: np.ndarray, uv: np.ndarray) -> np.ndarray:
+        """Whether each point ``P`` lies outside the reference (the faces wound as ``F``), from its
+        closest point ``Q`` on face ``prim`` (barycentric ``uv``). Inside a face, that face's normal
+        says it. On an edge or a corner one face is not enough (review 1, F3): beside an edge sharper
+        than 90 degrees a point outside can lie behind one of the two faces' planes, so the sign is
+        taken from the edge's normal (the sum of its two faces' normals) or the corner's (its faces'
+        normals weighted by their angle there), which is right all round (Baerentzen and Aanaes)."""
+        fn = face_normals(self.V, F)[0]
+        d = P - Q
+        side = np.einsum("ij,ij->i", d, fn[prim])
+        w = np.column_stack([1.0 - uv[:, 0] - uv[:, 1], uv[:, 0], uv[:, 1]])
+        small = w < 1e-4
+        ns = small.sum(axis=1)
+        # a closest point inside the face: P - Q lies along its normal, and the face's sign is right;
+        # a point on the surface (within float32 rounding of the scene) keeps it too: either sign is 0 mm
+        dist = np.linalg.norm(d, axis=1)
+        along = (np.abs(side) >= (1.0 - 1e-6) * dist) | (dist <= 1e-4)
+        et, vfaces, ptr = self._topology()
+        q = np.flatnonzero(~along & (ns == 1))  # on an edge: with the face across it
+        if len(q):
+            k = (np.argmax(small[q], axis=1) + 1) % 3
+            e = et.he_edge[3 * prim[q] + k]
+            s = et.edge_start[e]
+            fa = et.he_order[s] // 3
+            fb = et.he_order[np.minimum(s + 1, len(et.he_order) - 1)] // 3
+            other = np.where(fa == prim[q], fb, fa)
+            pn = fn[prim[q]] + fn[other]
+            # a border edge of an open piece has one face, and two faces folded flat onto each other
+            # sum to about nothing: there the one face's sign stays (never worse than before)
+            two = (et.counts[e] == 2) & (np.linalg.norm(pn, axis=1) >= PSEUDO_MIN)
+            side[q[two]] = np.einsum("ij,ij->i", d[q[two]], pn[two])
+        q = np.flatnonzero(~along & (ns >= 2))  # at a corner: every face round it, by its angle there
+        if len(q):
+            vert = self.F[prim[q], np.argmax(w[q], axis=1)]  # uv follow the closest-point scene's own winding
+            n = ptr[vert + 1] - ptr[vert]
+            which = np.repeat(np.arange(len(q)), n)
+            at = np.arange(int(n.sum())) - np.repeat(np.cumsum(n) - n, n) + np.repeat(ptr[vert], n)
+            f = vfaces[at]
+            me = F[f] == vert[which][:, None]
+            j = np.argmax(me, axis=1)
+            a = rows(self.V, F[f, j])
+            u = rows(self.V, F[f, (j + 1) % 3]) - a
+            v = rows(self.V, F[f, (j + 2) % 3]) - a
+            cosang = np.einsum("ij,ij->i", u, v) / np.maximum(np.linalg.norm(u, axis=1) * np.linalg.norm(v, axis=1), 1e-300)
+            ang = np.arccos(np.clip(cosang, -1.0, 1.0))
+            pn = np.zeros((len(q), 3))
+            np.add.at(pn, which, ang[:, None] * fn[f])
+            total = np.bincount(which, weights=ang, minlength=len(q))
+            sure = np.linalg.norm(pn, axis=1) >= PSEUDO_MIN * total  # else as on an edge: the face's sign stays
+            side[q[sure]] = np.einsum("ij,ij->i", d[q[sure]], pn[sure])
+        return side >= 0
 
     def cloud(self, params: AlignParams, seed: int = 0, turn_open: bool = False):
         """Points spread over the surface as an alignment cloud (no support plane is set aside: a
@@ -1000,7 +1060,9 @@ def deviation_from_reference(scan: ScanSurface, ref: ReferenceModel, alignment: 
     close = np.abs(d[has]) <= near_mm
     pick = has[inside & close]
     cos = math.cos(math.radians(normal_deg))
-    _, prim, uv = closest.query(V[pick])  # surface_offset keeps which face it found to itself: asked again here
+    Q, prim, uv = closest.query(V[pick])  # surface_offset keeps which face it found to itself: asked again here
+    # beside an edge or a corner the sign of one face can be wrong (review 1, F3): taken from all of them there
+    d[pick] = np.where(ref.outside(Fr, V[pick], Q, prim, uv), 1.0, -1.0) * np.abs(d[pick])
     ok = ref.facing(Fr, prim, uv, N[pick], cos) | (np.abs(d[pick]) <= snap_mm)
     # facing away from the nearest reference face: in a concave corner (a floor sunk next to a wall)
     # the wall is nearer than the floor the surface belongs to. Along the vertex's own normal, the
@@ -1133,6 +1195,21 @@ class ToleranceSummary:
                 "regions": [r.to_dict(with_faces) for r in self.regions], "sentence": self.sentence}
 
 
+def _share_text(x: float, digits: int) -> str:
+    """A share of 0 to 1 in percent with ``digits`` decimals, as the app's sentence writes it: a
+    share that is not all or nothing never reads "100 %" or "0 %" (review 1, F2). Where the
+    decimals would round it so, it gets one more ("99.6 %"), then "over 99.9 %" / "under 0.1 %"."""
+    most = max(digits, 1)
+    if 0.0 < x < 1.0:
+        for d in range(digits, most + 1):
+            s = f"{100.0 * x:.{d}f}"
+            if 0.0 < float(s) < 100.0:
+                return f"{s} %"
+        step = 10.0 ** -most
+        return f"under {step:.{most}f} %" if x < 0.5 else f"over {100.0 - step:.{most}f} %"
+    return f"{100.0 * x:.{digits}f} %"
+
+
 def tolerance_summary(dev: Deviation, tolerance_mm: float, *, k: float = 2.0, min_area_mm2: float | None = None,
                       max_regions: int = 50) -> ToleranceSummary:
     """The deviation at ``tolerance_mm`` (module docstring, 4.): shares by area within ± the
@@ -1173,8 +1250,9 @@ def tolerance_summary(dev: Deviation, tolerance_mm: float, *, k: float = 2.0, mi
              "median_mm": med, "robust_sigma_mm": 1.4826 * float(_wquantile(np.abs(fd - med), a, 0.5)),
              "p05_mm": p05, "p95_mm": p95, "abs_p95_mm": float(_wquantile(np.abs(fd), a, 0.95))}
     cv = sorted_unique(Fc)
-    worst_above = float(np.max(off[cv]))
-    worst_below = float(np.min(off[cv]))
+    hi, lo = float(np.max(off[cv])), float(np.min(off[cv]))
+    worst_above = hi if hi > 0 else None  # none on a side where nothing lies (review 1, F1)
+    worst_below = lo if lo < 0 else None
     regions: list[DeviationRegion] = []
     n_regions = 0
     for side, mask in (("above", above), ("below", below)):
@@ -1211,9 +1289,9 @@ def tolerance_summary(dev: Deviation, tolerance_mm: float, *, k: float = 2.0, mi
                                            mean_mm=mean, worst_mm=worst, sigma_median_mm=smed, exceeds_uncertainty=exceeds,
                                            share_beyond_uncertainty=beyond, faces=np.sort(fidx[loc])))
     regions.sort(key=lambda r: -r.area_mm2)
-    sentence = f"{100 * share_within:.0f} % within ± {tol:g} mm"
+    sentence = f"{_share_text(share_within, 0)} within ± {tol:g} mm"
     if share_above or share_below:
-        sentence += f" ({100 * share_above:.1f} % above, {100 * share_below:.1f} % below)"
+        sentence += f" ({_share_text(share_above, 1)} above, {_share_text(share_below, 1)} below)"
     return ToleranceSummary(tol, float(k), total, share_within, share_above, share_below, share_unc, worst_above, worst_below,
                             stats, float(min_area_mm2), n_regions, regions[:max_regions], sentence)
 

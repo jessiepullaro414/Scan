@@ -181,6 +181,34 @@ def test_svg_styles_scale_bar_and_title():
     assert abs(float(line.get("x2")) - float(line.get("x1")) - n) < 1e-9
 
 
+def test_svg_scale_bar_stays_on_a_tall_narrow_page():
+    """Review 1, F4: a section 10 mm wide and 400 mm tall gets the narrowest page (80 mm); its scale
+    bar and the bar's length written beside it stay on that page. Cut the other way (wide), the bar
+    is as before: a round length of about a quarter of the drawing."""
+    from mesh_shapes import box
+
+    V, F = box(20.0, 4)
+    seen = set()
+    for scale in ((0.5, 20.0, 1.0), (20.0, 0.5, 1.0)):
+        s = sec.section(V * np.array(scale), F, sec.plane_from_point_normal([0, 0, 0.37], [0, 0, 1]))
+        u0, v0, u1, v1 = s.bbox
+        tall = (v1 - v0) > (u1 - u0)
+        seen.add(tall)
+        root = ET.fromstring(svg.svg_text(s))
+        W = _mm(root.get("width"))
+        bar = root.find(".//svg:g[@id='scale-bar']", NS)
+        line = bar.find("svg:line", NS)
+        x1, x2 = float(line.get("x1")), float(line.get("x2"))
+        text = bar.find("svg:text", NS)
+        n = float(re.fullmatch(r"([0-9.]+) mm", text.text).group(1))
+        assert abs(x2 - x1 - n) < 1e-9 and n > 0
+        right = float(text.get("x")) + len(text.text) * 0.6 * svg.FONT_MM  # a generous width for the label
+        assert right <= W, (scale, W, x2, text.text)
+        if not tall:
+            assert n == 100.0  # 400 mm wide: the bar is a quarter, as it always was
+    assert seen == {True, False}
+
+
 def test_svg_is_deterministic(tmp_path):
     a = svg.svg_text(plate_section("t"))
     assert a == svg.svg_text(plate_section("t"))
