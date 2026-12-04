@@ -491,6 +491,61 @@ def test_devices_probe(env, monkeypatch):
     _ok(_post(url, "/api/device/disconnect"))
 
 
+def test_devices_probe_uses_the_port_set_in_the_settings(env, monkeypatch):
+    """Review F4: a board on a port set by hand (an ESP32 behind a USB-serial chip is never found by
+    itself) is not reported as 'not found' before it is connected."""
+    import ohs.devices.camera as camera_mod
+    import ohs.devices.pico as pico_mod
+
+    from serial.tools import list_ports, list_ports_common
+
+    url, studio = env["url"], env["studio"]
+    found = [{"index": 0, "backend": "DSHOW", "width": 2560, "height": 800, "fps": 60.0, "fourcc": "MJPG"}]
+    monkeypatch.setattr(camera_mod, "list_cameras", lambda max_index=8, backend="auto": list(found))
+    monkeypatch.setattr(pico_mod, "find_pico_port", lambda: None)
+    monkeypatch.setattr(studio.cfg.pico, "port", "COM9")
+    monkeypatch.setattr(list_ports, "comports", lambda: [list_ports_common.ListPortInfo("COM9", skip_link_detection=True)])
+    p = _ok(_get(url, "/api/setup/devices"))
+    assert p["pico_port"] == "COM9"
+    assert p["note"] is None or "not found" not in p["note"], p["note"]
+
+
+def test_devices_probe_says_a_configured_port_is_missing(env, monkeypatch):
+    """Review 2 of F4: a port set in the settings that is not there (a typo) is said, by its name."""
+    from serial.tools import list_ports, list_ports_common
+
+    import ohs.devices.camera as camera_mod
+    import ohs.devices.pico as pico_mod
+
+    url, studio = env["url"], env["studio"]
+    found = [{"index": 0, "backend": "DSHOW", "width": 2560, "height": 800, "fps": 60.0, "fourcc": "MJPG"}]
+    monkeypatch.setattr(camera_mod, "list_cameras", lambda max_index=8, backend="auto": list(found))
+    monkeypatch.setattr(pico_mod, "find_pico_port", lambda: None)
+    monkeypatch.setattr(studio.cfg.pico, "port", "COM9")
+    monkeypatch.setattr(list_ports, "comports", lambda: [list_ports_common.ListPortInfo("COM3", skip_link_detection=True)])
+    p = _ok(_get(url, "/api/setup/devices"))
+    assert p["note"] and "COM9" in p["note"] and "settings" in p["note"], p["note"]
+
+
+def test_devices_probe_shows_the_port_connect_opens(env, monkeypatch):
+    """Review 2 of F4: with a port set in the settings and another board found by itself, Connect opens the
+    one in the settings (Pico.open), so the probe shows that one."""
+    from serial.tools import list_ports, list_ports_common
+
+    import ohs.devices.camera as camera_mod
+    import ohs.devices.pico as pico_mod
+
+    url, studio = env["url"], env["studio"]
+    found = [{"index": 0, "backend": "DSHOW", "width": 2560, "height": 800, "fps": 60.0, "fourcc": "MJPG"}]
+    monkeypatch.setattr(camera_mod, "list_cameras", lambda max_index=8, backend="auto": list(found))
+    monkeypatch.setattr(pico_mod, "find_pico_port", lambda: "COM7")
+    monkeypatch.setattr(studio.cfg.pico, "port", "COM9")
+    monkeypatch.setattr(list_ports, "comports", lambda: [list_ports_common.ListPortInfo(d, skip_link_detection=True)
+                                                         for d in ("COM7", "COM9")])
+    p = _ok(_get(url, "/api/setup/devices"))
+    assert p["pico_port"] == "COM9" and p["note"] is None, p
+
+
 # --------------------------------------------------------------------------- self-test
 def test_selftest_on_the_simulator_stream(env):
     url, studio = env["url"], env["studio"]

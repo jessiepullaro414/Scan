@@ -233,6 +233,22 @@ class _Connection:
     temp_shown: float | None = None  # the temperature last published
 
 
+def _firmware_stops(pico: Any) -> int:
+    """How many times the control board switched its emitters off by itself (0 for a stand-in without the count)."""
+    n = getattr(pico, "firmware_stops", 0)
+    return n if isinstance(n, int) else 0
+
+
+def _port_in_use(exc: BaseException) -> bool:
+    """True when opening the control board's serial port itself failed because another program holds it open
+    (pyserial's "could not open port ...: ... Access is denied" / "... Device or resource busy"). An error after
+    the port opened (the board pulled out or reset during the HELLO) is not this, whatever its words."""
+    text = str(exc).lower()
+    if "could not open port" not in text:
+        return False
+    return any(w in text for w in ("access is denied", "permissionerror", "resource busy", "port is busy"))
+
+
 def _calib_summary(calib: Any, path: str | None, source: str = "scanner") -> dict:
     """``CalibrationInfo``; ``source`` (U21): which calibration it is (:func:`_calib_source`)."""
     if calib is None:
@@ -660,10 +676,16 @@ class DeviceManager:
                 log.warning("no Pico: %s", e)
                 if pico is not None:
                     safe_call("closing the Pico", pico.close)
-                conn.pico_error = "The control board (Pico or ESP32) was not found."
-                msg = ("The scanner's control board (Pico or ESP32) was not found. You can still scan, but the lasers, the "
-                       "motion sensor and the trigger will not work. Check its USB cable (one that carries data) and "
-                       "its firmware, then press Connect again.")
+                if _port_in_use(e):
+                    conn.pico_error = "The control board's port is in use by another program."
+                    msg = ("The scanner's control board (Pico or ESP32) is plugged in, but another program (Thonny, a "
+                           "serial monitor) is using its port. You can still scan, but the lasers, the motion sensor "
+                           "and the trigger will not work. Close that program, then press Connect again.")
+                else:
+                    conn.pico_error = "The control board (Pico or ESP32) was not found."
+                    msg = ("The scanner's control board (Pico or ESP32) was not found. You can still scan, but the "
+                           "lasers, the motion sensor and the trigger will not work. Check its USB cable (one that "
+                           "carries data) and its firmware, then press Connect again.")
                 conn.warnings.append(msg)
                 self._notify("warn", msg)
             if conn.pico is not None and str((conn.pico_hello or {}).get("imu", "NONE")).upper() != "NONE":
@@ -1050,6 +1072,7 @@ class DeviceManager:
 
     def _pico_loop(self, conn: _Connection) -> None:
         pico = conn.pico
+        stops_seen = 0  # the count starts at 0 at Pico.open(): a stop before this loop started is told too
         while not conn.stop.is_set() and conn.pico is pico:
             try:
                 samples = pico.read_imu() if conn.imu_live else []
@@ -1061,12 +1084,48 @@ class DeviceManager:
                 self._on_imu(samples)
             for e in events:
                 self._on_event(e, control=True)
+            imu_stopped = conn.imu_live and getattr(pico, "imu_stopped", False) is True
+            if imu_stopped or _firmware_stops(pico) != stops_seen:
+                # the firmware sends "E imu-read ..." and "L emitters-off ..." one after the other: let both
+                # arrive, so that the user gets one message for the one event
+                conn.stop.wait(0.1)
+                imu_stopped = conn.imu_live and getattr(pico, "imu_stopped", False) is True
+                stops = _firmware_stops(pico)
+                self._on_firmware_stop(conn, stops != stops_seen, imu_stopped,
+                                       getattr(pico, "firmware_stop_reason", None))
+                stops_seen = stops
             if not getattr(pico, "connected", True):
                 log.warning("the Pico disconnected: %s", getattr(pico, "error", None) or "no reason given")
                 self._report_lost(conn, "pico", "The control board disconnected, so the lasers are off. Check "
                                                 "its USB cable, then press Connect again.")
                 return
             conn.stop.wait(0.005)
+
+    def _on_firmware_stop(self, conn: _Connection, emitters_off: bool, imu_stopped: bool, reason: Any) -> None:
+        """The control board switched the lasers and dots off by itself and/or stopped the motion sensor
+        (review F1): tell the user once, show the levels at 0, stop counting on the motion sensor. Nothing
+        is switched back on here: the user does that."""
+        if conn.stop.is_set() or self._conn is not conn:
+            return
+        if imu_stopped:
+            conn.imu_live = False
+        log.warning("the control board stopped by itself: emitters off %s (%s), motion sensor stopped %s",
+                    emitters_off, reason or "no reason given", imu_stopped)
+        if imu_stopped:
+            msg = ("The control board lost contact with the motion sensor and stopped it"
+                   + (", and switched the lasers and dots off for safety. " if emitters_off else ". The lasers and dots "
+                      "are off. ")
+                   + "Check the motion sensor's wiring, then disconnect and press Connect again.")
+        elif str(reason or "") == "watchdog":
+            msg = ("The control board switched the lasers and dots off by itself because it heard nothing from the PC "
+                   "for over a second (the PC was too busy). They stay off: to light them again, pause and resume the "
+                   "scan, or set their levels again.")
+        else:
+            msg = ("The control board hit an error and switched the lasers and dots off for safety. They stay off: to "
+                   "light them again, pause and resume the scan, or set their levels again. If it happens again, "
+                   "disconnect and press Connect again.")
+        self._notify("warn", msg)
+        self._on_change()
 
     def _on_imu(self, samples: list) -> None:
         with self._imu_lock:

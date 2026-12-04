@@ -80,7 +80,7 @@ import math
 import queue
 import threading
 import time
-from typing import Any, NamedTuple
+from typing import Any, Callable, NamedTuple
 
 import numpy as np
 
@@ -97,7 +97,7 @@ MICROPYTHON_USB_PID = 0x0005
 _IMU_QUEUE_MAX = 1 << 16  # ~80 s at 833 Hz; the oldest samples are dropped (and counted) beyond
 _EVENT_QUEUE_MAX = 1024
 _STAT_KEYS = ("lines", "imu", "imu_gaps", "imu_dropped", "imu_unscaled", "events", "temps", "errors", "unparsed",
-              "syncs")
+              "syncs", "emitters_off")
 
 
 class PicoError(RuntimeError):
@@ -251,6 +251,8 @@ class Pico:
         self._connected = False
         self._error: BaseException | None = None
         self._warned_unsynced = False
+        self._stop_reason: str | None = None  # why the firmware last switched the emitters off by itself
+        self._imu_stopped = False  # the firmware stopped the IMU stream after a failed read
         self._stats = dict.fromkeys(_STAT_KEYS, 0)
         self.hello: dict = {}
         self.last_error_line: str | None = None
@@ -286,6 +288,8 @@ class Pico:
         self._channels = (0, 0, 0, 0, 0)
         self._alt = None
         self._temp_c = None
+        self._imu_stopped = False
+        self._stats["emitters_off"], self._stop_reason = 0, None  # firmware_stops counts from this open
         self._connected = self._opened = True
         self._reader = threading.Thread(target=self._read_loop, name="pico-reader", daemon=True)
         self._reader.start()
@@ -456,6 +460,23 @@ class Pico:
         return dict(self._stats)
 
     @property
+    def firmware_stops(self) -> int:
+        """How many times the firmware switched the emitters off by itself (``L emitters-off <reason>``:
+        its watchdog, an exception) since the last :meth:`open` (0 right after it)."""
+        return int(self._stats["emitters_off"])
+
+    @property
+    def firmware_stop_reason(self) -> str | None:
+        """The firmware's reason for the last such stop (``"watchdog"``, ``"exception"``), or None."""
+        return self._stop_reason
+
+    @property
+    def imu_stopped(self) -> bool:
+        """True after the firmware stopped the IMU stream because a read failed (``E imu-read ...``),
+        until :meth:`start_imu` starts it again."""
+        return self._imu_stopped
+
+    @property
     def error(self) -> BaseException | None:
         """The exception that ended the connection, if any."""
         return self._error
@@ -489,12 +510,13 @@ class Pico:
                             "ignored (update to 1.2.0)", self.hello.get("version") or "?")
             req = (req[0], req[1], req[2], req[0], req[1])
             own = False
-        if own:
-            line, _, _ = self._request("EMIT %d %d %d %d %d" % req, "OK EMIT")
-            n = 5
-        else:
-            line, _, _ = self._request("EMIT %d %d %d" % req[:3], "OK EMIT")
-            n = 3
+        n = 5 if own else 3
+        want = [str(v) for v in req[:n]]
+
+        def echoes_request(reply: str) -> bool:  # the firmware echoes the levels it was sent
+            return reply.split()[2:2 + n] == want
+
+        line, _, _ = self._request("EMIT " + " ".join(want), "OK EMIT", accept=echoes_request)
         try:
             got = tuple(int(x) for x in line.split()[2:2 + n])
         except ValueError:
@@ -700,8 +722,13 @@ class Pico:
                 raise ConnectionError(f"Pico write failed: {e}") from e
         return t
 
-    def _request(self, cmd: str, expect: str, timeout: float | None = None) -> tuple[str, float, float]:
-        """Send ``cmd`` and wait for the reply starting with ``expect``: ``(line, t_send, t_rx)``."""
+    def _request(self, cmd: str, expect: str, timeout: float | None = None,
+                 accept: Callable[[str], bool] | None = None) -> tuple[str, float, float]:
+        """Send ``cmd`` and wait for the reply starting with ``expect``: ``(line, t_send, t_rx)``.
+
+        ``accept``: when a reply does not pass it (e.g. a late reply to an earlier command that timed
+        out, with other values), wait once more, with the same timeout, for one that does; if none
+        comes, the first reply is used as before."""
         timeout = self.params.timeout_s if timeout is None else timeout
         word = cmd.split()[0].upper()
         with self._cmd_lock:
@@ -715,6 +742,17 @@ class Pico:
                     item = self._replies.get(timeout=timeout)
                 except queue.Empty:
                     raise TimeoutError(f"no reply to {cmd!r} within {timeout:.2f} s") from None
+                if accept is not None and item is not None and not item[0].startswith("E") and not accept(item[0]):
+                    try:
+                        again = self._replies.get(timeout=timeout)
+                    except queue.Empty:
+                        again = None
+                    if again is None:
+                        if not self._connected:
+                            item = None
+                    elif again[0].startswith("E") or accept(again[0]):
+                        log.info("took the reply %r to %r; %r came late, to an earlier one", again[0], cmd, item[0])
+                        item = again
             finally:
                 self._pending = None
         if item is None:
@@ -785,6 +823,9 @@ class Pico:
         elif line.startswith("E "):
             self.last_error_line = line
             self._stats["errors"] += 1
+            if line.startswith("E imu-read"):  # the firmware set its IMU rate to 0: no more samples
+                self._imu_rate = 0
+                self._imu_stopped = True
             if not self._offer_reply(line, t_rx):
                 log.warning("Pico error: %s", line[2:])
         elif line.startswith("L "):
@@ -792,6 +833,8 @@ class Pico:
             if msg.startswith("emitters-off"):
                 self._levels, self._channels = (0, 0, 0), (0, 0, 0, 0, 0)
                 self._alt = None  # the firmware stops the switching in turn with them
+                self._stop_reason = msg[len("emitters-off"):].strip() or None
+                self._stats["emitters_off"] += 1  # after the levels: a reader of the count sees them at 0
                 log.warning("Pico turned the emitters off by itself (%s)", msg)
             else:
                 log.info("Pico: %s", msg)
@@ -826,6 +869,8 @@ class Pico:
         if gs > 0 and acs > 0:
             self._scales = (gs, acs)
         self._imu_rate = rate
+        if rate > 0:
+            self._imu_stopped = False
         self._last_t_imu = None
 
     def _on_imu(self, line: str, t_rx: float) -> None:

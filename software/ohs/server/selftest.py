@@ -96,8 +96,8 @@ def fix_for(name: str, status: str, detail: str = "") -> str | None:
         return "Flash the OpenHandScan firmware onto the control board (firmware/README.md)."
     if name == "imu":
         if "wiring" in d or "no imu" in d:
-            return ("Check the motion sensor's wiring to the control board (on a Pico: SDA to GP4, SCL to GP5, plus 3V3 "
-                    "and GND).")
+            return ("Check the motion sensor's wiring to the control board: SDA to pin 6 and SCL to pin 7 (GP4 and GP5 "
+                    "on a Pico), plus 3V3 and GND.")
         return ("Unplug the control board, plug it in again and run the self-test again; check the motion sensor's "
                 "wiring if it keeps failing.")
     if name == "imu rate":
@@ -114,7 +114,7 @@ def fix_for(name: str, status: str, detail: str = "") -> str | None:
                 "200–400 mm away. Never look into the beams.")
     if name == "trigger":
         return ("Run the self-test again and press the trigger when asked; if nothing registers, check the button "
-                "wiring (GP15 to GND).")
+                "wiring (pin 20, GP15 on a Pico, to GND).")
     if status == "INFO":
         return None
     return "Run the self-test again; if it keeps failing, please report it with the self-test's result."

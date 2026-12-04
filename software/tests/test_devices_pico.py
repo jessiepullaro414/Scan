@@ -478,6 +478,59 @@ def test_watchdog_turns_emitters_off_when_host_goes_silent(sim, caplog):
         assert sim.duties()[0] == 6553
 
 
+class LateEmitSim(SimPico):
+    """SimPico whose next ``OK EMIT`` reply, once armed, arrives ``late_s`` later (a PC stall, a USB hiccup)."""
+
+    def __init__(self, late_s: float) -> None:
+        self.late_s = late_s
+        self.armed = False
+        super().__init__()
+
+    def _device_write(self, s: str) -> None:
+        if self.armed and s.startswith("OK EMIT"):
+            self.armed = False
+            self.port.push(s.replace("\n", "\r\n").encode("ascii"), self.late_s)
+            return
+        super()._device_write(s)
+
+
+def test_a_late_emit_reply_is_not_taken_for_the_next_one():
+    """Review F2: the reply to an EMIT that timed out arrives while the next EMIT waits; the host must
+    keep the levels of the reply that matches the request, not the stale one."""
+    s = LateEmitSim(late_s=0.7)
+    try:
+        with Pico(PicoParams(timeout_s=0.5), transport=s.port) as pico:
+            t = time.perf_counter()
+            pico.set_emitters(10, 0, 0)
+            assert time.perf_counter() - t < 0.3  # a firmware that answers at once: no extra wait
+            pico.all_off()
+            s.armed = True
+            with pytest.raises(TimeoutError):
+                pico.set_emitters(0, 0, 0)  # still "OK EMIT 0 0 0" on its way
+            pico.set_emitters(60, 0, 0)
+            assert pico.channels == (60, 0, 0, 60, 0) and pico.emitters == (60, 0, 0)
+            assert s.duties()[0] == 60 * 65535 // 100
+            time.sleep(0.3)
+            assert pico.channels == (60, 0, 0, 60, 0)
+    finally:
+        s.close()
+
+
+def test_imu_read_failure_and_emitters_off_are_counted(sim):
+    """Review F1, the client's part: a firmware stop is counted with its reason and a failed motion
+    sensor read marks the sensor as stopped until it is started again."""
+    with Pico(PicoParams(), transport=sim.port) as pico:
+        pico.start_imu(104)
+        pico.set_emitters(30, 0, 0)
+        assert pico.firmware_stops == 0 and pico.firmware_stop_reason is None and not pico.imu_stopped
+        sim.port.push(b"E imu-read OSError: [Errno 5] EIO\r\nL emitters-off exception\r\n")
+        wait_until(lambda: pico.firmware_stops == 1, timeout=1.0)
+        assert pico.firmware_stop_reason == "exception" and pico.imu_stopped and pico.emitters == (0, 0, 0)
+        assert pico.stats["emitters_off"] == 1
+        pico.start_imu(104)
+        assert not pico.imu_stopped
+
+
 def test_disconnect_is_clean(sim, caplog):
     pico = Pico(PicoParams(), transport=sim.port)
     pico.open()

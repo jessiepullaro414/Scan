@@ -197,6 +197,125 @@ def test_trigger_short_and_long_presses(tmp_path, sim_rec):
         sp.close()
 
 
+def test_firmware_switching_off_by_itself_is_told_and_nothing_relights(tmp_path, sim_rec):
+    """Review F1: the firmware stops the motion sensor and switches every emitter off after a failed
+    sensor read (``E imu-read ...``, ``L emitters-off exception``). The app says so once, shows the
+    levels at 0, stops counting on the motion sensor, and never lights an emitter again by itself."""
+    sp = SimPico()
+    st, _ = _studio(tmp_path, sim_rec, pico=sp)
+    told: list[tuple[str, str]] = []
+    try:
+        st.connect("camera")
+        real_notify = st.devices._notify
+        st.devices._notify = lambda level, msg: (told.append((level, msg)), real_notify(level, msg))
+        st.set_emitters({"vertical": 50, "horizontal": 50, "dots": 50})
+        assert _last_emit(sp) == "EMIT 50 50 50" and st.devices.imu_available()
+        real_read = sp.imu.read_raw
+        calls = {"n": 0}
+
+        def failing_read():
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise OSError(5, "EIO")
+            return real_read()
+
+        sp.imu.read_raw = failing_read
+        _wait(lambda: [m for lv, m in told if lv == "warn"], timeout=2.0, what="a warning")
+        warns = [m for lv, m in told if lv == "warn"]
+        assert len(warns) == 1 and "lasers" in warns[0] and "motion sensor" in warns[0], warns
+        assert not st.devices.imu_available() and st.devices.state()["imu_stream"] is False
+        assert st.devices.emitter_levels() == {"vertical": 0.0, "horizontal": 0.0, "dots": 0.0}
+        time.sleep(0.5)
+        assert all(d == 0 for d in sp.duties()) and _last_emit(sp) == "EMIT 50 50 50"  # nothing switched back on
+        assert len([m for lv, m in told if lv == "warn"]) == 1  # one warning, not one per loop pass
+    finally:
+        st.shutdown()
+        sp.close()
+
+
+def test_port_in_use_by_another_program_is_said_so(tmp_path, sim_rec):
+    """Review F3: a port another program holds open (Thonny, a serial monitor) is not 'not found'."""
+    import serial
+
+    class BusyPico:
+        def open(self):
+            raise serial.SerialException("could not open port 'COM5': PermissionError(13, 'Access is denied.', None, 5)")
+
+        def close(self):
+            pass
+
+    st, _ = _studio(tmp_path, sim_rec, pico=None)
+    st.devices.pico_factory = lambda _cfg: BusyPico()
+    try:
+        code, dev = st.connect("camera")
+        assert code == 200 and dev["pico"]["connected"] is False
+        assert any("another program" in w for w in dev["warnings"]), dev["warnings"]
+        assert not any("was not found" in w for w in dev["warnings"]), dev["warnings"]
+        assert "another program" in dev["pico"]["error"]
+    finally:
+        st.shutdown()
+
+
+@pytest.mark.parametrize("text", [
+    "ClearCommError failed (PermissionError(13, 'Access is denied.', None, 5))",  # pulled out right after opening
+    "Pico write failed: WriteFile failed (PermissionError(13, 'Access is denied.', None, 5))",  # gone during HELLO
+])
+def test_a_board_lost_after_its_port_opened_is_still_not_found(tmp_path, sim_rec, text):
+    """Review 2 of F3: only a port that could not be opened is 'in use by another program'; a board that
+    goes away after its port opened keeps the old 'not found' words."""
+    import serial
+
+    class LostPico:
+        def open(self):
+            raise serial.SerialException(text)
+
+        def close(self):
+            pass
+
+    st, _ = _studio(tmp_path, sim_rec, pico=None)
+    st.devices.pico_factory = lambda _cfg: LostPico()
+    try:
+        code, dev = st.connect("camera")
+        assert code == 200 and dev["pico"]["connected"] is False
+        assert any("control board (Pico or ESP32) was not found" in w for w in dev["warnings"]), dev["warnings"]
+        assert not any("another program" in w for w in dev["warnings"]), dev["warnings"]
+    finally:
+        st.shutdown()
+
+
+def test_a_firmware_stop_during_the_connect_is_told(tmp_path, sim_rec):
+    """Review 2 of F1: a stop that lands after the board opened but before the app watches it is told once."""
+    sp = SimPico()
+    st, _ = _studio(tmp_path, sim_rec, pico=sp)
+    told: list[tuple[str, str]] = []
+
+    def factory(_cfg):
+        p = sp.pico()
+        real_open = p.open
+
+        def open_then_stop():
+            hello = real_open()
+            sp.port.push(b"L emitters-off watchdog\r\n")
+            _wait(lambda: p.firmware_stops == 1, timeout=2.0, what="the stop to arrive")
+            return hello
+
+        p.open = open_then_stop
+        return p
+
+    st.devices.pico_factory = factory
+    real_notify = st.devices._notify
+    st.devices._notify = lambda level, msg: (told.append((level, msg)), real_notify(level, msg))
+    try:
+        st.connect("camera")
+        _wait(lambda: [m for lv, m in told if lv == "warn"], timeout=2.0, what="a warning")
+        time.sleep(0.3)
+        warns = [m for lv, m in told if lv == "warn"]
+        assert len(warns) == 1 and "heard nothing from the PC" in warns[0], warns
+    finally:
+        st.shutdown()
+        sp.close()
+
+
 def test_replay_feed_tiles_loop_passes(sim_rec):
     reader = RecordingReader(sim_rec)
     times = reader.times()

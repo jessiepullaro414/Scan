@@ -739,7 +739,21 @@ class SetupManager:
             port = find_pico_port()
         except Exception as e:
             log.warning("looking for the Pico failed: %s", e)
-        port = port or hello_port
+        # the port Connect opens (Pico.open): the one set in the settings first (a board behind a USB-serial chip, an
+        # ESP32's CH343, is never found by itself), then the one found by itself
+        set_port = str(getattr(cfg.pico, "port", None) or "") or None
+        set_port_missing = False
+        if set_port is not None:
+            try:
+                from serial.tools import list_ports
+
+                there = {str(p.device).upper() for p in list_ports.comports()}
+                set_port_missing = set_port.upper() not in there
+                if set_port_missing and "/" in set_port:  # a link to the device (/dev/serial/by-id/...)
+                    set_port_missing = not Path(set_port).exists()
+            except Exception as e:  # cannot list the ports: take the setting as it is
+                log.warning("listing the serial ports failed: %s", e)
+        port = None if set_port_missing else (set_port or port or hello_port)
         notes = []
         if not cams:
             notes.append("No camera found: plug the scanner's USB cable into a USB 3 port on the PC and press Refresh. "
@@ -747,7 +761,10 @@ class SetupManager:
         elif not any(c["stereo_like"] for c in cams):
             notes.append("None of the cameras looks like the scanner's side-by-side cameras (2,560 × 800): check that the "
                          "scanner is plugged in, then pick it by its index.")
-        if port is None:
+        if set_port_missing:
+            notes.append(f"The control board's port set in the settings, {set_port}, is not there: plug the board in, or "
+                         "correct the port in the settings (or clear it, so that the app looks for the board by itself).")
+        elif port is None:
             notes.append("The control board (Pico or ESP32) was not found: connect its data USB cable (some cables only "
                          "charge) and flash the firmware (firmware/README.md).")
         return {"cameras": cams, "pico_port": port, "configured_index": int(cfg.camera.index),

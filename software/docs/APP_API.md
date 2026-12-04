@@ -403,7 +403,7 @@ Everything in the M2 section is implemented as written, with these clarification
 **Devices probe and camera settings**
 - The probe opens indices 0–7 with the configured `camera.backend` and reports each camera's default mode. `name` is only available on Linux.
 - The connected camera is never opened again. Its entry (`in_use: true`) comes from the running camera, with the side-by-side size.
-- `pico_port` falls back to the connected Pico's port.
+- `pico_port` is the port Connect will open: the port set in the settings (`pico.port`) when it exists, else the one found by itself, else the connected board's port. When the port set in the settings is not there, `pico_port` is null and `note` names it.
 - `POST /api/settings/camera` returns the same object as `GET /api/settings`.
 - `POST /api/settings/process` (added 2026-11-14) returns it too. `thin_walls` is the mesh model's short band behind the surface (`VALIDATION.md`, "A band that is short only behind the surface"): `"auto"` turns it on for scans without markers and leaves marker mode as it was, `"on"` and `"off"` force it. A job reads the setting when it starts, so a mesh that is being made is not affected. An engine without this route answers 404 or 405, and its `settings.process` has no `thin_walls`: the UI then hides the control.
   - Errors: 422 for any other value; 500 when the config file cannot be written.

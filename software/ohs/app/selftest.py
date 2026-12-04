@@ -161,8 +161,8 @@ class _SelfTest:
         status = "PASS" if fw == "ohs-fw" else "WARN"
         self.add("pico", status, f"firmware {fw} {ver} on {hello.get('port')}, motion sensor (IMU): {imu}")
         if not self.has_imu:
-            self.add("imu", "FAIL", "no motion sensor (IMU) found by the firmware (check the LSM6DSOX wiring: SDA GP4, SCL GP5, "
-                                    "3V3, GND)")
+            self.add("imu", "FAIL", "no motion sensor (IMU) found by the firmware (check the LSM6DSOX wiring: SDA pin 6 "
+                                    "(GP4 on a Pico), SCL pin 7 (GP5 on a Pico), 3V3, GND)")
 
     def measure(self) -> None:
         """Camera frames and the IMU stream, measured together for ``seconds``."""
@@ -342,7 +342,7 @@ class _SelfTest:
         elif seen:
             self.add("trigger", "WARN", f"only saw: {', '.join(seen)}")
         else:
-            self.add("trigger", "WARN", f"no press within {self.seconds:g} s (run again and press it; wiring GP15 to GND)")
+            self.add("trigger", "WARN", f"no press within {self.seconds:g} s (run again and press it; wiring pin 20 (GP15 on a Pico) to GND)")
 
     def close(self) -> None:
         if self.pico is not None:
