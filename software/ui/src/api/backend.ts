@@ -29,7 +29,7 @@ export const MOCK = detectMock();
  * `health`: the calibration's status the demo shows (`?health=check|recalibrate|cpu|old|failed`, mock/health.ts; else it follows the demo).
  * `computeOff`: the graphics card turned off (UX_PLAN R20): `?compute=settings` by the app's settings, `?compute=environment`
  * for this run from outside the app (else as `health`: `?health=cpu` is a computer without one). */
-export type MockOptions = { empty: boolean; fast: boolean; drift: boolean; nopico: boolean; lasers: 2 | 4; health: MockHealth; computeOff?: "settings" | "environment" | null };
+export type MockOptions = { empty: boolean; fast: boolean; drift: boolean; nopico: boolean; /** `?nolines=1`: the check measures no laser point (it ends "Cameras fine, lasers not checked") */ nolines?: boolean; lasers: 2 | 4; health: MockHealth; computeOff?: "settings" | "environment" | null };
 export type MockHealth = "check" | "recalibrate" | "cpu" | "old" | "failed" | null;
 const HEALTH_OPTIONS: MockHealth[] = ["check", "recalibrate", "cpu", "old", "failed"];
 
@@ -46,6 +46,7 @@ export function initBackend(): Promise<void> {
       fast: queryFlag("fast") === "1",
       drift: queryFlag("drift") === "1",
       nopico: queryFlag("nopico") === "1",
+      nolines: queryFlag("nolines") === "1",
       lasers: queryFlag("lasers") === "4" ? 4 : 2,
       health: HEALTH_OPTIONS.find((h) => h === queryFlag("health")) ?? null,
       computeOff: queryFlag("compute") === "settings" ? "settings" : queryFlag("compute") === "environment" ? "environment" : null,

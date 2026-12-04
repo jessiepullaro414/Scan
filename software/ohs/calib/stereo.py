@@ -41,6 +41,8 @@ log = logging.getLogger(__name__)
 COVERAGE_GRID = 8  # image coverage is measured on a COVERAGE_GRID x COVERAGE_GRID grid
 GOOD_RMS_PX = 0.5
 GOOD_COVERAGE = 0.6
+GOOD_VIEWS = 12  # "good" also needs this many views of both cameras ...
+GOOD_TILT_DEG = 20.0  # ... and a view tilted at least this much (flat views leave the focal length loose)
 MIN_VIEWS = 4  # absolute minimum per camera / for the stereo step (15-25 recommended)
 CORNER_OUTLIER_PX = 0.75  # corners with a larger reprojection error (and > 5 x median) are dropped
 _CRITERIA = (cv2.TERM_CRITERIA_COUNT + cv2.TERM_CRITERIA_EPS, 100, 1e-10)
@@ -175,7 +177,9 @@ def _stereo_step(
 
 
 def _verdict(rms: float, cov_l: float, cov_r: float, n_stereo: int, max_tilt: float) -> tuple[bool, str]:
-    ok = rms < GOOD_RMS_PX and cov_l > GOOD_COVERAGE and cov_r > GOOD_COVERAGE
+    # few or only flat views leave the focal length (the depth scale) loose even when they fit well
+    ok = (rms < GOOD_RMS_PX and cov_l > GOOD_COVERAGE and cov_r > GOOD_COVERAGE and n_stereo >= GOOD_VIEWS
+          and max_tilt >= GOOD_TILT_DEG)
     if ok:
         return True, "good"
     advice = []
@@ -191,9 +195,9 @@ def _verdict(rms: float, cov_l: float, cov_r: float, n_stereo: int, max_tilt: fl
                 f"corners cover only {cov:.0%} of the {name} image (want > {GOOD_COVERAGE:.0%}): add views with the "
                 "board near the image corners and edges"
             )
-    if n_stereo < 12:
+    if n_stereo < GOOD_VIEWS:
         advice.append(f"only {n_stereo} views of both cameras were used: capture 15-25 views")
-    if max_tilt < 20.0:
+    if max_tilt < GOOD_TILT_DEG:
         advice.append("the board was nearly fronto-parallel in all views: tilt it 20-45 deg in different directions")
     return False, "; ".join(advice)
 
@@ -260,6 +264,10 @@ def calibrate_stereo(
         obj, img1, img2, K1, D1, K2, D2, size, np.eye(3), np.zeros(3), cv2.CALIB_FIX_INTRINSIC
     )
     log.info("stereo (fixed intrinsics): rms %.3f px, |T| %.3f mm", rms_fixed, float(np.linalg.norm(T)))
+    if not (np.isfinite(rms_fixed) and np.all(np.isfinite(R)) and np.all(np.isfinite(T))):
+        # the joint refinement starts from it and is only kept when finite, so nothing usable is left
+        raise ValueError("the two cameras could not be worked out from these views (the solver gave invalid "
+                         "numbers): capture 15-25 sharp views with the board tilted in different directions")
     joint = _stereo_step(
         obj, img1, img2, K1, D1, K2, D2, size, R, T, cv2.CALIB_USE_INTRINSIC_GUESS | cv2.CALIB_USE_EXTRINSIC_GUESS
     )
@@ -365,7 +373,10 @@ def rectification_check(
     mean_abs = float(np.mean(np.abs(dv)))
     scale_err = float((np.median(scale_ratios) - 1.0) * 100.0) if scale_ratios else None
     ok = mean_abs < 0.3 and (scale_err is None or abs(scale_err) < 0.5)
-    if ok:
+    if ok and scale_err is None:
+        verdict = ("good, but the scale was not measured: no view showed enough board corners far enough apart "
+                   "in both pictures")
+    elif ok:
         verdict = "good"
     elif mean_abs >= 0.3:
         verdict = (f"left/right height mismatch {mean_abs:.2f} px is too large (want < 0.3 px): the cameras may have moved "

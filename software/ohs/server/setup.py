@@ -452,6 +452,10 @@ class SetupManager:
         elif t_check is not None and (t_saved is None or t_check >= t_saved):
             if last.get("ok"):
                 out.append(step("check", "done", f"Calibration verified, {ago(last['when'])}", last["when"]))
+            elif last.get("ok", False) is None:  # the cameras passed, the lasers were not checked: neither a pass nor a fail
+                out.append(step("check", "todo", f"The cameras were fine at the last check ({ago(last['when'])}), but the lasers "
+                                                 "were not checked: turn the lasers on, hold the board so each laser line crosses "
+                                                 "the white margin around the pattern, and run the check again", last["when"]))
             else:
                 out.append(step("check", "warn", f"The last check failed ({ago(last['when'])}): "
                                                  f"{last.get('verdict') or 'recalibrate'}", last["when"]))
@@ -498,10 +502,11 @@ class SetupManager:
         self.store.update("sim" if source == "sim" else "device", launch_check=lc, launch_source=str(source))
         self.publish()
 
-    def record_last_check(self, target: str, ok: bool, verdict: str, parts: list[str] | None = None) -> None:
+    def record_last_check(self, target: str, ok: bool | None, verdict: str, parts: list[str] | None = None) -> None:
         """The 2-minute check's result; ``parts``: the parts it found off (cameras, lasers, imu), for the
-        calibration's status to name (kept only when given)."""
-        last: dict[str, Any] = {"when": now_iso(), "ok": bool(ok), "verdict": str(verdict)}
+        calibration's status to name (kept only when given). ``ok`` None: the cameras passed and the lasers were
+        not checked (neither a pass nor a fail)."""
+        last: dict[str, Any] = {"when": now_iso(), "ok": None if ok is None else bool(ok), "verdict": str(verdict)}
         if parts is not None:
             last["parts"] = [str(p) for p in parts]
         self.store.update(target, last_check=last)

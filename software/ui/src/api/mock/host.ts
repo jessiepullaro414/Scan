@@ -62,6 +62,8 @@ export interface MockHost {
   readonly fast: boolean;
   /** `?drift=1`: the launch check after a connect finds drift. */
   readonly drift: boolean;
+  /** `?nolines=1`: the calibration check measures no laser point (the lasers are off or out of view). */
+  readonly nolines?: boolean;
   /** `?health=…`: the calibration's status the demo shows (mock/health.ts); null: it follows the demo. */
   readonly health: MockHealth;
   send(msg: Record<string, unknown>): void;

@@ -342,6 +342,23 @@ def test_the_age_of_the_last_board_check():
     assert health.status(now=NOW)["state"] == "valid"
 
 
+def test_a_check_that_could_not_look_at_the_lasers():
+    """F5 (fix1): a check whose cameras passed but whose lasers were not checked (ok None, no part
+    found off) is neither a pass nor a fail: no "Recalibration required", the calibration's age is
+    not reset, and its cameras' answer still answers a start-up warning before it."""
+    days = health.BOARD_CHECK_MAX_AGE_DAYS
+    saved = (NOW - timedelta(days=days + 5)).isoformat()
+    not_checked = {"when": (NOW - timedelta(hours=1)).isoformat(), "ok": None, "parts": [],
+                   "verdict": "The cameras are fine, but the lasers were not checked."}
+    st = run(saved=saved, last_check=not_checked)
+    assert st["state"] == "check" and "since it was saved" in st["reason"], st  # the age stays
+    assert all(r["state"] != "recalibrate" for r in st["reasons"]), st["reasons"]
+    lc = {"state": "ok", "dv_px": 0.41, "matches": 300, "message": "x", "when": (NOW - timedelta(hours=3)).isoformat()}
+    st = run(saved=(NOW - timedelta(days=1)).isoformat(), launch_check=lc, last_check=not_checked)
+    assert st["state"] == "valid", st  # the cameras passed after the start-up warning
+    assert st["parts"]["cameras"] == "valid" and st["parts"]["lasers"] is None
+
+
 def test_a_passed_board_check_answers_the_row_error_check_before_it():
     chk = FAULTS["camera_pitch 0.02 s0"][0]
     passed = {"when": (NOW - timedelta(days=1, hours=12)).isoformat(), "ok": True, "verdict": "ok"}

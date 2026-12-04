@@ -28,6 +28,7 @@ import { HttpError, json, nowIso, type MockHost } from "./host";
 import { mockLaserNames } from "./calib";
 import { mockSetupHealth } from "./health";
 import { printCheckVerdict } from "./engineWords";
+import { checkOutcome, checkStepLasersNotChecked } from "../../lib/calibWords";
 import { laserFamily, laserWords } from "../../lib/laserSet";
 
 type TargetData = {
@@ -41,7 +42,7 @@ type TargetData = {
   planes: string[];
   selftest: SelfTestResult | null;
   printCheck: PrintCheck | null;
-  lastCheck: { when: string; ok: boolean; verdict: string } | null;
+  lastCheck: { when: string; ok: boolean | null; verdict: string } | null;
   dismissed: boolean;
 };
 
@@ -234,9 +235,11 @@ export class MockSetup {
     const lc = this.lastCheckOf(d);
     out.push(
       lc
-        ? lc.ok
+        ? checkOutcome(lc.ok) === "passed"
           ? step("check", "done", `Calibration verified, ${ago(lc.when)}`, lc.when)
-          : step("check", "warn", `The last check failed (${ago(lc.when)}): ${lc.verdict || "recalibrate"}`, lc.when)
+          : checkOutcome(lc.ok) === "lasers_not_checked"
+            ? step("check", "todo", checkStepLasersNotChecked(ago(lc.when)), lc.when)
+            : step("check", "warn", `The last check failed (${ago(lc.when)}): ${lc.verdict || "recalibrate"}`, lc.when)
         : step("check", "todo", ps ? "Run the calibration check (2 minutes)" : "Check the calibration once it is done (2 minutes)"),
     );
     return out;
@@ -722,7 +725,7 @@ export class MockSetup {
   recordCheck(result: CalibResult) {
     const d = this.data();
     d.lastCheck = { when: nowIso(), ok: result.ok, verdict: result.headline };
-    if (result.ok && this.launch?.state === "drift") {
+    if (result.ok === true && this.launch?.state === "drift") {
       this.launch = { ...this.launch, state: "ok", message: null };
       this.host.patchDevice({ launch_check: this.launch, warnings: [] });
     }

@@ -66,6 +66,19 @@ def test_shifted_principal_point_is_drift(scan):
     assert res["state"] == "ok" and 0.15 < res["dv_px"] < 0.45, res
 
 
+def test_from_launch_limit_the_message_does_not_say_valid(scan):
+    """F6: from 0.3 px (health.LAUNCH_CHECK_PX, "Check recommended") the start-up message must not
+    call the calibration valid; below it, it still does."""
+    from ohs.calib.health import LAUNCH_CHECK_PX
+
+    frames, st = scan
+    K2 = st.K2.copy()
+    K2[1, 2] = st.K2[1, 2] + 0.45
+    res = drift_check(frames, rebuilt(st, K2=K2))
+    assert res["state"] == "ok" and LAUNCH_CHECK_PX <= res["dv_px"] <= 0.6, res
+    assert "valid" not in res["message"] and "Run the calibration check" in res["message"], res["message"]
+
+
 def test_no_texture_is_unknown(scan):
     _, st = scan
     rng = np.random.default_rng(0)

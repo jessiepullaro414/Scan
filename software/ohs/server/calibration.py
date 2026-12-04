@@ -1445,7 +1445,7 @@ class CalibrationManager:
             s.finish_solve(res, full, value)
             if kind == "check":
                 parts = calib_results.check_failed_parts(report if isinstance(report, dict) else {}, bool(s.sim))
-                st.setup.record_last_check(s.target, bool(res["ok"]), res["verdict"], parts=parts)
+                st.setup.record_last_check(s.target, res["ok"], res["verdict"], parts=parts)
                 safe_call("publishing the setup", st.setup.publish)
             if res["grade"] == "failed":
                 raise ApiError(422, f"{res['headline']}: {res['verdict']}",
@@ -1552,4 +1552,9 @@ class CalibrationManager:
                     kept = existing is not None and name in existing.lasers
                     notes.append(f"The {guide.line_label(name)} laser could not be calibrated from these views: "
                                  + ("its previous calibration was kept." if kept else "it is still missing."))
+            if lines and existing is not None:  # capture.merge_calibration drops them
+                for name in existing.lasers:
+                    if name not in tuple(lines):
+                        notes.append(f"The {calib_results._label(name)} laser is no longer in the laser settings, so its old "
+                                     "calibration was removed.")
         return notes

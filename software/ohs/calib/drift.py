@@ -33,6 +33,7 @@ from typing import Sequence
 import cv2
 import numpy as np
 
+from ohs.calib.health import LAUNCH_CHECK_PX
 from ohs.types import StereoCalibration, StereoFrame
 from ohs.vision.rectify import Rectifier
 
@@ -179,6 +180,10 @@ def drift_check(frames: Sequence[StereoFrame], stereo: StereoCalibration, *, sca
         out["state"] = "drift"
         out["message"] = (f"Left/right height mismatch {_px(med)} px: the calibration may have drifted (a knock "
                           "or a temperature change). Run the calibration check.")
+    elif med >= LAUNCH_CHECK_PX:  # the calibration's status says "Check recommended" from here
+        out["state"] = "ok"
+        out["message"] = (f"Left/right height mismatch {_px(med)} px: the cameras may have moved a little. Run the "
+                          "calibration check.")
     else:
         out["state"] = "ok"
         out["message"] = f"Left/right height mismatch {_px(med)} px: the calibration is valid."

@@ -38,7 +38,7 @@ The app warns, it does not block: a warning tells you what may be wrong and lets
 
 | What you see | What it usually means | What to do |
 |---|---|---|
-| A new calibration is worse than the one before | The app keeps one backup of the previous calibration file. | [Go back to the previous calibration](setup.md#go-back-to-the-previous-calibration) |
+| A new calibration is worse than the one before | The app keeps the previous calibration file as `calibration.json.bak` and a dated copy of every file a save replaces. | [Go back to the previous calibration](setup.md#go-back-to-the-previous-calibration) |
 | A calibration result that is not good | Too few views, views too alike, or a print of the wrong size. | [Read a calibration result](setup.md#read-a-calibration-result) |
 | The app says the calibration needs a check after you connect | The cameras seem to have moved since the calibration (a knock, heat). | [The calibration status after connecting](setup.md#the-calibration-status-after-connecting), then [Step 7: Calibration check](setup.md#step-7-calibration-check) |
 | **Show the board to the camera** stays on the capture screen | No board is found in the picture. | [The capture screen](setup.md#the-capture-screen) |

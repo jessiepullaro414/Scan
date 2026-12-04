@@ -100,7 +100,7 @@ export function mockSetupHealth(opts: {
   stereo: boolean;
   option: MockHealthOption;
   launch: LaunchCheck | null;
-  lastCheck: { when: string; ok: boolean; verdict: string } | null;
+  lastCheck: { when: string; ok: boolean | null; verdict: string } | null;
 }): CalibHealth | null {
   if (!opts.stereo) return null;
   const findings: Finding[] = [];
@@ -108,7 +108,8 @@ export function mockSetupHealth(opts: {
   const scans = { used: 0, window: 3, agree: 2 };
   let note: string | null = null;
   const lc = opts.lastCheck;
-  if (lc && !lc.ok)
+  // a check with ok null (the lasers were not checked) is neither a failure nor a pass: no finding
+  if (lc && lc.ok === false)
     findings.push({ state: "recalibrate", source: "board_check", part: null, kind: "board_check_failed", value: null, then: null,
       reason: `${W.boardFailed}${ago(lc.when)}): ${lc.verdict.replace(/\.$/, "")}.`,
       action: act("check", W.boardAgain) });
@@ -143,7 +144,7 @@ export function mockSetupHealth(opts: {
   const evidence: string[] = [];
   if (opts.launch?.state === "ok") evidence.push(`${W.startUp}${ago(opts.launch.when)})`);
   if (scans.used) evidence.push(`the last ${scans.used} scans`);
-  if (lc?.ok) evidence.push(`${W.calibCheck}${ago(lc.when)})`);
+  if (lc?.ok === true) evidence.push(`${W.calibCheck}${ago(lc.when)})`);
   if (evidence.length && parts.cameras === null) parts.cameras = "valid";
   const list = evidence.length > 1 ? `${evidence.slice(0, -1).join(", ")} and ${evidence[evidence.length - 1]}` : evidence[0];
   const judged = (Object.keys(parts) as HealthPart[]).filter((p) => parts[p] !== null || findings.some((f) => f.part === p));

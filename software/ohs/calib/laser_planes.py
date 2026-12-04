@@ -133,6 +133,9 @@ CHECK_INLIER_MM = 1.0
 # merge into one stripe whose centre lies between them, which the extraction cannot always drop
 # (it drops lines closer than 10 px only once it has seen them apart).
 FAMILY_CLEAR_MM = 2.0
+# one laser at a time: two planes of a family closer than FAMILY_CLEAR_MM over these depths (mm) are
+# the same sheet seen twice (a frame showed another laser than the one it was kept for)
+COINCIDE_RANGE_MM = (150.0, 450.0)
 
 
 @dataclass
@@ -473,6 +476,8 @@ def fit_laser_planes(
                     # a laser of the family under another name: the family's pixels are its line
                     per_obs = [(i, family_points(observations[i], K, fam, region)) for i in use]
                 group[name] = _fit_one(name, per_obs, observations, ransac_thresh_mm)
+            if lit_each:
+                _refuse_coinciding(fam, group)
             if fam in LINE_NAMES:
                 report["families"][fam] = {"names": list(fam_names),
                                            "planes_found": int(sum(pl is not None for pl, _ in group.values()))}
@@ -495,6 +500,42 @@ def fit_laser_planes(
                  name, *plane.normal, plane.d, plane.rms, plane.n_points, entry["n_observations"])
     report["ok"] = len(planes) == len(names)
     return planes, report
+
+
+def _sheet_gap_mm(a: LaserPlane, b: LaserPlane, fam: str) -> float:
+    """Largest distance (mm) from points of sheet ``a`` to sheet ``b`` over the working range
+    (:data:`COINCIDE_RANGE_MM` deep, 150 mm either side of the cameras' axis)."""
+    k = 0 if fam == "vertical" else 1  # the coordinate the family's sheet is solved for
+    na, da = np.asarray(a.normal, np.float64), float(a.d)
+    if abs(na[k]) < 1e-9:
+        return math.inf
+    gap = 0.0
+    for s in (-150.0, 150.0):
+        for z in COINCIDE_RANGE_MM:
+            P = np.array([0.0, 0.0, z])
+            P[1 - k] = s
+            P[k] = -(na @ P + da) / na[k]  # P[k] was 0, so na @ P is the rest of the plane equation
+            gap = max(gap, abs(float(np.asarray(b.normal, np.float64) @ P + b.d)))
+    return gap
+
+
+def _refuse_coinciding(fam: str, group: dict[str, tuple[LaserPlane | None, dict]]) -> None:
+    """One laser at a time: two planes of a family that nearly coincide mean a frame showed another
+    laser than the one it was kept for (the lasers switched later than the frame); neither is kept."""
+    names = [n for n, (pl, _) in group.items() if pl is not None]
+    bad: set[str] = set()
+    for i, a in enumerate(names):
+        for b in names[i + 1:]:
+            if _sheet_gap_mm(group[a][0], group[b][0], fam) < FAMILY_CLEAR_MM:
+                bad.update((a, b))
+    for name in names:
+        if name in bad:
+            other = " and the ".join(n for n in names if n in bad and n != name)
+            entry = group[name][1]
+            entry.update(ok=False, reason=(f"the {name} and the {other} planes came out the same: a picture kept for "
+                                           "one laser showed another, so neither plane can be trusted. Hold the board "
+                                           "still while the lasers take turns and calibrate again."))
+            group[name] = (None, entry)
 
 
 def _fit_family(fam: str, names: Sequence[str], observations: Sequence[LaserBoardObservation], K: np.ndarray,

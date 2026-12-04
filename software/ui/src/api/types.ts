@@ -383,7 +383,7 @@ export type SetupState = {
   print_check: PrintCheck | null; // null for the sim target (its board is virtual and exact)
   board: BoardInfo;
   launch_check: LaunchCheck | null;
-  last_check: { when: string; ok: boolean; verdict: string; parts?: HealthPart[] } | null;
+  last_check: { when: string; ok: boolean | null; verdict: string; parts?: HealthPart[] } | null;
   /** H3: the calibration's status (null without a calibration; absent from an older engine). It warns, never blocks. */
   calibration_health?: CalibHealth | null;
 };
@@ -505,7 +505,7 @@ export type CalibGrade = "excellent" | "good" | "usable" | "poor" | "failed";
 
 export type CalibResult = {
   kind: CalibKind;
-  ok: boolean;
+  ok: boolean | null; // a check only: null = the cameras passed and the lasers were not checked (neither a pass nor a failure)
   grade: CalibGrade;
   headline: string; // e.g. "Excellent stereo calibration"
   verdict: string; // one or two plain sentences: what happened and what it means

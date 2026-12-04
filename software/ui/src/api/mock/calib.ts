@@ -65,7 +65,7 @@ import { rng } from "./geom";
 import { HttpError, json, nowIso, uid, type MockHost } from "./host";
 import type { MockSetup } from "./setup";
 import { TWO_LASERS, laserFamilies, laserWords, type LaserFamily } from "../../lib/laserSet";
-import { CALIB_VERDICT, CHECK_HEADLINE_FAILED, CHECK_STATE } from "../../lib/calibWords"; // U10 / U31: the server's words
+import { CALIB_VERDICT, CHECK_ADVICE_LASERS_NOT_CHECKED, CHECK_HEADLINE_FAILED, CHECK_HEADLINE_LASERS_NOT_CHECKED, CHECK_STATE } from "../../lib/calibWords"; // U10 / U31: the server's words
 
 const FAMS = ["vertical", "horizontal"] as const;
 /**
@@ -509,7 +509,7 @@ export class MockCalib {
     const r = s.result;
     if (r.kind === "check") throw new HttpError(409, "A check only reports: there's nothing to save", "Its verdict is kept in Setup.");
     if (!r.can_save) throw new HttpError(409, "This calibration failed: there's nothing to save", "Add views and calibrate again.");
-    if (!r.ok && !force) throw new HttpError(409, "This calibration is below the quality bar", "Save it anyway (force), or add views and calibrate again.");
+    if (r.ok !== true && !force) throw new HttpError(409, "This calibration is below the quality bar", "Save it anyway (force), or add views and calibrate again.");
     const saved = this.setup.recordSave(r.kind, r, s.id);
     this.endSession();
     this.setSession({ state: "saved", saved });
@@ -1432,6 +1432,25 @@ export class MockCalib {
     const dl = drift ? 0.31 : 0.035 + r() * 0.02;
     const ok = dv < 0.6;
     const grade: CalibGrade = dv < 0.3 ? "excellent" : dv < 0.6 ? "good" : "poor";
+    if (ok && lasers && this.host.nolines) {
+      // the cameras passed, no laser point was measured: neither a pass nor a failure (the server's third outcome)
+      return {
+        ok: null,
+        grade: "usable",
+        headline: CHECK_HEADLINE_LASERS_NOT_CHECKED,
+        verdict: `The cameras passed the check: left and right match in height to ${dv.toFixed(2)} px. The lasers were not checked: no laser line was seen on the board's white margin.`,
+        metrics: [
+          { label: "Left/right height mismatch", value: `${dv.toFixed(2)} px (want < 0.3 px)`, ok: true, help: "The same board corner must sit at the same height in the left and the right picture." },
+          { label: "Lasers", value: "not checked", ok: null, help: "No laser line was seen on the board's white margin." },
+          { label: "Views", value: `${n} (aim for 3–5)`, ok: n >= 3 ? true : null, help: "Views at different distances make the check more reliable." },
+        ],
+        advice: [{ text: CHECK_ADVICE_LASERS_NOT_CHECKED, action: "add_views" }],
+        per_view: this.recs.map((rec) => ({ index: rec.view.index, error_px: r2(dv * (0.8 + r() * 0.4)), bad: false })),
+        sim_truth: null,
+        can_save: false,
+        report_url: "/api/calibration/report.json",
+      };
+    }
     return {
       ok,
       grade,

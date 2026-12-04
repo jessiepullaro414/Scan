@@ -1049,3 +1049,118 @@ def test_four_laser_calibration_on_the_simulator(tmp_path, demo_dir):
         _ok(_post(url, "/api/calibration/cancel"))
         # how long the server's event loop took to answer a ping, over the whole test (views, solve, save)
         print(f"WS_RTT four_lasers max_ms={1000 * ws.max_rtt:.0f} pings={len(ws.rtts)} dropped={ws.dropped}")
+
+
+# --------------------------------------------------------------------------- review guards (fix1)
+def _stereo_rep(**changes) -> dict:
+    rep = {"rms": 0.21, "coverage_left": 0.8, "coverage_right": 0.75, "views_used": 16, "views_total": 16,
+           "views_rejected": [], "max_tilt_deg": 38.0, "baseline_mm": 60.0,
+           "rectification_check": {"mean_abs_dv_px": 0.25, "scale_error_pct": 0.05},
+           "frame_indices": list(range(16)), "per_view_errors": [{"pair": k, "left": 0.2, "right": 0.2} for k in range(16)]}
+    rep.update(changes)
+    return rep
+
+
+def test_stereo_good_needs_enough_views_and_a_tilted_view():
+    """F1: few views or no tilted view is at most "usable", whatever the error and coverage."""
+    from ohs.server import calib_results as cr
+    from ohs.types import StereoCalibration
+
+    K = np.array([[720.0, 0, 639.5], [0, 720.0, 399.5], [0, 0, 1]])
+    st = StereoCalibration.build((1280, 800), K, np.zeros(5), K, np.zeros(5), np.eye(3), np.array([-60.0, 0, 0]))
+    r = cr.build_result("stereo", st, _stereo_rep(), view_ids=range(16))
+    assert r["grade"] == "good" and r["ok"], r  # dv 0.25 px: good, not excellent
+    for changes in ({"max_tilt_deg": 8.0, "views_used": 6}, {"max_tilt_deg": 8.0}, {"views_used": 10}):
+        r = cr.build_result("stereo", st, _stereo_rep(**changes), view_ids=range(16))
+        assert r["grade"] == "usable" and not r["ok"] and r["can_save"], (changes, r["grade"])
+        assert any(a["action"] == "add_views" for a in r["advice"]), r["advice"]
+
+
+def test_usable_only_for_views_or_tilt_leads_with_that_advice():
+    """F1 wording: a result that is usable only for its view count or tilt says that first, not
+    "Drop the worst views"."""
+    from ohs.server import calib_results as cr
+    from ohs.types import StereoCalibration
+
+    K = np.array([[720.0, 0, 639.5], [0, 720.0, 399.5], [0, 0, 1]])
+    st = StereoCalibration.build((1280, 800), K, np.zeros(5), K, np.zeros(5), np.eye(3), np.array([-60.0, 0, 0]))
+    errors = [{"pair": k, "left": 0.2, "right": 0.22} for k in range(15)] + [{"pair": 15, "left": 0.9, "right": 0.7}]
+    for changes, words in (({"max_tilt_deg": 8.0}, "tilted"), ({"views_used": 10}, "Add views")):
+        r = cr.build_result("stereo", st, _stereo_rep(per_view_errors=errors, **changes), view_ids=range(16))
+        assert r["grade"] == "usable" and any(a["action"] == "remove_bad_views" for a in r["advice"]), r["advice"]
+        lead = r["verdict"].split(". ", 1)[1]
+        assert lead.startswith(words) or words in lead.split(".")[0], r["verdict"]
+        assert "Drop" not in r["verdict"], r["verdict"]
+
+
+def test_check_with_lasers_not_checked():
+    """F5: the cameras passed and the lasers were not checked (ok None): the result says so in plain
+    words, with the advice to switch the lasers on and run the check again; not a failed check."""
+    from ohs.server import calib_results as cr
+
+    why = ("the cameras are fine, but the lasers were not checked: no laser line was seen on the board's white "
+           "margin. Turn the lasers on, hold the board so each line crosses the white margin and run the check again")
+    chk = {"ok": None, "verdict": why,
+           "stereo": {"ok": True, "mean_abs_dv_px": 0.05, "scale_error_pct": 0.02},
+           "lasers": {"ok": None, "not_checked": True, "verdict": why},
+           "imu": {"ok": None, "verdict": "no motion sensor calibration or no motion sensor samples"}}
+    for sim in (False, True):
+        r = cr.build_result("check", None, chk, sim=sim)
+        assert r["ok"] is None and r["grade"] not in ("poor", "failed") and r["can_save"] is False, r
+        assert r["headline"] != "The calibration needs attention" and "not checked" in r["headline"], r["headline"]
+        assert "cameras" in r["verdict"] and "not checked" in r["verdict"], r["verdict"]
+        assert any("lasers on" in a["text"] and "check again" in a["text"] for a in r["advice"]), r["advice"]
+        assert cr.check_failed_parts(chk, sim) == []
+    failed = dict(chk, ok=False, stereo={"ok": False, "mean_abs_dv_px": 0.81, "scale_error_pct": 0.1})
+    assert cr.build_result("check", None, failed)["ok"] is False
+
+
+def test_a_failed_dated_copy_does_not_stop_the_save(tmp_path, monkeypatch):
+    """F2: when the dated copy cannot be written (a full disk), the save goes on as before it existed:
+    the new file and .bak are written, and no partial dated copy is left."""
+    import shutil
+
+    from ohs.app import capture
+    from ohs.sim.nominal import nominal_calibration
+    from ohs.types import ScannerCalibration
+
+    path = tmp_path / "calibration.json"
+    st = nominal_calibration((640, 400)).stereo
+    a, _ = capture.merge_calibration(None, "stereo", st)
+    b, _ = capture.merge_calibration(None, "stereo", st)
+    capture.save_calibration(a, path)
+    real = shutil.copy2
+
+    def full_disk(src, dst, *args, **kw):
+        if str(dst).endswith(".bak") and not str(dst).endswith(".json.bak"):
+            Path(dst).write_bytes(b"{partial")
+            raise OSError(28, "No space left on device")
+        return real(src, dst, *args, **kw)
+
+    monkeypatch.setattr(capture.shutil, "copy2", full_disk)
+    assert capture.save_calibration(b, path) == path.with_name("calibration.json.bak")
+    assert ScannerCalibration.load(path).id == b.id
+    assert ScannerCalibration.load(path.with_name("calibration.json.bak")).id == a.id
+    assert sorted(f.name for f in tmp_path.iterdir()) == ["calibration.json", "calibration.json.bak"]
+
+
+def test_saving_keeps_every_earlier_calibration(tmp_path):
+    """F2: after three saves the first calibration is still on disk (a dated copy ending in .bak),
+    calibration.json.bak is the one before, and no other file in the folder ends in .json."""
+    from ohs.app import capture
+    from ohs.sim.nominal import nominal_calibration
+    from ohs.types import ScannerCalibration
+
+    path = tmp_path / "device" / "calibration.json"
+    st = nominal_calibration((640, 400)).stereo
+    ids = []
+    for _ in range(3):
+        cal, _notes = capture.merge_calibration(None, "stereo", st)
+        assert capture.save_calibration(cal, path) == (None if not ids else path.with_name("calibration.json.bak"))
+        ids.append(cal.id)
+    assert ScannerCalibration.load(path).id == ids[2]
+    assert ScannerCalibration.load(path.with_name("calibration.json.bak")).id == ids[1]
+    kept = {ScannerCalibration.load(f).id for f in path.parent.iterdir() if f.name != path.name}
+    assert set(ids[:2]) <= kept, kept
+    assert [f.name for f in path.parent.glob("*.json")] == ["calibration.json"]
+    assert all(f.name.endswith(".bak") for f in path.parent.iterdir() if f.name != path.name)

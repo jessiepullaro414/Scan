@@ -186,7 +186,7 @@ Some of these are described on their own pages: [setup.md](setup.md), [scanning.
 | Projects: one folder per project, with its scans and results | `~/OpenHandScan/projects` | `paths.projects_dir` |
 | Deleted projects and scans (the trash) | `.trash` in the projects folder | |
 | The settings file | `~/.ohs/config.toml` | `--config` or the `OHS_CONFIG` environment variable |
-| The calibration of the scanner | `~/.ohs/calibration.json`, the previous version as `calibration.json.bak` | `paths.calibration` |
+| The calibration of the scanner | `~/.ohs/calibration.json`, the previous version as `calibration.json.bak`, and a dated copy of every replaced file as `calibration.json.<time>.bak` (never deleted) | `paths.calibration` |
 | The app's own data: the wizard's state, the simulator's calibration sandbox, presets | `~/.ohs/studio` | `paths.data_dir` |
 | The app's log | `logs/studio.log` in the app's data folder | |
 | The printables (board, tags, mask) | `~/OpenHandScan/printables` | `paths.printables_dir` |

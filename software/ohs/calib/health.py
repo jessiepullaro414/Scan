@@ -107,6 +107,8 @@ never blocks a scan. The rules, in the order they are applied:
    2-minute check after it that found the rows in order answers it.
 4. **The last 2-minute check**, if it ran after the last save: failed is "Recalibration required"
    for the parts it failed (``last_check["parts"]``; unknown for a check from before that key).
+   A check with ``ok`` None (the cameras passed, the lasers were not checked) is neither: it finds
+   nothing and does not reset the age, but its cameras' rows count as in order.
    Its age: when neither it nor a calibration step happened in :data:`BOARD_CHECK_MAX_AGE_DAYS`
    days, "Check recommended" for the calibration as a whole.
 5. **The worst wins**: Recalibration required over Check recommended over Valid; on a tie the
@@ -528,6 +530,10 @@ def _board_findings(last: dict | None, saved: datetime | None, now: datetime,
     current = when is not None and (saved is None or when >= saved)
     passed = when if current and last.get("ok") else None
     rows_ok = passed
+    if current and last.get("ok") is None and isinstance(last.get("parts"), list) and "cameras" not in last["parts"]:
+        # a check that could not look at every part (the lasers were not checked): neither a pass (its
+        # age is not reset) nor a fail, but its cameras' rows were in order
+        rows_ok = when
     if current and last.get("ok") is False:
         parts = [p for p in (last.get("parts") or []) if p in PARTS]
         if isinstance(last.get("parts"), list) and "cameras" not in parts:

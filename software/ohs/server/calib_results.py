@@ -215,7 +215,9 @@ def _stereo(value: Any, report: dict, view_ids: Sequence[int], truth: tuple | No
     if rms < 0.3 and cov > 0.6 and dv is not None and dv < 0.2 and (scale is None or abs(scale) < 0.3) \
             and used >= 12 and tilt >= 20.0:
         grade = "excellent"
-    elif rms < 0.5 and cov > 0.6 and rect_ok:
+    elif rms < 0.5 and cov > 0.6 and rect_ok and used >= 12 and tilt >= 20.0:
+        # few or only flat views fit their own corners well but leave the focal length (the depth
+        # scale) loose, and the rectification check on the same views cannot see it
         grade = "good"
     elif rms < 1.0 and cov > 0.4 and (dv is None or dv < 0.5):
         grade = "usable"
@@ -243,8 +245,11 @@ def _stereo(value: Any, report: dict, view_ids: Sequence[int], truth: tuple | No
                       "Good: no step needs redoing."))  # no accuracy is promised until measured (UX_PLAN U10)
     elif grade == "usable":
         headline = "Usable camera calibration"
-        verdict = (f"It works ({rms:.2f} px from {used} views), but scans will be less accurate than they could be. "
-                   + (adv[0]["text"] if adv else "Add a few more varied views."))
+        lead = adv[0]["text"] if adv else "Add a few more varied views."
+        if rms < 0.5 and cov > 0.6 and rect_ok:  # usable only for the views or the tilt: that comes first
+            lead = next(a["text"] for a in adv if a["action"] == "add_views" and ("tilted" in a["text"]
+                                                                                   or "were used" in a["text"]))
+        verdict = f"It works ({rms:.2f} px from {used} views), but scans will be less accurate than they could be. " + lead
     else:
         headline = "Poor camera calibration"
         verdict = (f"The error is {rms:.2f} px from {used} views"
@@ -503,7 +508,9 @@ def _check(report: dict, truth: tuple | None, sim: bool = False) -> dict:
         # assumes a still board: on the simulator it must not decide the check
         imu = {"ok": None, "verdict": "not checked on the simulator (its check moves the board, not the scanner)"}
         report = dict(report, imu=imu, ok=bool(st.get("ok")) and la.get("ok") is not False)
-        if report["ok"]:
+        if report["ok"] and la.get("not_checked"):
+            report["ok"] = None  # the lasers were not checked (below)
+        elif report["ok"]:
             report["verdict"] = "good"
     dv, scale = _num(st.get("mean_abs_dv_px")), _num(st.get("scale_error_pct"))
     metrics = [
@@ -540,9 +547,21 @@ def _check(report: dict, truth: tuple | None, sim: bool = False) -> dict:
         adv.insert(0, advice("Recalibrate the cameras (step 4): they may have moved.", "recalibrate_stereo"))
         if scale is not None and abs(scale) >= 0.5 and (dv is None or dv < 0.3):
             adv.append(advice("Check the printed 100 mm bar: the board size is off.", "check_board"))
+    if report.get("ok") is None and la.get("not_checked") and st.get("ok"):
+        # the cameras passed, the lasers were not checked: neither a pass nor a fail
+        adv.insert(0, advice("Turn the lasers on, hold the board so each laser line crosses the white margin "
+                             "around the pattern, and run the check again.", "add_views"))
+        why = plain_error(la.get("verdict") or "no laser line was seen")
+        verdict = ("The cameras passed the check" + (f": left and right match in height to {dv:.2f} px" if dv is not None
+                                                     else "")
+                   + ". The lasers were not checked: " + why[:1].lower() + why[1:] + ".")
+        r = _result("check", "usable", "Cameras fine, lasers not checked", verdict, metrics, adv, [], truth)
+        r["ok"] = None
+        r["can_save"] = False
+        return r
     ok = bool(report.get("ok"))
     if ok:
-        wide = (dv is None or dv < 0.15) and all(m < 0.2 for m in meds)
+        wide =(dv is None or dv < 0.15) and all(m < 0.2 for m in meds)
         grade = "excellent" if wide else "good"
         headline = "Calibration valid"
         verdict = ("The check passed" + (f": left and right match in height to {dv:.2f} px" if dv is not None else "")

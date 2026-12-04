@@ -183,12 +183,12 @@ type SetupState = {
   calibration: { path: string; exists: boolean; modified: string | null; image_size: [number, number] | null;
                  baseline_mm: number | null; stereo: boolean; lasers: string[]; imu: boolean;
                  parts: { stereo: PartInfo | null; lasers: PartInfo | null; imu: PartInfo | null };
-                 backup: string | null };            // the previous version (calibration.json.bak), if any
+                 backup: string | null };            // the previous version (calibration.json.bak), if any; a dated copy is kept too (see Saving, below)
   selftest: SelfTestResult | null;                    // the last self-test for this target
   print_check: PrintCheck | null;                     // null for the sim target (its board is virtual and exact)
   board: BoardInfo;
   launch_check: LaunchCheck | null;
-  last_check: { when: string; ok: boolean; verdict: string;
+  last_check: { when: string; ok: boolean | null; verdict: string;
                 parts?: ("cameras" | "lasers" | "imu")[] } | null;   // parts: what it found off (since H3; older checks have none)
   calibration_health: CalibHealth | null;   // since H3; null without a calibration
 };
@@ -249,7 +249,7 @@ type CalibMetric = { label: string; value: string; ok: boolean | null; help: str
 type CalibAdvice = { text: string;
                      action: "add_views" | "remove_bad_views" | "start_over" | "recalibrate_stereo" | "reprint" | "check_board" | null };
 type CalibResult = {
-  kind: CalibKind; ok: boolean; grade: "excellent" | "good" | "usable" | "poor" | "failed";
+  kind: CalibKind; ok: boolean | null; grade: "excellent" | "good" | "usable" | "poor" | "failed";
   headline: string;        // e.g. "Excellent camera calibration"
   verdict: string;         // one or two plain sentences: what happened and what it means
   metrics: CalibMetric[];  // plain-language rows: "How well the corners fit 0.21 px (want < 0.5 px)" (before 2026-11-21: "Reprojection error")
@@ -351,7 +351,7 @@ type CalibLive = {
 - **Simulator:** `start` switches the simulator to that kind's virtual board (`DeviceState.sim_scene`). Cancel and save switch it back to `"demo"`. Results carry `sim_truth`.
 - **Saving** merges like `ohs calibrate`:
   - A new stereo calibration drops the laser planes and the IMU calibration, and `saved.notes` says so.
-  - The previous file is kept as `calibration.json.bak`.
+  - The previous file is kept as `calibration.json.bak` (replaced by the next save). Since 2026-12-04 each save also keeps it as a dated copy, `calibration.json.<UTC modification time of the replaced file>.bak` (`-2`, `-3` and so on when the name exists). Dated copies are never deleted, `backup` is still the `.bak` path, and a dated copy that cannot be written does not stop the save.
   - *Since 2026-11-18 (calibration health, FEATURE_PLAN H1)* each save stamps the file with four optional keys: `id` (12 hex characters, new on every save, whichever step: a scan's report names the exact calibration it was processed with), `created` (ISO 8601 with the UTC offset, the time of that save), `temperature_c` (the IMU chip during the step in degC: the mean of the first and last reading of the step's recording when it has temperatures, as an IMU recording does, else the device's latest reading; null without one) and `steps`: `{stereo?, lasers?, imu?: {created, temperature_c}}`, each part as it was calibrated last. Redoing one step changes `id`, `created` and `temperature_c` and that step's entry; the other parts keep theirs, except that a new stereo calibration drops the laser planes and the IMU calibration, and their entries with them. A file from before these keys loads as before and saves without them until its next step is saved; its older parts then have no entry in `steps`. `ohs calibrate` stamps the same way, with the temperature of the step's recording only.
   - After saving to the device target, a connected camera reloads the calibration (`device` message).
 - **Launch check:**
@@ -361,7 +361,7 @@ type CalibLive = {
 - **Calibration health** (*since H3*, `SetupState.calibration_health`, `ohs.calib.health.status`): one of Valid / Check recommended / Recalibration required for the target's calibration, with the part, one sentence, what to do next and the wizard step it is. The app warns with it; it never blocks a scan. It joins, in this order:
   - the **last scans** made with this calibration (matched by the calibration's `id`, or by its numbers for a file without one): Studio keeps each scan's health signs after its Track stage (`setup.json`, `scan_health`, the newest 20, whatever their calibration). The newest 3 are looked at; a part moves the state only when 2 of them agree (one hard surface can read high with a right calibration). One scan reads the cameras' row error first, then the laser lines (both off alike: the cameras; one: its laser, with "redo the cameras" as what to try next), then the IMU. Scans processed without a GPU judge the cameras only, and `note` says the lasers and the IMU cannot be judged on this computer.
   - the **launch check**, when it ran after the last save and not on a replay (`setup.json` keeps `launch_source`): its `"drift"` (over 0.6 px, the alert as before) is Recalibration required for the cameras, and an `"ok"` from 0.3 px (`dv_px`) is Check recommended; both are to confirm with the 2-minute check.
-  - the **2-minute check**, when it ran after the last save: failed is Recalibration required for the parts it found off (`last_check.parts`); passed (or failed on other parts only) answers an earlier launch drift and earlier row-error "check" readings. With no check nor calibration step for 14 days: Check recommended for the calibration as a whole.
+  - the **2-minute check**, when it ran after the last save: failed is Recalibration required for the parts it found off (`last_check.parts`); passed (or failed on other parts only) answers an earlier launch drift and earlier row-error "check" readings. Since 2026-12-04 a check has a third outcome, `ok: null` (in `CalibResult` and in `last_check`): the cameras passed, the calibration has laser lines, and no laser point was measured (the lasers off, or the board's white margin out of view). It is neither a pass nor a failure: headline "Cameras fine, lasers not checked", grade "usable", advice "Turn the lasers on, hold the board so each laser line crosses the white margin around the pattern, and run the check again."; it adds no finding, does not reset the calibration's age, and the cameras' answer still counts for an earlier launch drift. The check step then reads "The cameras were fine at the last check (…), but the lasers were not checked: …" (state "todo"). Before, such a check passed. Also since 2026-12-04 a camera calibration is graded "good" only from 12 views used with a largest tilt of 20° or more (as "excellent" already was); below that it is at most "usable" and its verdict says which views to add. With no check nor calibration step for 14 days: Check recommended for the calibration as a whole.
   - The worst wins; on a tie the cameras first (redoing them redoes the rest). The limits are provisional (`provisional: true`) until the real scanner is measured (H5). `null` without a calibration.
 
 ## API deviations (M2)

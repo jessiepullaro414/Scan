@@ -481,7 +481,9 @@ def check_from_recording(
     * ``imu`` (if the calibration and the recording have IMU data): per-frame rotation residual
       between the board poses and the calibrated gyro (meaningful when the scanner moved).
 
-    ``report["ok"]`` is False if any available check fails; ``verdict`` summarises.
+    ``report["ok"]`` is False if any available check fails; ``verdict`` summarises. It is None when
+    the cameras pass but the calibration's laser planes could not be checked (no laser point was
+    measured: ``report["lasers"]["not_checked"]``): neither a pass nor a fail.
     """
     reader = _reader(rec_path)
     _check_size(reader, calib.stereo)
@@ -502,7 +504,12 @@ def check_from_recording(
                                                       max_frames=max_frames, names=lines or LINE_NAMES)
         n_pts = sum(len(P) for o in obs for n, P in points_by_laser(o, K, calib.lasers).items() if n in lines)
         if n_pts == 0:
-            report["lasers"] = {"ok": None, "verdict": "the laser lines were not seen on the board's white margin"}
+            # the calibration has planes but none was measured (lasers off, margin out of view, or
+            # planes the check cannot look for): the lasers were not checked, which is neither a pass
+            # (a pass resets the calibration's age) nor a fail (nothing is known to be wrong)
+            why = ("no laser line was seen on the board's white margin" if lines else
+                   "the calibration's laser lines have names the check cannot look for")
+            report["lasers"] = {"ok": None, "not_checked": True, "verdict": why}
         else:
             lr = check_laser_planes(calib.lasers, obs, K, region=region)
             for e in lr["lasers"].values():
@@ -525,5 +532,11 @@ def check_from_recording(
 
     checks = [report["stereo"].get("ok"), report["lasers"].get("ok"), report["imu"].get("ok")]
     report["ok"] = bool(all(c is not False for c in checks) and report["stereo"].get("ok"))
-    report["verdict"] = "good" if report["ok"] else "; ".join(verdicts) or "the cameras' check failed"
+    if report["ok"] and report["lasers"].get("not_checked"):
+        report["ok"] = None  # the cameras passed, the lasers were not checked: neither a pass nor a fail
+        report["verdict"] = ("the cameras are fine, but the lasers were not checked: "
+                             f"{report['lasers']['verdict']}. Turn the lasers on, hold the board so each line "
+                             "crosses the white margin and run the check again")
+    else:
+        report["verdict"] = "good" if report["ok"] else "; ".join(verdicts) or "the cameras' check failed"
     return report

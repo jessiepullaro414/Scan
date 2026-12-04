@@ -258,7 +258,15 @@ The check compares the saved calibration with what the scanner sees now. It neve
 2. Show the board at 3 to 5 different distances, with every laser line on its white margin.
 3. Press Enter (**Finish & check**).
 
-The result is **Calibration valid** or **The calibration needs attention**, with advice such as which step to redo. Press **Done** to close it, or **Run the calibration check again**. A check result cannot be saved, because nothing changes.
+The result is one of three:
+
+| Result | Meaning | What to do |
+|---|---|---|
+| **Calibration valid** | The cameras and the lasers match the saved calibration. | Nothing: scan away. |
+| **The calibration needs attention** | Something moved. The advice says which step to redo. | Follow the advice. |
+| **Cameras fine, lasers not checked** | The cameras match the saved calibration, but the check saw no laser point, so it could not judge the lasers. This is neither a pass nor a failure. The calibration's age is not reset, and no **Recalibration required** appears for it. | Turn the lasers on, hold the board so each laser line crosses the white margin around the pattern, and run the check again. |
+
+Press **Done** to close the result, or **Run the calibration check again**. A check result cannot be saved, because nothing changes. On the Setup overview, the check step then reads that the cameras were fine and the lasers were not checked, with the same advice.
 
 ## Read a calibration result
 
@@ -275,6 +283,8 @@ The top card gives a grade, a headline and a verdict in plain words. The grade s
 | **Usable** | It works, but scans will be less accurate than they could be. Follow the advice if you have a few minutes. |
 | **Poor** | Scans would be inaccurate. Follow the advice before you save. |
 | **Not yet** | The calibration could not be worked out from these views. Your views are kept: follow the advice. |
+
+A camera calibration reads **Good** only from 12 views, with at least one tilted 20 degrees or more. With fewer views, or with every view flat on to the cameras, it reads **Usable**, and the advice says which to add.
 
 Below the card:
 
@@ -298,11 +308,11 @@ After saving, the page says where the file went (`~/.ohs/calibration.json` by de
 
 ### Go back to the previous calibration
 
-Each save first copies the file it replaces to `calibration.json.bak` beside it, and the page says **The previous version is kept as** with its path. There is one backup only: the next save replaces it. The app has no button to go back. To go back by hand:
+Each save first copies the file it replaces to `calibration.json.bak` beside it, and the page says **The previous version is kept as** with its path. The file `calibration.json.bak` is replaced by the next save. Each save also keeps a dated copy of the file it replaces, `calibration.json.<time>.bak` (the time is when that file was last changed), and the app never deletes the old copies: you can go back to an earlier calibration from them, and delete the ones you no longer need yourself. The app has no button to go back. To go back by hand:
 
 1. Stop any scan, and close any calibration that is open in Setup.
 2. In the folder of the calibration file (`~/.ohs/` by default; the Setup overview shows the path under **Calibration file**), copy `calibration.json` somewhere safe if you may want it again.
-3. Copy `calibration.json.bak` over `calibration.json`.
+3. Copy `calibration.json.bak` (or the dated copy you want) over `calibration.json`.
 4. Connect the scanner again (on the Connect step, **Reconnect**). The app reads the calibration when the device connects.
 
 Remember that a camera calibration and the lasers and motion sensor calibrated after it belong together: the backup holds the parts as they were before that one save. Run the [calibration check](#step-7-calibration-check) afterwards.

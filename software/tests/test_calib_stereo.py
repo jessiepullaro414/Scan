@@ -91,6 +91,57 @@ def test_rectification_check_flags_bad_calibration(stereo_data):
     assert "recalibrate" in chk["verdict"]
 
 
+def test_verdict_good_needs_enough_views_and_a_tilted_view():
+    """F1: the engine's verdict is "good" only with >= 12 views and a view tilted >= 20 deg."""
+    from ohs.calib.stereo import _verdict
+
+    assert _verdict(0.2, 0.8, 0.8, 16, 38.0) == (True, "good")
+    for n, tilt in ((6, 8.0), (16, 8.0), (10, 38.0)):
+        ok, text = _verdict(0.2, 0.8, 0.8, n, tilt)
+        assert not ok and text != "good", (n, tilt, text)
+        assert ("views" in text) if n < 12 else ("tilt" in text)
+
+
+def test_non_finite_stereo_solution_is_never_kept(stereo_data, monkeypatch):
+    """F7: a fixed-intrinsics solution with non-finite numbers is not kept (nor saved later)."""
+    import cv2
+
+    from ohs.calib import stereo as stereo_mod
+
+    real = stereo_mod._stereo_step
+
+    def nan_step(*args, **kw):
+        if args[-1] != cv2.CALIB_FIX_INTRINSIC:  # the joint refinement, seeded with the broken solution
+            nan_k = np.full((3, 3), np.nan)
+            return float("nan"), nan_k, np.full(5, np.nan), nan_k, np.full(5, np.nan), nan_k, np.full(3, np.nan), \
+                np.full((len(args[0]), 2), np.nan)
+        out = list(real(*args, **kw))
+        out[0], out[5], out[6] = float("nan"), np.full((3, 3), np.nan), np.full(3, np.nan)
+        return tuple(out)
+
+    monkeypatch.setattr(stereo_mod, "_stereo_step", nan_step)
+    _, pairs = stereo_data
+    with pytest.raises(ValueError):
+        calibrate_stereo(pairs, SPEC, SIZE)
+
+
+def test_rectification_check_says_when_the_scale_was_not_measured(stereo_data, monkeypatch):
+    """F8: with no corners far enough apart the scale is not measured: ok stays on the rows alone,
+    but the verdict says the scale was not measured."""
+    from ohs.calib import stereo as stereo_mod
+
+    (K1, D1, K2, D2, R, T), pairs = stereo_data
+    from ohs.types import StereoCalibration
+
+    true = StereoCalibration.build(SIZE, K1, D1, K2, D2, R, T)
+    real = stereo_mod.board_corner_points
+    monkeypatch.setattr(stereo_mod, "board_corner_points", lambda spec: np.zeros_like(real(spec)))
+    chk = rectification_check(true, pairs[:4], SPEC)
+    assert chk["scale_error_pct"] is None and chk["mean_abs_dv_px"] < 0.2
+    assert chk["ok"]  # unchanged: the rows decide
+    assert "scale" in chk["verdict"] and "not measured" in chk["verdict"], chk["verdict"]
+
+
 def test_calibrate_stereo_rejects_too_few_views(stereo_data):
     _, pairs = stereo_data
     with pytest.raises(ValueError):

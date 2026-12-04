@@ -30,7 +30,7 @@ import { ConfirmDialog } from "../../components/ui/Dialog";
 import { Callout, Code, Section } from "../../components/ui/Layout";
 import { Tooltip } from "../../components/ui/Popover";
 import { sentence } from "../../api/http";
-import { emptyAdviceText, resultBadge } from "../../lib/calibWords";
+import { adviceButton, emptyAdviceText, resultBadge } from "../../lib/calibWords";
 import { downloadFile, useFetching } from "../../lib/download";
 import { laserColor } from "../../lib/laserSet";
 import { navigate, paths } from "../../lib/router";
@@ -67,14 +67,15 @@ export function AdviceList({ advice, kind, compact }: { advice: CalibAdvice[]; k
     <ul className={cn("space-y-2", compact && "space-y-1.5")}>
       {advice.map((a, i) => {
         // "Add more views" is already where we are when capturing
-        const action = a.action === "add_views" && state === "capturing" ? null : a.action;
+        const btn = a.action ? adviceButton(kind, a.action, state) : null;
+        const action = btn?.action === "add_views" && state === "capturing" ? null : (btn?.action ?? null);
         return (
           <li key={i} className={cn("flex flex-wrap items-start gap-3 rounded-lg border border-line bg-surface-2/60", compact ? "px-3 py-2" : "p-3")}>
             <Lightbulb size={15} className="mt-0.5 shrink-0 text-warn" aria-hidden />
             <p className="min-w-[200px] flex-1 text-sm text-fg">{sentence(a.text)}</p>
             {action ? (
               <Button size="sm" variant={i === 0 ? "primary" : "secondary"} disabled={busy} onClick={() => run(action)}>
-                {ACTION_LABEL[action]}
+                {btn?.label ?? ACTION_LABEL[action]}
               </Button>
             ) : null}
           </li>
@@ -155,7 +156,7 @@ export function ResultView({ kind }: { kind: CalibKind }) {
 
   const onSave = () => {
     if (!r) return;
-    if (!r.ok) setConfirm(true);
+    if (r.ok !== true) setConfirm(true);
     else void save(false);
   };
 
@@ -264,7 +265,7 @@ export function ResultView({ kind }: { kind: CalibKind }) {
           <div className="space-y-5">
             {r.planes && r.planes.length > 2 ? <PlanesList planes={r.planes} /> : null}
             {r.advice.length ? (
-              <Section title={r.ok ? "To make it even better" : "What to do"} icon={Lightbulb}>
+              <Section title={r.ok === true ? "To make it even better" : "What to do"} icon={Lightbulb}>
                 <AdviceList advice={r.advice} kind={kind} />
               </Section>
             ) : emptyAdvice ? (
@@ -337,7 +338,7 @@ export function ResultView({ kind }: { kind: CalibKind }) {
                 </Button>
               ) : null}
               {r?.can_save ? (
-                <Button variant={r.ok ? "primary" : "secondary"} size="lg" icon={Save} loading={action === "save"} disabled={action !== null && action !== "save"} onClick={onSave}>
+                <Button variant={r.ok === true ? "primary" : "secondary"} size="lg" icon={Save} loading={action === "save"} disabled={action !== null && action !== "save"} onClick={onSave}>
                   Save calibration
                 </Button>
               ) : null}

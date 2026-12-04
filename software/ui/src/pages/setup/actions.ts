@@ -1,5 +1,6 @@
 /** Wizard actions shared by several screens (kept out of the component files for fast refresh). */
 import type { CalibAdviceAction, CalibKind } from "../../api/types";
+import { adviceButton } from "../../lib/calibWords";
 import { navigate, paths } from "../../lib/router";
 import { useCalib } from "../../store/calib";
 import { useProjects } from "../../store/projects";
@@ -37,8 +38,9 @@ export function useAdviceAction(kind: CalibKind) {
   const continueCapture = useCalib((s) => s.continueCapture);
   const removeBad = useCalib((s) => s.removeBadViewsAndSolve);
   const startOver = useCalib((s) => s.startOver);
+  const state = useCalib((s) => s.session?.state);
   return (a: CalibAdviceAction) => {
-    switch (a) {
+    switch (adviceButton(kind, a, state).action) {
       case "add_views":
         void continueCapture();
         break;

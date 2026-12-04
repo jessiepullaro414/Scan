@@ -675,7 +675,9 @@ def merge_calibration(existing: ScannerCalibration | None, kind: str, value: Any
     are expressed in the old rectified frame) unless ``keep``. lasers: the fitted planes replace
     the ones with the same name; a plane that was not fitted keeps its old value, and each laser
     of ``lasers`` (the build's laser names; default the two standard ones) without a fitted plane
-    gets a note. imu: replaces the IMU calibration.
+    gets a note. When ``lasers`` is given, the old planes of lasers not in it (a build whose
+    configuration lost them) are dropped, with a note naming them (the scans would still use
+    them); with ``lasers`` None every old plane is kept. imu: replaces the IMU calibration.
 
     The result is a new calibration in the sense of :class:`~ohs.types.ScannerCalibration`'s
     optional keys: a new ``id``, ``created`` = ``when`` (ISO 8601; default now, UTC) and
@@ -726,6 +728,14 @@ def _merge(existing: ScannerCalibration | None, kind: str, value: Any, keep: boo
     if kind == "lasers":
         planes = dict(existing.lasers)
         planes.update(value or {})
+        if lasers:  # planes of lasers the configuration no longer has would still be used by the scans
+            gone = [n for n in planes if n not in tuple(lasers)]
+            for n in gone:
+                del planes[n]
+            if gone:
+                notes.append(f"dropped the {' and the '.join(gone)} plane{'s' if len(gone) > 1 else ''}: the "
+                             "configured lasers do not include "
+                             + ("them" if len(gone) > 1 else "it"))
         for name in (tuple(lasers) if lasers else STANDARD_LINES):
             if name not in (value or {}):
                 notes.append(f"the {name} plane was not fitted: " + ("kept the previous one" if name in existing.lasers
@@ -737,13 +747,31 @@ def _merge(existing: ScannerCalibration | None, kind: str, value: Any, keep: boo
 
 
 def save_calibration(calib: ScannerCalibration, path: str | Path) -> Path | None:
-    """Write ``calib`` to ``path`` atomically; returns the backup of the previous file (``.bak``) if any."""
+    """Write ``calib`` to ``path`` atomically; returns the backup of the previous file (``.bak``) if any.
+
+    The previous file is also kept as ``<name>.<its UTC modification time>.bak`` (never deleted, and
+    never ending in ``.json``), so every earlier calibration stays on disk, not only the last one.
+    That copy is extra: when it cannot be written (a full disk) a warning is logged, the partial copy
+    is removed and the save goes on as without it."""
     p = Path(path).expanduser()
     p.parent.mkdir(parents=True, exist_ok=True)
     backup = None
     if p.exists():
         backup = p.with_name(p.name + ".bak")
         shutil.copy2(p, backup)
+        stamp = datetime.fromtimestamp(p.stat().st_mtime, timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        dated, k = p.with_name(f"{p.name}.{stamp}.bak"), 1
+        while dated.exists():
+            k += 1
+            dated = p.with_name(f"{p.name}.{stamp}-{k}.bak")
+        try:
+            shutil.copy2(p, dated)
+        except OSError as e:  # an extra copy: its failure (a full disk) must not stop the save
+            log.warning("could not keep a dated copy of the previous calibration as %s: %s", dated, e)
+            try:
+                dated.unlink(missing_ok=True)
+            except OSError:
+                pass
     tmp = p.with_name(p.name + ".tmp")
     calib.save(tmp)
     os.replace(tmp, p)

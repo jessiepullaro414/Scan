@@ -686,3 +686,34 @@ def test_launch_check_flags_a_perturbed_calibration(tmp_path, demo_dir):
         assert "may have moved" in msgs[-1][0]["message"]
         setup = _ok(_get(url, "/api/setup"))
         assert setup["target"] == "device" and setup["launch_check"]["state"] == "drift"
+
+
+# --------------------------------------------------------------------------- the check's third outcome
+def _calibrated_with_check(env, ok):
+    from ohs.sim.nominal import nominal_calibration
+
+    path = env["root"] / "device" / "calibration.json"
+    path.parent.mkdir(exist_ok=True)
+    nominal_calibration((640, 400)).save(path)
+    env["studio"].setup.record_last_check("device", ok, "The cameras are fine.", parts=[])
+    return _steps(_ok(_get(env["url"], "/api/setup"))), _ok(_get(env["url"], "/api/setup"))["last_check"]
+
+
+def test_record_last_check_keeps_none(env):
+    """The check's third outcome: ok None (cameras fine, lasers not checked) is stored as None, not as False."""
+    _, last = _calibrated_with_check(env, None)
+    assert last["ok"] is None, last
+    assert _calibrated_with_check(env, True)[1]["ok"] is True
+    assert _calibrated_with_check(env, False)[1]["ok"] is False
+
+
+def test_the_check_step_says_lasers_not_checked_for_none(env):
+    st, _ = _calibrated_with_check(env, None)
+    s = st["check"]["summary"]
+    assert "failed" not in s, s
+    assert "cameras" in s and "lasers were not checked" in s and "run the check again" in s, s
+    assert "planes" not in s
+    st, _ = _calibrated_with_check(env, False)
+    assert st["check"]["state"] == "warn" and st["check"]["summary"].startswith("The last check failed (today): ")
+    st, _ = _calibrated_with_check(env, True)
+    assert st["check"]["state"] == "done" and st["check"]["summary"].startswith("Calibration verified, today")
