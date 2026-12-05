@@ -258,11 +258,13 @@ class AlignManager:
 
     # ------------------------------------------------------------------ align
     def align(self, pid: str, target: str, source: str, same_setup: bool, pairs: list[dict] | None,
-              use_tags: bool = True, hold_tags: bool | None = None) -> Any:
+              use_tags: bool = True, hold_tags: bool | None = None, place: dict | None = None) -> Any:
         """``POST /api/projects/{pid}/align``. Without picked points and with ``use_tags``, tags both
         scans saw give the start (:func:`ohs.align.align_with_tags`). ``hold_tags``: hold the tags' pose for this
         alignment (``None``: as ``[process] align_hold_tags`` says); no effect with picked points. The result's
-        ``hold`` (:func:`hold_block`) says what the page offers."""
+        ``hold`` (:func:`hold_block`) says what the page offers. ``place``: where a second pass was asked to be
+        scanned from, and its camera path (:func:`ohs.align.pairwise.align_pair`; ENGINE_PLAN SR10), for the start
+        from the shapes only."""
         from ohs.align import pose_from_point_pairs
 
         with self.st._lock:
@@ -297,8 +299,9 @@ class AlignManager:
                     ctx.check()
                     ctx.progress(0.5, "Aligning the two scans", force=True)
                     params = self._params(hold_tags)
+                    kw = {} if place is None else {"place": place}
                     res, tags_row = align_with_tags(src, dst, tb, ta, params if params.hold_tags else None,
-                                                    same_setup=bool(same_setup))
+                                                    same_setup=bool(same_setup), **kw)
                     d = res.as_dict()
                     used = list((tags_row or {}).get("used") or [])
                     hold = hold_block([{"a": target, "b": source, "a_name": a["name"], "b_name": b["name"], "res": d,

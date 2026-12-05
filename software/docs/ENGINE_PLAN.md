@@ -1991,7 +1991,7 @@ VALIDATION.md, "The source review, round 2".
 - [ ] **SR5b. The processor matcher with the graphics-card tracking model was never measured with the flip average**
   (MAINTENANCE F14 measured the Open3D model only). A scan that starts in that combination, or falls into it when the
   graphics-card matcher fails, runs without it. Measure both ways on the scorecard, then set the table.
-- [ ] **SR10. The second-pass test only merges when frames are dropped; with every frame the pass is refused as
+- [x] **SR10. The second-pass test only merges when frames are dropped; with every frame the pass is refused as
   ambiguous.** `test_server_second_pass.py` replays its recordings through the live server against the wall clock, so
   the frames recorded depend on how busy the PC is (154 to 156 of 158, 44 to 51 of 60), and so does its result
   (VALIDATION.md, "The source review, round 2"). With a replay that gives every frame (`second_pass_sim.HeldReplay`,
@@ -2003,6 +2003,19 @@ VALIDATION.md, "The source review, round 2".
   place to choose between two fits it finds equally good (and still refuse when neither agrees with it)? Then settle
   the test's scenario on the lossless replay and switch it over. Until then the test stays as it was and can fail
   under load (in two of the five whole-suite runs so far, the last two, on the graphics-card path, each time with 156 and 51 frames recorded).
+- **SR10, done (2026-12-04, the owner's decision: "Yes, measure it").** When a pass was asked for from a place on the
+  first scan and the shapes fit about as well in two positions, that place may choose: the pass's camera positions are
+  put through each close fit and compared with the asked place (distance between the cameras plus the working distance
+  times the angle between the viewing directions, the median over the pass). A fit is chosen only when it agrees
+  (at most half the working distance) and every other close fit clearly misses (at least the working distance and
+  three times the chosen one's miss), with ten posed frames or more, the part not moved, a start from the shapes
+  alone, every asked pose for one area, and the first scan's mesh unchanged since the check. Everything else stays a
+  refusal, with the reason said. The chosen fit still has to pass every usual check. The verdict says that the place
+  decided and what to do if the pass was scanned from somewhere else: the one case the rule gets wrong is a user who
+  scans the mirror-image feature of a symmetric part, which the owner accepted. The second-pass test now runs on the
+  lossless replay and gives one result (VALIDATION.md). Left open, small: a pass started by another program without
+  the check's `version` has its places taken as current (the app always sends it); fits scoring under 0.9 of the best
+  are not weighed against the place, as before.
 - [ ] **Known limits left as they are, said to the user:** Remove the table removes a loose piece under 25 mm2 just
   above the table with only a count (a washer about 5 mm across); the older rule for raised areas can still call the
   tops of shims lying close together "uneven", said in a warning; at a matcher fallback the tracker's weight threshold

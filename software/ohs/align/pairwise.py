@@ -98,6 +98,23 @@ why, and which poses it had in mind, and is not accepted (MAINTENANCE_PLAN F11).
    measured tag merges had one). And tags on the table do not hold a part that was moved between the scans
    (``same_setup`` False, the tags' corners within ``TABLE_TAG_MM`` of the target scan's table plane): they place the
    table, not the part.
+9. **The place a second pass was asked from** (ENGINE_PLAN SR10; ``place``, none by default: without it nothing
+   here changes, bit for bit). When the app asked for a pass from a given place (the Scan check's pose, camera C in
+   the target scan's world) and the pass's own camera path is known, that place may choose between poses the shapes
+   alone fit about equally well (5., ``rival_share``). For each such pose the pass's cameras are put into the
+   target's world; per frame the *miss* is the camera's distance from the asked camera plus the asked distance times
+   the angle between the two viewing directions (radians), and over the pass its median (:func:`place_miss`). A pose
+   is chosen only when it agrees (miss at most ``place_agree_share`` of the asked distance) and every other close
+   pose misses clearly (at least ``place_far_share`` of the distance and ``place_far_ratio`` times the chosen one's
+   miss), a miss that is not a number counting as neither; only from the shapes' own guesses (not from tags or
+   picked points), only when the part was not moved, only when every asked place is for one area (a wrong pose could
+   agree with another area's place by chance), only when the target's mesh is still the one the place was worked out
+   on, only with ``place_min_frames`` frames of the pass with a position. It chooses among the poses the alignment
+   found, never adds one, and every other check of 5. and 6. still applies to the chosen pose (refused by one of them,
+   ``place.decided`` is false again). Otherwise the answer
+   is "not sure" as before, with a sentence that says why the place did not settle it. The trade, accepted by the
+   owner: a pass of the mirror-image feature of a symmetric part, scanned from where the app asked, is placed the
+   way the app asked, which is wrong; the verdict says plainly that the place decided (``place``).
 
 The result says how much of the smaller scan's part overlaps (``overlap``) and how well: the RMS
 along the normals of what matches within ``match_mm`` (``rmse_mm``), and a robust spread of the
@@ -128,7 +145,7 @@ from ohs.track import posegraph as pg
 
 __all__ = ["AlignParams", "ScanCloud", "PairAlignment", "scan_cloud", "scan_cloud_from_mesh", "align_pair",
            "pose_from_point_pairs", "CAUTION_OVERLAP", "little_shared_caution", "little_shared_merge_warning",
-           "shared_overlap", "what_helps"]
+           "shared_overlap", "what_helps", "place_miss"]
 
 log = logging.getLogger(__name__)
 
@@ -181,6 +198,19 @@ class AlignParams:
     rival_share: float = 0.9
     # picked points are contradicted when their pose scores less than this share of another pose's
     points_rival_share: float = 0.8
+    # the place a second pass was asked from (module docstring, 9.; ENGINE_PLAN SR10), all relative to the asked
+    # distance d (the working distance, 254 mm on the nominal scanner). A pose agrees with the place when the pass's
+    # median miss is at most this share of d: half of d (127 mm) is one step of the Scan check's own grid of
+    # directions (20 degrees of tilt is 89 mm at d) and some 40 mm of hand-held slack; measured on the simulated
+    # bracket's pass round the asked place, the true pose missed by 0.31-0.36 d, the half-turned pose by 1.99-2.05 d
+    place_agree_share: float = 0.5
+    # every other pose within rival_share of the best misses by at least this share of d (the asked place is a full
+    # working distance or a radian of view away from it) ...
+    place_far_share: float = 1.0
+    # ... and by at least this many times the chosen pose's miss (the place must be decisive, not just nearer)
+    place_far_ratio: float = 3.0
+    # frames of the pass with a position, at least (a median of fewer says little about where the pass was)
+    place_min_frames: int = 10
     min_part_points: int = 300
     # a plane is the table only when something stands on it, little of the scan lies well behind it,
     # and the part does not go on behind it beside what stands on it (module docstring, 1.)
@@ -266,6 +296,9 @@ class PairAlignment:
     # shared); then {"held_by_tags", "tag_rms_mm", "tags_used", "tag_pose_sigma_mm", "shape_moves_mm", "overruled",
     # "overlap_at_shape"}, which as_dict gives as fields of their own
     tag_hold: dict | None = None
+    # the asked place weighed (module docstring, 9.): None unless a place was given and another pose fitted about as
+    # well; then {"decided", "why", "words", "poses": [...]} (:func:`_place_decision`), which as_dict gives as "place"
+    place: dict | None = None
 
     def as_dict(self) -> dict:
         d = {k: getattr(self, k) for k in ("accepted", "reason", "start", "overlap", "rmse_mm", "fit_mm", "n_matched", "candidates",
@@ -275,6 +308,8 @@ class PairAlignment:
         d["poses"] = [dict(p) for p in self.poses]
         if self.tag_hold is not None:
             d.update(self.tag_hold)
+        if self.place is not None:
+            d["place"] = dict(self.place)
         return d
 
 
@@ -603,18 +638,29 @@ def _in_plane_icp(src: Any, dst: Any, T: np.ndarray, normal_src: np.ndarray, lev
 
 # --------------------------------------------------------------------------- the pair
 def align_pair(src: ScanCloud, dst: ScanCloud, params: AlignParams | None = None, *, init: np.ndarray | None = None,
-               same_setup: bool = False, init_from: str = "given", tag_hold: dict | None = None) -> PairAlignment:
+               same_setup: bool = False, init_from: str = "given", tag_hold: dict | None = None,
+               place: dict | None = None) -> PairAlignment:
     """Align the scan ``src`` to the scan ``dst`` (module docstring). ``init``: a known rough pose
     of the source in the target's world (from tags or picked points); without it the first guesses
     come from the shape. ``same_setup``: the part was not moved on its support between the scans.
     ``init_from``: where ``init`` came from, for the result's ``start`` and its sentence
     (``"given"``: points picked by the user; ``"tags"``: :func:`ohs.align.tags.pose_from_tags`).
     ``tag_hold``: with ``params.hold_tags`` and a start from tags, how far the shared tags agree
-    (``{"ids", "rms_mm", "sigma_mm"}``: :func:`ohs.align.tags.align_with_tags`), for the hold (module docstring, 8.)."""
+    (``{"ids", "rms_mm", "sigma_mm"}``: :func:`ohs.align.tags.align_with_tags`), for the hold (module docstring, 8.).
+    ``place``: the place a second pass was asked from and the pass's camera path (module docstring, 9.):
+    ``{"cams": (n, 4, 4) T_wc of the source's frames with a position, in the source's world, "poses": [{"camera_mm",
+    "look_dir", "distance_mm", "area"}, ...], "stale": bool}`` (camera C's centre and viewing direction in the
+    target's world, and the index of the area the place is for; ``stale``: the target's mesh changed since the place
+    was worked out); used only from the shapes' own guesses."""
     p = params if params is not None else AlignParams()
     hold = (p.hold_tags and init is not None and init_from == "tags" and tag_hold is not None)
     pre = tag_hold.get("refined") if hold else None
-    res = pre if pre is not None else _align_pair(src, dst, p, init=init, same_setup=same_setup, init_from=init_from)
+    if pre is not None:
+        res = pre
+    elif place is None:  # as before the place existed, bit for bit
+        res = _align_pair(src, dst, p, init=init, same_setup=same_setup, init_from=init_from)
+    else:
+        res = _align_pair(src, dst, p, init=init, same_setup=same_setup, init_from=init_from, place=place)
     if not (hold and res.accepted and res.overlap < p.caution_overlap):
         # never a refusal turned into an acceptance: the hold weighs only an accepted pose (module docstring, 8.); not
         # weighed, the answer is the one without the hold
@@ -701,8 +747,8 @@ def overruled_sentence(moves_mm: float, limit_mm: float) -> str:
 
 
 def _align_pair(src: ScanCloud, dst: ScanCloud, p: AlignParams, *, init: np.ndarray | None = None,
-                same_setup: bool = False, init_from: str = "given") -> PairAlignment:
-    """:func:`align_pair` without the tag hold (as before it, bit for bit)."""
+                same_setup: bool = False, init_from: str = "given", place: dict | None = None) -> PairAlignment:
+    """:func:`align_pair` without the tag hold (as before it, bit for bit); ``place``: module docstring, 9."""
     t0 = time.perf_counter()
     if init_from not in ("given", "tags"):
         raise ValueError(f"init_from must be 'given' or 'tags', got {init_from!r}")
@@ -716,8 +762,16 @@ def _align_pair(src: ScanCloud, dst: ScanCloud, p: AlignParams, *, init: np.ndar
         out.accepted = out.sure = reason is None
         out.doubt = doubt
         out.ms = round(1e3 * (time.perf_counter() - t0), 1)
+        by_place = out.place is not None and out.place["decided"]
+        if by_place and reason is not None:
+            # a later check refused the pose the place chose: the place decided nothing that stands (module docstring, 9.)
+            out.place = {**out.place, "decided": False, "why": "not_accepted", "words": None}
+            by_place = False
         if reason is None:
-            sure = (f"{out.agree} of {out.candidates} starting guesses agree" if out.start == "features"
+            sure = (f"{out.agree} of {out.candidates} starting guesses agree" if out.start == "features" and not by_place
+                    # chosen by the place, the pose can be one the first guesses missed (turned starts found it): what
+                    # counts is how many starts reached it (at least two, or it is refused)
+                    else f"{out.reached} of the {out.candidates + out.turned} starts reached this position" if by_place
                     else "from the tags both scans saw" if out.start == "tags" else "from the start you gave")
             loose = "" if out.dof >= 6 else f" The overlap leaves {6 - out.dof} direction(s) of motion loose."
             out.verdict = (f"Aligned: {100 * out.overlap:.0f} % of the smaller scan's part lies within {p.match_mm:g} mm "
@@ -728,6 +782,9 @@ def _align_pair(src: ScanCloud, dst: ScanCloud, p: AlignParams, *, init: np.ndar
             out.caution = little_shared_caution(out.overlap, p.match_mm) if out.little_shared else None
         else:
             out.verdict = f"Not aligned: {reason}."
+        if out.place is not None and out.place.get("words") and (by_place or doubt in ("turned", "rival")):
+            # the place decided an accepted pose, or it did not settle the doubt: said either way (module docstring, 9.)
+            out.verdict += " " + out.place["words"]
         return out
 
     a, b = src.part, dst.part
@@ -779,6 +836,15 @@ def _align_pair(src: ScanCloud, dst: ScanCloud, p: AlignParams, *, init: np.ndar
         if init is None:
             chosen = max(cands, key=lambda c: _rank(c[1]))
     groups = _group(cands, Pa, p.agree_mm, chosen[0])
+    decided = False
+    if place is not None and init is None:  # module docstring, 9.: never for a start that was given
+        out.place = _place_decision(groups, p, place, same_setup, Pa)
+        if out.place is not None and out.place["decided"]:
+            decided = True
+            k = int(out.place["group"])
+            if k != 0:  # another of the poses it found: that one is the chosen pose now, with its own group first
+                chosen = cands[groups[k]["members"][0]]  # the group's best-ranked member: the group's pose
+                groups = _group(cands, Pa, p.agree_mm, chosen[0])
     T, best = chosen[0], chosen[1]
     first = groups[0]  # the chosen pose's group
     out.agree = sum(1 for k in first["members"] if cands[k][2] != "turned")
@@ -832,7 +898,7 @@ def _align_pair(src: ScanCloud, dst: ScanCloud, p: AlignParams, *, init: np.ndar
             return done(f"not sure: the shapes pulled the scan {moved:.0f} mm from where {given} put it: check {given}",
                         "points")
     else:
-        if other is not None and other["score"][0] >= p.rival_share * best[0]:
+        if other is not None and other["score"][0] >= p.rival_share * best[0] and not decided:
             turned = all(cands[k][2] == "turned" for k in other["members"])
             what = ("it fits about as well turned round" if turned else
                     "the part fits in more than one position about equally well")
@@ -917,6 +983,113 @@ def _group(cands: list, P: np.ndarray, agree_mm: float, T_first: np.ndarray) -> 
             groups.append({"T": T, "score": s, "members": [k], "apart": _apart_mm(P, T, T_first)})
     first, rest = groups[0], sorted(groups[1:], key=lambda g: _rank(g["score"]), reverse=True)
     return [first] + rest
+
+
+def place_miss(T: np.ndarray, cams: np.ndarray, camera_mm: Any, look_dir: Any, distance_mm: float) -> tuple[float, float, float]:
+    """How far the source's cameras ``cams`` ((n, 4, 4) ``T_wc`` in the source's world), put into the target's world
+    by ``T``, were from an asked camera (centre ``camera_mm``, viewing direction ``look_dir``, at ``distance_mm`` from
+    what it looks at): the medians over the frames of the miss (distance + ``distance_mm`` x angle in radians, mm), of
+    the distance (mm) and of the angle (degrees) (module docstring, 9.)."""
+    R, t = np.asarray(T, dtype=np.float64)[:3, :3], np.asarray(T, dtype=np.float64)[:3, 3]
+    C = np.asarray(cams, dtype=np.float64).reshape(-1, 4, 4)
+    c = C[:, :3, 3] @ R.T + t
+    z = C[:, :3, 2] @ R.T
+    look = np.asarray(look_dir, dtype=np.float64)
+    look = look / np.linalg.norm(look)
+    z = z / np.linalg.norm(z, axis=1, keepdims=True)
+    mm = np.linalg.norm(c - np.asarray(camera_mm, dtype=np.float64), axis=1)
+    ang = np.arccos(np.clip(z @ look, -1.0, 1.0))
+    return (float(np.median(mm + float(distance_mm) * ang)), float(np.median(mm)), float(np.degrees(np.median(ang))))
+
+
+_PLACE_NOT = "The place the app asked the pass to be scanned from did not settle it: "
+
+
+def _place_decision(groups: list[dict], p: AlignParams, place: dict, same_setup: bool, P: np.ndarray) -> dict | None:
+    """The asked place weighed against the poses that fit about as well as the best (module docstring, 9.):
+    ``None`` when there is no such other pose or no asked pose (nothing changes), else ``{"decided", "group"`` (the
+    index in ``groups`` of the pose it chose, or None), ``"area"`` (the asked area's index, or None), ``"why"`` (when
+    not: ``stale``, ``areas``, ``moved``, ``frames``, ``unknown``, ``none``, ``several``, ``near``; ``not_accepted``
+    when a later check refused the pose it chose), ``"words"`` (the sentence for the verdict), ``"poses"`` (per close
+    pose: ``group``, ``share`` of the best's score, ``apart_mm``, the median ``miss_mm``, ``camera_mm``, ``view_deg``,
+    ``distance_mm`` of the asked place it is nearest, ``agrees``)}``. ``place["stale"]``: the first scan's mesh changed
+    since the place was worked out (its world may have moved): the place is not used."""
+    best = groups[0]["score"]
+    if best is None or not best[0] > 0:
+        return None
+    close = [i for i, g in enumerate(groups) if i == 0 or (g["score"] is not None and g["score"][0] >= p.rival_share * best[0])]
+    asked = []
+    for q in place.get("poses") or []:
+        try:
+            cam, look, d = (np.asarray(q["camera_mm"], dtype=np.float64), np.asarray(q["look_dir"], dtype=np.float64),
+                            float(q["distance_mm"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if cam.shape == (3,) and look.shape == (3,) and np.all(np.isfinite(cam)) and np.all(np.isfinite(look))                 and np.linalg.norm(look) > 1e-9 and math.isfinite(d) and d > 0:
+            area = q.get("area")
+            asked.append((cam, look, d, int(area) if isinstance(area, (int, np.integer)) and not isinstance(area, bool) else None))
+    if len(close) < 2 or not asked:
+        return None
+    areas = {a for _, _, _, a in asked}
+    info: dict[str, Any] = {"decided": False, "group": None, "area": None, "why": None, "words": None, "poses": []}
+
+    def refused(why: str, words: str) -> dict:
+        info.update(why=why, words=f"{_PLACE_NOT}{words}.")
+        return info
+
+    if place.get("stale"):
+        return refused("stale", "the first scan's mesh was changed after the place was worked out, so the place may have "
+                                "moved with it")
+    if len(areas) > 1 or (None in areas and len(asked) > 1):
+        # places for several areas: a wrong position can agree with another area's place by chance
+        return refused("areas", "places for more than one area were asked for, so it is not known which one the pass "
+                                "was scanned from")
+    info["area"] = next(iter(areas))
+    if not same_setup:
+        return refused("moved", "the part was moved since the first scan, so that place no longer says where the pass was")
+    cams = np.asarray(place.get("cams") if place.get("cams") is not None else np.zeros((0, 4, 4)), dtype=np.float64)
+    cams = cams.reshape(-1, 4, 4)
+    cams = cams[np.all(np.isfinite(cams.reshape(len(cams), -1)), axis=1)]
+    if len(cams) < p.place_min_frames:
+        return refused("frames", f"only {len(cams)} of the pass's frames have a position (at least {p.place_min_frames})")
+    miss = {i: [place_miss(groups[i]["T"], cams, cam, look, d) for cam, look, d, _ in asked] for i in close}
+    if not all(math.isfinite(x) for i in close for row in miss[i] for x in row):
+        return refused("unknown", "where the pass was could not be worked out in every position that fits")
+    for i in close:
+        q = min(range(len(asked)), key=lambda k: miss[i][k][0] / asked[k][2])
+        m, mm, deg = miss[i][q]
+        info["poses"].append({"group": i, "share": round(float(groups[i]["score"][0] / best[0]), 4),
+                              "apart_mm": round(float(groups[i]["apart"]), 1), "miss_mm": round(m, 1),
+                              "camera_mm": round(mm, 1), "view_deg": round(deg, 1), "distance_mm": round(asked[q][2], 1),
+                              "agrees": bool(m <= p.place_agree_share * asked[q][2])})
+    agree = [r["group"] for r in info["poses"] if r["agrees"]]
+    if not agree:
+        return refused("none", "the pass was not scanned from about there in any of the positions that fit")
+    if len(agree) > 1:
+        return refused("several", "it was scanned from about there in more than one of the positions that fit")
+    k = agree[0]
+    mk = min(m for m, _, _ in miss[k])
+    for j in close:
+        # far: a finite miss at or beyond the limit, and nothing else (a miss that is not a number is never far)
+        if j != k and not all(math.isfinite(miss[j][q][0])
+                              and miss[j][q][0] >= max(p.place_far_share * asked[q][2], p.place_far_ratio * mk)
+                              for q in range(len(asked))):
+            return refused("near", "it was scanned from about there in one position, but not clearly from elsewhere in "
+                                   "another that fits about as well")
+    rows = {r["group"]: r for r in info["poses"]}
+    j = max((g for g in close if g != k), key=lambda g: groups[g]["score"][0])  # the other pose that fits best
+    sk, sj = float(groups[k]["score"][0]), float(groups[j]["score"][0])
+    apart = _apart_mm(P, groups[j]["T"], groups[k]["T"])
+    how = (f"{100.0 * sj / sk:.0f} % as well as this one, {apart:.0f} mm away" if sk >= sj else
+           f"slightly better there: this one fits {100.0 * sk / sj:.0f} % as well, {apart:.0f} mm away")
+    which = "" if info["area"] is None else f" (for area {info['area'] + 1})"
+    info.update(decided=True, group=k, words=(
+        f"The shapes alone fit about as well another way ({how}), so the place the app asked the pass to be scanned "
+        f"from{which} decided: in this position the pass was scanned from about there (typically "
+        f"{rows[k]['camera_mm']:.0f} mm and {rows[k]['view_deg']:.0f}° from it), in the other {rows[j]['camera_mm']:.0f} mm "
+        f"and {rows[j]['view_deg']:.0f}° away. If you scanned the pass from somewhere else, this position is wrong: "
+        "align it on the Align page with matching points."))
+    return info
 
 
 def _pose_row(g: dict, cands: list, P: np.ndarray, T_first: np.ndarray, chosen: bool, start: str) -> dict:

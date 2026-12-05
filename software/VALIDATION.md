@@ -8985,6 +8985,28 @@ carries this one known failure on the graphics-card path; alone the test passes.
 The exe rebuilt from ae5477d is 527 MB and starts in 2 s; its alignment check passes and it gives the same wall and hole
 readings as the Python engine.
 
+**The asked place decides between two equal fits (SR10).** The failing scenario, dumped once on the graphics
+card with every frame recorded (158 and 60) and compared with the simulator's truth: the first scan's check asks for
+area 4 (5,097 mm2); the alignment's best group (pick 0.461, four starts) is the right pose, 0.4 mm and 0.1 degrees
+off the truth; the turned rival scores 0.910 of it and lies 73.5 mm and 179.9 degrees off. By the rule's measure the
+right pose misses the asked place by 91 (the truth itself by 91.2: the pass sweeps round the place, 44 mm and 2.6
+degrees off at its middle frame, 92.6 mm and 15.8 degrees at its first), the rival by 522 and every other group by
+322 or more; the limits are 128 to agree and 273 to be far. Starting the alignment from the asked place itself ended
+wrong twice (61 mm / 95 degrees and 70 mm / 140 degrees off): the place does not fix the roll about the viewing
+direction, so it is used only to choose among poses the alignment found.
+
+With the rule and the lossless replay, `test_server_second_pass.py` on the graphics card, two runs with the same
+numbers (and it passed in both later checks of the change): the chain merges ("... so the place the app asked the pass to be scanned from (for area 4)
+decided: in this position the pass was scanned from about there (typically 51 mm and 9 degrees from it), in the other
+240 mm and 64 degrees away ..."); the check share of the whole meshes goes from 0.8952337 to 0.8988740 (53 to 97
+areas), and on the surface both hold from 0.89526 to 0.90397. On the processor path the pass at the same place aligns
+without the place (the rival scores 0.862 there, under 0.9), so the end-to-end proof of the rule is the graphics-card
+branch; the rule's cases (the one chosen, each refusal, the mirror image, which it gets wrong and says so) are tested
+with made-up groups and a block from fixed first guesses on both paths. A first version of those tests compared two
+full alignments of a symmetric block and failed by chance once (Open3D's first guesses vary from run to run; the
+refinement and grouping repeat exactly from the same starts); rebuilt on fixed starts they passed 23 of 23 in ten
+runs. The check of the change: 171 passed on the graphics card and on the processor (the rule's tests, the alignment's and the server's, the engine's sentences and the second-pass test), ruff clean.
+
 **Remove the table and a plate about as thick as the margin (SR2).** Simulated scenes, the box scene with a plate
 beside it. On the original code:
 

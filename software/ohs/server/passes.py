@@ -370,7 +370,8 @@ class PassManager:
             elif step == "align":
                 self._set_chain(pid, sid, state="aligning", step="align", merged_scan_id=None,
                                 message=f"Aligning the pass to \"{name}\".")
-                job = self.st.aligning.align(pid, first, sid, bool(c.get("same_setup", True)), None, True)
+                job = self.st.aligning.align(pid, first, sid, bool(c.get("same_setup", True)), None, True,
+                                             place=self._place(pid, sid, c))
             else:
                 self._set_chain(pid, sid, state="merging", step="merge",
                                 message=f"Merging the pass with \"{name}\" into a new scan.")
@@ -387,6 +388,55 @@ class PassManager:
                     self._starting[key] = n
                 else:
                     self._starting.pop(key, None)
+
+    def _place(self, pid: str, sid: str, c: dict) -> dict | None:
+        """Where the pass was asked to be scanned from (the link's poses: camera C's centre and viewing direction in
+        the first scan's world, the distance and the area each is for) and the pass's own camera path (its frames with
+        a position, in its own world), for the alignment (:func:`ohs.align.pairwise.align_pair`, ``place``;
+        ENGINE_PLAN SR10), with ``stale`` when the first scan's mesh is no longer the version the places were worked out
+        on. None when the link has no pose. A camera path that cannot be read gives no frames (the alignment then says
+        so). Called at every align step (after Stop, Continue and Try aligning again)."""
+        from ohs.track.posegraph import read_trajectory
+
+        poses = []
+        for q in c.get("poses") or []:
+            pose = q.get("pose") if isinstance(q, dict) else None
+            if not isinstance(pose, dict) or "look_dir" not in pose:
+                continue
+            cam = pose.get("camera_position_mm")
+            if cam is None and pose.get("T_wc") is not None:
+                cam = [row[3] for row in pose["T_wc"][:3]]
+            cam = cam if cam is not None else pose.get("position_mm")
+            if cam is None:
+                continue
+            d = pose.get("distance_mm")
+            if d is None and pose.get("target_mm") is not None:
+                d = float(np.linalg.norm(np.asarray(pose["target_mm"], dtype=np.float64) - np.asarray(cam, dtype=np.float64)))
+            if d is None:
+                continue
+            area = q.get("area")
+            poses.append({"camera_mm": [float(x) for x in cam], "look_dir": [float(x) for x in pose["look_dir"]],
+                          "distance_mm": float(d), "area": int(area) if isinstance(area, int) and not isinstance(area, bool) else None})
+        if not poses:
+            return None
+        # the places were worked out on the first scan's mesh of that version: an edit, a straighten or a new mesh since
+        # may have moved its world, and the places with it (then they are not used; the alignment says so)
+        try:
+            now = int(self.st.processing.mesh_arrays(pid, c["scan_id"])[0])
+        except (ApiError, OSError, ValueError, KeyError) as e:
+            log.warning("the first scan's mesh version for the pass %s/%s cannot be read: %s", pid, sid, e)
+            now = None
+        asked_on = c.get("version")
+        stale = now is None or not isinstance(asked_on, int) or isinstance(asked_on, bool) or int(asked_on) != now
+        cams = np.zeros((0, 4, 4))
+        path = self.st.projects.result_dir(pid, sid) / "trajectory.csv"
+        try:
+            rows = [T for _, _, ok, T in read_trajectory(path) if ok] if path.is_file() else []
+            if rows:
+                cams = np.stack(rows)
+        except (OSError, ValueError) as e:
+            log.warning("the camera path of the pass %s/%s cannot be read: %s", pid, sid, e)
+        return {"cams": cams, "poses": poses, "stale": stale}
 
     def _merge(self, pid: str, sid: str, c: dict, T: Any) -> Any:
         from ohs.server.processing import _read_json
@@ -456,7 +506,7 @@ class PassManager:
             self._start_step(pid, sid, "align")
         elif step == "align":
             info = {k: res.get(k) for k in ("accepted", "verdict", "overlap", "agree", "rms_mm", "sure", "doubt", "start",
-                                            "little_shared", "caution")}
+                                            "little_shared", "caution", "place")}
             info["T"] = res.get("T")
             if not res.get("accepted"):
                 msg = (f"{res.get('verdict') or 'Not aligned.'} Nothing was merged: the pass is kept as its own scan. "
@@ -477,9 +527,12 @@ class PassManager:
             mid = res.get("scan_id")
             # the merge's own check of how much the two share (ohs.server.aligning AlignManager._shared): said here too
             caution = f" {res['caution']}" if res.get("caution") else ""
+            # the asked place decided which way the pass goes (ENGINE_PLAN SR10): said with the merge too
+            place = ((c.get("chain") or {}).get("align") or {}).get("place") or {}
+            decided = f" {place['words']}" if place.get("decided") and place.get("words") else ""
             self._set_chain(pid, sid, state="merged", step="merge", merged_scan_id=mid,
                             message=f"Merged with \"{first_name}\" into \"{(res.get('scan') or {}).get('name') or mid}\". "
-                                    f"\"{first_name}\" itself is unchanged.{caution}")
+                                    f"\"{first_name}\" itself is unchanged.{decided}{caution}")
             self.st.notify("info", f"Second pass merged with \"{first_name}\"")
 
     # ------------------------------------------------------------------ views

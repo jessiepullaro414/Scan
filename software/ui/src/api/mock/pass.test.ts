@@ -43,6 +43,8 @@ const project: Project = { id: "p1", name: "Bracket", created: "now", modified: 
 const jobs = new Map<string, Job>();
 let n = 0;
 let accept = true;
+let place: Record<string, unknown> | null = null; // the asked place weighed (ENGINE_PLAN SR10), when the stand-in says so
+let merges = 0;
 const made = (kind: string, result: Record<string, unknown> | null = null): Job => {
   const j: Job = { id: `j-${++n}`, kind, state: "running", progress: 0, message: "", result, error: null, created: "now" };
   jobs.set(j.id, j);
@@ -51,9 +53,9 @@ const made = (kind: string, result: Record<string, unknown> | null = null): Job 
 const logs: string[] = [];
 const host: PassHost = {
   makeMesh: () => made("process_scan"),
-  align: (_p, body) => made("align", { accepted: accept, verdict: accept ? "Aligned: 80 % within 1 mm." : "Not aligned: not sure.", T: [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]], target: body.target, source: body.source }),
+  align: (_p, body) => made("align", { accepted: accept, verdict: accept ? "Aligned: 80 % within 1 mm." : "Not aligned: not sure.", T: [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]], target: body.target, source: body.source, ...(place ? { place } : {}) }),
   merge: (p, body) => {
-    const m = scan("m1", String(body.name), { merged_from: [{ id: "s1", name: "Top" }] });
+    const m = scan(`m${++merges}`, String(body.name), { merged_from: [{ id: "s1", name: "Top" }] });
     return made("merge", { scan_id: m.id, scan: m, _add: () => p.scans.push(m) });
   },
   check: () => answer,
@@ -120,5 +122,20 @@ check(c.common!.after_ok! > c.common!.before_ok! && c.missing!.why === null && l
 const view = passes.view(project, pass);
 check(view.first.name === "Top" && view.areas_faces?.length === 2 && view.steps.length === 3, "the view");
 check(refused(() => passes.view(project, first))?.detail.includes("is not a second pass") === true, "an ordinary scan has no pass");
+
+// ---------------------------------------------------------------- the place decided (ENGINE_PLAN SR10): said with the merge
+const words = "The shapes alone fit about as well another way (91 % as well as this one, 73 mm away), so the place the app asked the pass to be scanned from (for area 1) decided: in this position the pass was scanned from about there (typically 51 mm and 9° from it), in the other 240 mm and 64° away. If you scanned the pass from somewhere else, this position is wrong: align it on the Align page with matching points.";
+place = { decided: true, group: 0, area: 0, why: null, words, poses: [] };
+const two = passes.link(project, { scan_id: "s1", tolerance_mm: 0.3, version: 3, areas: [0] });
+const pass2 = scan("s3", "Pass 2", { continues: two.link, status: "recorded", result: { mesh_url: "/m/s3.ply", stl_url: "", laser_points_url: null, report: {} } });
+project.scans.push(pass2);
+passes.started(pass2, two.faces);
+passes.afterStop(project, pass2);
+finish(two.link.chain.jobs.process);
+finish(two.link.chain.jobs.align);
+check(two.link.chain.align?.place?.decided === true, "the chain keeps the place");
+finish(two.link.chain.jobs.merge);
+check(two.link.chain.state === "merged" && two.link.chain.message.includes("itself is unchanged. " + words), "the merged message says the place decided");
+place = null;
 
 console.log(`mock pass.test: ${checks} checks passed`);

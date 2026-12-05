@@ -143,12 +143,13 @@ def load_tag_map(path: str | Path) -> TagMap:
 
 
 def align_with_tags(src: Any, dst: Any, tags_src: TagMap | None, tags_dst: TagMap | None, params: Any = None, *,
-                    same_setup: bool = False) -> tuple[Any, dict | None]:
+                    same_setup: bool = False, place: dict | None = None) -> tuple[Any, dict | None]:
     """:func:`ohs.align.pairwise.align_pair` of the scan ``src`` to ``dst``, from the tags both saw
     when they share some and agree, else (or when that start is not accepted) from the shape's own
     guesses. Returns ``(the alignment, what the tags did)``: ``None`` when the two share no tag,
     else ``{"shared", "used", "left_out", "rms_mm", "start"}`` (``start``: ``"accepted"``, or why
-    the tags gave no accepted start)."""
+    the tags gave no accepted start). ``place``: the place a second pass was asked from
+    (:func:`ohs.align.pairwise.align_pair`), for the start from the shape's own guesses only."""
     from ohs.align.pairwise import AlignParams, align_pair  # noqa: PLC0415
 
     p = params if params is not None else AlignParams()
@@ -181,7 +182,9 @@ def align_with_tags(src: Any, dst: Any, tags_src: TagMap | None, tags_dst: TagMa
         elif shared:
             row = {"shared": shared, "used": [], "left_out": [], "rms_mm": None,
                    "start": "the shared tags do not agree with each other"}
-    return align_pair(src, dst, params, same_setup=same_setup), row
+    if place is None:  # as before the place existed
+        return align_pair(src, dst, params, same_setup=same_setup), row
+    return align_pair(src, dst, params, same_setup=same_setup, place=place), row
 
 
 def tag_pose_sigma_mm(tp: TagPose) -> float:

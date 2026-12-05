@@ -165,9 +165,9 @@ def scan_through_server(url: str, recording: Path, body: dict, timeout: float = 
     """Connect ``recording`` as a replay (no loop), ``POST /api/scan/start`` with ``body`` at once, and wait
     until the replay's end has stopped the scan. By default the replay is the app's own (realtime: how many
     frames the scan records depends on the load). With ``held`` it is :class:`HeldReplay`, released once the
-    scan records: the scan records every frame of the recording on every run (not yet used by
-    ``tests/test_server_second_pass.py``: with every frame its pass is refused by the alignment as ambiguous,
-    review 2026-12-04; the scenario is to be settled). Returns ``{"start": response json, "scan_id"}``; the
+    scan records: the scan records every frame of the recording on every run (``tests/test_server_second_pass.py``
+    uses it since ENGINE_PLAN SR10: with every frame its pass fits about as well turned round, and the place the app
+    asked the pass to be scanned from decides). Returns ``{"start": response json, "scan_id"}``; the
     start's response is returned as is when it is not 200 (nothing is waited for then)."""
     import pytest
     import requests

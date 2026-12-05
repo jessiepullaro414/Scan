@@ -1,7 +1,8 @@
 """A second pass that joins the first, through the real server (FEATURE_PLAN N2; APP_API.md "A second pass").
 
 The routes are called as the app's clicks call them: the simulated bracket is replayed as the device
-(``tests/second_pass_sim.py``); the first scan is started, stopped by the replay's end, made into a
+(``tests/second_pass_sim.py``), with the replay that loses no frame (``held=True``: the same frames, so the same
+result, on every run; ENGINE_PLAN SR10); the first scan is started, stopped by the replay's end, made into a
 mesh and checked; its reasons give the places to scan the weak areas from. The second pass is
 rendered along one of those places (the largest area on the part itself, not on the table) and
 started with ``continues``; after its Stop the server makes it into a mesh, aligns it to the first
@@ -88,7 +89,7 @@ def env(tmp_path_factory):
         url = srv.url
         st = app.state.studio
         pid = requests.post(url + "/api/projects", json={"name": "Bracket"}, timeout=T).json()["id"]
-        first = scan_through_server(url, rec1, {"project_id": pid, "name": "First"})
+        first = scan_through_server(url, rec1, {"project_id": pid, "name": "First"}, held=True)
         assert first["status"] == 200, first
         sid = first["scan_id"]
         r = requests.post(f"{url}/api/projects/{pid}/scans/{sid}/process", json={}, timeout=T)
@@ -192,7 +193,7 @@ def test_two_passes_through_the_route_give_a_merged_scan_whose_check_share_is_hi
         st.jobs.cancel(jid)
 
     monkeypatch.setattr(st.passes, "after_stop", after_stop_then_cancel)
-    second = scan_through_server(url, rec2, {"project_id": pid, "name": "Pass", "continues": cont})
+    second = scan_through_server(url, rec2, {"project_id": pid, "name": "Pass", "continues": cont}, held=True)
     assert second["status"] == 200, second
     assert second["start"]["continues"] == {"scan_id": sid, "scan_name": "First"}
     pas = second["scan_id"]

@@ -1769,7 +1769,7 @@ export type PassChain = {
   jobs: Partial<Record<PassStep, string>>;
   message: string;
   merged_scan_id?: string | null;
-  align?: { accepted: boolean; verdict: string; overlap?: number | null; rms_mm?: number | null; little_shared?: boolean | null; caution?: string | null } | null;
+  align?: { accepted: boolean; verdict: string; overlap?: number | null; rms_mm?: number | null; little_shared?: boolean | null; caution?: string | null; place?: AlignPlace | null } | null;
 };
 export type PassArea = { index: number; kind: CheckKind; area_mm2: number; center: [number, number, number]; n_faces: number };
 /** The link a pass's scan entry keeps (`Scan.continues`). */
@@ -1900,6 +1900,23 @@ export type AlignResult = {
   not_held?: string | null;
   /** What the page says and offers about holding the tags' pose; null or left out: nothing (older servers too). */
   hold?: AlignHold | null;
+  /** The place a second pass was asked from, weighed (ENGINE_PLAN SR10): present only when a place was given and another
+   *  pose fitted about as well; `words` is said in the verdict too. */
+  place?: AlignPlace;
+};
+
+/**
+ * The asked place of a second pass, weighed by the alignment (APP_API.md, Rules, "The place a second pass was asked
+ * from"; ENGINE_PLAN SR10). `decided`: the place chose the position (`words` says so, and what to do if the pass was
+ * scanned from elsewhere); else `why` it did not, in one word, and `words` says it (null when a later check refused).
+ */
+export type AlignPlace = {
+  decided: boolean;
+  group: number | null; // which of the close poses it chose
+  area: number | null; // the asked area (index; the app says "Area n + 1")
+  why: "stale" | "areas" | "moved" | "frames" | "unknown" | "none" | "several" | "near" | "not_accepted" | null;
+  words: string | null;
+  poses: { group: number; share: number; apart_mm: number; miss_mm: number; camera_mm: number; view_deg: number; distance_mm: number; agrees: boolean }[];
 };
 
 /**

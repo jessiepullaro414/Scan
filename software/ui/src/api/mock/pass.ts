@@ -8,7 +8,7 @@
  * largest partly). The demo's alignment refuses a pass named "underside" (or "bottom") when the part was
  * moved, as the Align page's demo does.
  */
-import type { CheckResult, Job, PassChain, PassCompare, PassLink, PassView, Project, Scan } from "../types";
+import type { AlignPlace, CheckResult, Job, PassChain, PassCompare, PassLink, PassView, Project, Scan } from "../types";
 import { HttpError } from "./host.ts";
 
 export const MERGE_NOTE =
@@ -159,6 +159,7 @@ export class MockPasses {
         rms_mm: (r.rmse_mm as number) ?? null,
         little_shared: (r.little_shared as boolean | undefined) ?? null,
         caution: (r.caution as string | undefined) ?? null,
+        place: (r.place as AlignPlace | undefined) ?? null, // the asked place weighed (ENGINE_PLAN SR10)
       };
       if (!align.accepted) {
         this.set(s, {
@@ -177,7 +178,10 @@ export class MockPasses {
       const merged = r.scan as Scan | undefined;
       // the merge's own check of how much the two share: said here too, as the engine's chain does
       const caution = typeof r.caution === "string" && r.caution ? ` ${r.caution}` : "";
-      this.set(s, { state: "merged", merged_scan_id: String(r.scan_id), message: `Merged with "${link.scan_name}" into "${merged?.name ?? r.scan_id}". "${link.scan_name}" itself is unchanged.${caution}` });
+      // the asked place decided which way the pass goes (ENGINE_PLAN SR10): said with the merge too, as the engine does
+      const place = link.chain.align?.place;
+      const decided = place?.decided && place.words ? ` ${place.words}` : "";
+      this.set(s, { state: "merged", merged_scan_id: String(r.scan_id), message: `Merged with "${link.scan_name}" into "${merged?.name ?? r.scan_id}". "${link.scan_name}" itself is unchanged.${decided}${caution}` });
       this.host.log("info", `Second pass merged with "${link.scan_name}"`);
     }
   }

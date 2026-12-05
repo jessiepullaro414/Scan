@@ -2996,3 +2996,31 @@ type ThinPartsHint = {
   a coarser mesh detail." When the limit itself was reached the warning is the one it was.
 - `mesh_capacity.mb` is what the pool holds. The pool now grows by half, not by doubling, so `mb` is no longer a power
   of two (a merge of two thin-preset scans with 77,598 bricks: 3280.5, was 4096). No result of a scan changes.
+
+### A second pass: the asked place may decide between two equal fits (SR10)
+
+```ts
+// AlignResult gains (present only when a place was given and another pose fitted within 0.9 of the best):
+place?: {
+  decided: boolean;            // the place chose the pose of this result (false when it could not, or a later check refused)
+  group: number | null;        // the group it chose
+  area: number | null;         // the area the place was asked for (0-based; the sentence says area + 1)
+  why: "stale" | "areas" | "moved" | "frames" | "unknown" | "none" | "several" | "near" | "not_accepted" | null;
+  words: string | null;        // the sentence added to the verdict
+  poses: { group: number; share: number; apart_mm: number; miss_mm: number; camera_mm: number; view_deg: number;
+           distance_mm: number; agrees: boolean }[];   // each close pose against the asked place
+};
+```
+
+- The pass chain's `align` (in the pass's `chain`) carries the same `place`, and a merged pass's message adds the
+  sentence when the place decided: "The shapes alone fit about as well another way (91 % as well as this one, 73 mm
+  away), so the place the app asked the pass to be scanned from (for area 4) decided: in this position the pass was
+  scanned from about there (typically 51 mm and 9° from it), in the other 240 mm and 64° away. If you scanned the pass
+  from somewhere else, this position is wrong: align it on the Align page with matching points."
+- When the place was weighed and could not choose, the refusal ("Not aligned: not sure which way it goes: ...") gains
+  "The place the app asked the pass to be scanned from did not settle it: <reason>." The reasons: `stale` (the first
+  scan's mesh changed since the check), `areas` (the asked poses are for more than one area), `moved` (the part was
+  moved), `frames` (fewer than 10 frames of the pass have a pose), `unknown` (a pose could not be compared), `none`
+  (no pose agrees with the place), `several` (more than one agrees), `near` (another pose is not clearly away from it).
+- Only the second-pass chain passes a place; `POST .../align` on the Align page never does. Without a place every
+  result is as before.
