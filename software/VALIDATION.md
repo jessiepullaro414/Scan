@@ -9007,6 +9007,13 @@ full alignments of a symmetric block and failed by chance once (Open3D's first g
 refinement and grouping repeat exactly from the same starts); rebuilt on fixed starts they passed 23 of 23 in ten
 runs. The check of the change: 171 passed on the graphics card and on the processor (the rule's tests, the alignment's and the server's, the engine's sentences and the second-pass test), ruff clean.
 
+**The fourth whole-suite run (on 6c965df).** Graphics card: 3,158 passed, 18 skipped, none failed (1 h 11 min).
+Processor: 3,081 passed, 95 skipped, none failed (1 h 11 min). The second-pass test, the one failure of the last two
+runs on the graphics-card path, passes in the whole suite now that it runs on the lossless replay and the asked place
+decides. Driver timeouts: 5 before and after; no restart. The exe rebuilt from 6c965df is 527 MB and starts in 2 s;
+its alignment check passes (99 % within 1 mm, typically 0.12 mm, 9 of 9 starting guesses agree) and it gives the same
+wall and hole readings as the Python engine.
+
 **Remove the table and a plate about as thick as the margin (SR2).** Simulated scenes, the box scene with a plate
 beside it. On the original code:
 
