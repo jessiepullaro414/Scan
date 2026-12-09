@@ -9192,7 +9192,9 @@ showed that with the switch off the two paths already differ on such square fram
 of a plate frame, the count and distance on 528), from the same rounding of the voxel's own pixel; in turned frames
 they agree. That is the engine as it was, on simulated frames only a test would make, and it is left alone.
 
-**Checks.** From a frozen copy of the index, this PC, the eleven test files of fusion (the fusion model, the footprint read, thin features, the launches, opposite sides, the pool, fine walls, the unchanged app chain, the curve adjustment): graphics card 116 passed, 10 skipped; processor 102 passed, 24 skipped; ruff clean; no driver timeout (5 before and after every run on the card). The kernel change was reviewed independently before its first run on the card, and the review's findings (the reach of the window, the fine-walls model, the noise scenes, a stricter two-path test) were mended before it. The whole suite follows this commit.
+**Checks.** From a frozen copy of the index, this PC, the eleven test files of fusion (the fusion model, the footprint read, thin features, the launches, opposite sides, the pool, fine walls, the unchanged app chain, the curve adjustment): graphics card 116 passed, 10 skipped; processor 102 passed, 24 skipped; ruff clean; no driver timeout (5 before and after every run on the card). The kernel change was reviewed independently before its first run on the card, and the review's findings (the reach of the window, the fine-walls model, the noise scenes, a stricter two-path test) were mended before it.
+
+**The whole suite and the exe on e44b86a** (the fifth whole run since the source review). Graphics card: 3,183 passed, 18 skipped in 1 h 14 min. Processor: 3,104 passed, 97 skipped in 1 h 14 min. No failure on either path and no driver timeout. The exe built from the same commit: 527 MB, starts in 2 s; its alignment, wall and hole checks give the same readings as Python.
 
 ## What the metrics mean
 
