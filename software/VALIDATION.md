@@ -9105,6 +9105,95 @@ is why it needed far less. Growth by half makes more copies (8 steps and 201,760
 against 5 steps and 126,976 by doubling); the time of the test did not change. Not verified: a real out-of-memory
 on this graphics card; the rollback is tested with a stand-in that fails the n-th allocation.
 
+## The footprint read (ENGINE_PLAN SR1b, 2026-12-09): written, measured, left off
+
+In fusion each voxel takes the depth of the one pixel its centre projects to. A feature narrower than a voxel is then
+fused as empty space in every frame where that pixel looks past it, which is why the wider brick search of SR1 lost
+strips of 0.3 and 0.5 mm ("The wider brick search (SR1)" above). The task was to let a voxel read its footprint in
+the picture (the pixels within half a voxel of its projection, at most 2 px each way), to measure it, and to switch
+it on only if every scorecard scene is better or the same. It is written, on both paths, and it stays off.
+
+**Four rules on small scenes** (processor path, 1 mm voxel, simulated depth; change against today):
+
+| Rule | 45 degree plane | Free edge over a background | 1 mm wall | 2 mm wall | Slots 0.5 and 2 mm |
+|---|---|---|---|---|---|
+| A. The nearest valid depth of the footprint | moved 0.21 mm | grew 0.4 mm | 0.64 mm thicker | lost | 39 vertices inside, the 0.5 mm one half closed |
+| B. Only a voxel whose own pixel has no depth or looks past it, from any pixel that holds it | same | grew 0.4 mm | same | same | 39 vertices inside, the 0.5 mm one half closed |
+| D. Such a voxel is left unfused | same | shrank 0.26 mm | same | same | same |
+| C. As B, and the pixel must have pixels that look past it on both sides (a strip, not an edge) | same | same | same | same | same |
+
+Rule C was built. A 0.5 mm plate, a free edge over nothing (with and without the gap guard) and a 1 mm slot were
+the same under every rule.
+
+**Noise.** With rule C alone, lone wrong pixels 20 mm in front of a plane made surface: 4 -> 2,192 stray vertices at
+150 mm, 0 -> 119 at 400 mm, 0 -> 30 at 250 mm with a 0.5 mm voxel. The mend, on both paths: the pixel read must have
+a neighbour (of its four) whose depth is in the voxel's band too. After it, on six scenes (lone outliers, a step with
+a line of in-between pixels, the same sparse, specks of 2 and 6 px, a 1 px pin seen end-on; each at 150 and 400 mm
+with a 1 mm voxel and at 250 mm with a 0.5 mm voxel, with and without the gap guard) the read adds no stray vertex.
+Its one cost: the end-on pin at 150 mm has 5 vertices, as today; rule C without the mend gave it 9.
+
+**The strips of SR1** (a wall seen edge-on; vertices on the strip's top and its measured width in mm), the rows
+where the read changes something:
+
+| Frames, width, position | Today | Search on (SR1) | Footprint read on | Both on |
+|---|---|---|---|---|
+| 10, 0.3 mm, 0 | 0, 0.0 | 0, 0.52 | 15, 0.45 | 45, 0.73 |
+| 10, 0.3 mm, 1/3 | none | none | none | 15, 0.29 |
+| 10, 0.5 mm, 0 | 15, 0.56 | 15, 0.54 | 45, 0.56 | 45, 0.73 |
+| 10, 0.5 mm, 1/3 | 0, 0.17 | 0, 0.34 | 0, 0.17 | 0, 0.48 |
+| 30, 0.3 mm, 0 | 45, 0.93 | 0, 0.22 (lost) | 45, 0.93 | 45, 0.63 |
+| 30, 0.3 mm, 1/3 | none | none | 0, 0.47 | 15, 0.22 |
+| 30, 0.5 mm, 0 | 45, 0.72 | 15, 0.43 | 45, 0.72 | 45, 0.67 |
+| 30, 0.5 mm, 1/3 | 15, 0.65 | 0, 0.19 (lost) | 15, 0.65 | 15, 0.29 |
+
+Strips of 0.7 mm and wider are the same with the read on as with it off, in every row; strips at position 2/3
+narrower than 0.7 mm stay unmeshed. So the read gives back the tops the search lost and loses nothing that is meshed
+today. With both on the tops are back, but two strips are still thinner than today (0.63 against 0.93 mm, 0.29
+against 0.65 mm).
+
+**The fins on recorded depth** (fins-s0, 60 frames of the cached graphics-card depth at true poses, the thin-walls
+rules, processor path; mean gap between a wall's two faces, walls of 0.5, 1 and 2 mm): 1.077, 1.468, 2.189 mm off;
+1.086, 1.468, 2.189 mm on. A third of the projected voxels (32.5 %) have an own pixel without depth or looking past
+them and so look at their footprint (6.1 px on average); 0.17 % end up reading another pixel. Fusing a frame on the
+processor: 863 -> 1,033 ms (median, +20 %).
+
+**The scorecard** (graphics card, the app's chain, 36 recordings, against the baseline `2026-12-09-gpu-core-app`
+made the same morning from the code of 6c965df; a run takes about an hour):
+
+| | Footprint read on | Search and footprint read on |
+|---|---|---|
+| Worse | holes-high, hard-bracket-speckle | holes-low, holes-high, hard-bracket-dark, hard-bracket-speckle |
+| holes-high, tracked: bores answered (mean of 3) | 2.333 -> 2.000 (one lost on s0) | the same |
+| holes-high, tracked: centre of the 25 mm hole | 0.058 mm further on s2 | not flagged |
+| holes-high, true poses: far points of the part | +0.0001 on s1 | +0.0003 on s1 |
+| holes-low, tracked: bore diameter | not flagged | 0.196 mm further on s2 (mean -0.610 -> -0.673) |
+| hard-bracket-dark, tracked: share over 0.3 mm | not flagged | +0.0010 on hard-dark2 |
+| hard-bracket-speckle, tracked: left boss radius | 0.032 mm further on hard-speck | the same |
+| hard-bracket-speckle, tracked: right boss radius | 0.477 mm further on hard-speck | the same |
+| hard-bracket-speckle, true poses: left boss radius | 0.065 mm further on hard-speck | the same |
+| Same | panel200, bracket240, sheet, fins, plate05, holes-low, hard-bracket-dark, hard-plate-0.5mm | panel200, bracket240, sheet, fins, plate05, hard-plate-0.5mm |
+| Changed, no spread to judge by | e2e-sphere, e2e-panel, the three seams | the same |
+| A frame on the card, tracked | +0 to +2.7 ms (131 -> 134 ms on e2e-sphere) | -3.0 to +1.9 ms |
+
+Neither is better or the same on every scene, so by E-D1 both stay off. The scorecard on the processor path was not
+run: the graphics-card result already decides. Not looked into: which voxels the read changes on the speckled
+bracket and on the plate 120 mm above its background, where no strip narrower than a voxel is modelled.
+
+**With the switch off nothing changed.** On the graphics card, fins-s0 (60 frames of cached depth at true poses, the thin-walls rules), the code of 6c965df against the new code at its defaults, three runs of each in turn, three passes a run: the mesh is the same byte for byte in all 18 passes (495,880 vertices, 14,249 bricks, one checksum). Fusing a frame takes 21.9 to 22.9 ms before and 22.0 to 22.8 ms now (the median of a pass); the 60 frames take 1.46 to 1.49 s before and 1.45 to 1.47 s now (passes after the first). On the processor a test compares the default, voxel by voxel, with a copy of the integrate as it was.
+
+**The two paths against each other.** The first run of the new kernel on the graphics card differed from the
+processor on 45 of 2,892 changed voxels in one test scene. A diagnosis on the card placed all 63 differences of the
+test's scenes: 61 where an edge of the footprint window lies within 0.001 px of a whole pixel (the two paths round
+it to different sides) and 2 where the voxel's own pixel does; none unexplained, and every one in a test frame
+exactly square to the voxel lattice, where whole columns of voxels sit on such an edge. In frames turned by about a
+degree there were none. The test's frames are now turned, and one test keeps a square frame with its own bound (at
+most 3 % of the changed voxels, each shown to be on a knife edge in double precision). Changed voxels in the test's turned scenes, of which it asks for 80 % so that it cannot pass by comparing nothing: 2,508, 3,853, 2,696, 6,841, and 0 on a plate, where there is nothing to read; 2,263 in the square frame. The same diagnosis
+showed that with the switch off the two paths already differ on such square frames (the look pixel on 2,900 voxels
+of a plate frame, the count and distance on 528), from the same rounding of the voxel's own pixel; in turned frames
+they agree. That is the engine as it was, on simulated frames only a test would make, and it is left alone.
+
+**Checks.** From a frozen copy of the index, this PC, the eleven test files of fusion (the fusion model, the footprint read, thin features, the launches, opposite sides, the pool, fine walls, the unchanged app chain, the curve adjustment): graphics card 116 passed, 10 skipped; processor 102 passed, 24 skipped; ruff clean; no driver timeout (5 before and after every run on the card). The kernel change was reviewed independently before its first run on the card, and the review's findings (the reach of the window, the fine-walls model, the noise scenes, a stricter two-path test) were mended before it. The whole suite follows this commit.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

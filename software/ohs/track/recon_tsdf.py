@@ -29,6 +29,23 @@ whose sample has no depth still get their bricks; about 1.5-2 % more bricks. A b
 truncation) lies in its sample's depth band and keeps the sample alone. Off: the samples alone, as before.
 With a GPU this search runs there: a hash set of the frame's bricks, of which only the list comes
 back (keys of 10 bits per axis, within 512 bricks of the first camera; beyond that, the CPU search).
+
+**The footprint read** (``footprint``, OFF by default, ``ConfidenceTsdf(footprint=True)`` turns it on; ENGINE_PLAN
+SR1b). A voxel reads the depth of the one pixel its centre projects to, so a feature narrower than a voxel is fused
+as free space in every frame where that pixel lands on what lies behind it. With the footprint read, a voxel whose
+centre pixel has no depth, or carves it (depth beyond the voxel's band, and the gap guard keeps the pixel), reads
+instead a pixel of its footprint: the pixels whose centre lies within half a voxel of the projection (``voxel fx /
+z / 2`` px, about 3 x 3 at 1 mm and 250 mm), at most ``FOOTPRINT_PX`` (2) from the centre pixel. Of those with depth
+that the gap guard keeps and whose band holds the voxel, it takes the nearest (the first in row-major order on a
+tie), but only one with a carving pixel on either side along its row or its column, within the footprint and one
+pixel round it, and one of whose four neighbours has depth in the band too: a proud feature narrower than the
+footprint (a strip, a wall seen edge-on), not a lone pixel (an outlier in front of a surface was read as a feature
+and made false surface: 2192 vertices in a test scene at 150 mm). An edge or a slot has
+carving pixels on one side only and is read as before, so neither grows; reading any footprint pixel whose band
+holds the voxel grew free edges by 0.4 mm and closed slots by a voxel, and the nearest one of the footprint moved a
+plane at 45 degrees by 0.2 mm. Everything is then read from the chosen pixel: depth, sigma, the factor next to
+missing depth, the gap guard, the four neighbours of the normal and the pixel of the look. A centre pixel the gap
+guard drops is read as before (no observation). Off: the centre pixel alone, bit for bit as before.
 Voxel ``(x, y, z)`` of brick ``b`` sits at world position ``(8 b + (x, y, z)) *
 voxel_mm``, Open3D's convention for block resolution 8. Per voxel, 40 bytes:
 
@@ -251,10 +268,35 @@ BLOCK_SEARCH = False
 # farthest pixel: within one truncation every pixel's depth lies in its sample's band [d - trunc, d + trunc], so
 # the sample alone stands for the block, as before (a negative value: every block)
 BLOCK_SPAN = 1.0
+# The footprint read (module docstring): the default of the constructor's ``footprint`` (internal: no setting).
+# Off (ENGINE_PLAN SR1b): every voxel reads the one pixel its centre projects to, as before. On: footprint=True.
+FOOTPRINT = False
+# ... and the most pixels the footprint reaches from the centre pixel, along each axis (5 x 5 at most)
+FOOTPRINT_PX = 2
 
 _SRC = r"""
 // OpenCL C 1.2. Sparse confidence TSDF of ohs/track/recon_tsdf.py (see its docstring).
 // Brick slot s holds voxels s * 512 + (lz * 64 + ly * 8 + lx), one array per channel.
+
+// The footprint read (module docstring): whether pixel (x, y) carves a voxel at camera z pz: inside the image, and
+// without depth or with depth beyond the voxel's band.
+int recon_fp_far(__global const float *depth, const int x, const int y, const int w, const int h, const float pz,
+                 const float trunc, const float depth_min, const float depth_max)
+{
+    if (x < 0 || x >= w || y < 0 || y >= h) return 0;
+    const float d = depth[y * w + x];
+    return !(d >= depth_min && d <= depth_max) || d - pz > trunc;
+}
+
+// ... and whether pixel (x, y) has depth in that voxel's band: inside the image, depth in range, within +-trunc of pz.
+int recon_fp_band(__global const float *depth, const int x, const int y, const int w, const int h, const float pz,
+                  const float trunc, const float depth_min, const float depth_max)
+{
+    if (x < 0 || x >= w || y < 0 || y >= h) return 0;
+    const float d = depth[y * w + x], s = d - pz;
+    return d >= depth_min && d <= depth_max && s >= -trunc && s <= trunc;
+}
+
 __kernel void recon_integrate(
     __global float *tsdf, __global float *wsum, __global float *m2, __global float *nobs,
     __global float *nlook, __global uint *luv,
@@ -270,7 +312,7 @@ __kernel void recon_integrate(
     const float voxel, const float trunc, const float depth_min, const float depth_max, const float look2,
     const float near2, const float hole_amp, const float hole_r2, const float back_cut, const float back_w,
     __global float *ow, __global float *ot, __global float *npos, const float cut2,
-    __global float *odx, __global float *ody, __global float *odz)
+    __global float *odx, __global float *ody, __global float *odz, const int fp_px)
 {
     const int gid = get_global_id(0);
     const int b = gid >> 9;
@@ -287,8 +329,66 @@ __kernel void recon_integrate(
     const float u = fx * px * iz + sk * py * iz + cx;
     const float v = fy * py * iz + cy;
     if (!(u >= -0.5f && u < (float)w - 0.5f && v >= -0.5f && v < (float)h - 0.5f)) return;
-    const int ui = min((int)floor(u + 0.5f), w - 1), vi = min((int)floor(v + 0.5f), h - 1);
-    const int pix = vi * w + ui;
+    int ui = min((int)floor(u + 0.5f), w - 1), vi = min((int)floor(v + 0.5f), h - 1);
+    int pix = vi * w + ui;
+    if (fp_px > 0) {
+        const int R = min(fp_px, 4);  // the reach, never more than 4 px: a work-item never runs long
+        // the footprint read (module docstring): a voxel whose centre pixel has no depth, or carves it (the gap
+        // guard keeps it, and its depth lies beyond the voxel's band), reads instead the nearest pixel of its
+        // footprint whose band holds it and that has a carving pixel on either side along its row or its column
+        // and a neighbour whose depth lies in the band too (the first in row-major order on a tie); everything
+        // below reads that pixel
+        const float dc = depth[pix];
+        if (!(dc >= depth_min && dc <= depth_max) || (gapg[pix] != 0.0f && dc - pz > trunc)) {
+            // the window: the pixels whose centre lies within half a voxel of (u, v), at most R from the centre
+            // pixel, the centre pixel always, inside the image
+            const float hu = 0.5f * voxel * fx * iz;
+            const float hv = 0.5f * voxel * fy * iz;
+            const float ulo = u - hu, uhi = u + hu, vlo = v - hv, vhi = v + hv;
+            const int lu = max(min(max(ui - R, (int)ceil(ulo)), ui), 0);
+            const int hu_ = min(max(min(ui + R, (int)floor(uhi)), ui), w - 1);
+            const int lv = max(min(max(vi - R, (int)ceil(vlo)), vi), 0);
+            const int hv_ = min(max(min(vi + R, (int)floor(vhi)), vi), h - 1);
+            float best = INFINITY;
+            int bu = ui, bv = vi;
+            for (int cv = lv; cv <= hv_; ++cv) {
+                for (int cu = lu; cu <= hu_; ++cu) {
+                    const int p = cv * w + cu;
+                    const float dp = depth[p];
+                    if (!(dp >= depth_min && dp <= depth_max) || gapg[p] == 0.0f) continue;
+                    const float s = dp - pz;
+                    if (!(s >= -trunc && s <= trunc && dp < best)) continue;
+                    // a lone pixel is no feature: one of its four neighbours has depth in the band too
+                    if (!(recon_fp_band(depth, cu - 1, cv, w, h, pz, trunc, depth_min, depth_max) ||
+                          recon_fp_band(depth, cu + 1, cv, w, h, pz, trunc, depth_min, depth_max) ||
+                          recon_fp_band(depth, cu, cv - 1, w, h, pz, trunc, depth_min, depth_max) ||
+                          recon_fp_band(depth, cu, cv + 1, w, h, pz, trunc, depth_min, depth_max))) continue;
+                    // a carving pixel on either side (fa, fb): along the row, else along the column
+                    int fa = 0, fb = 0;
+                    for (int x = cu - 1; x >= lu - 1 && !fa; --x)
+                        fa = recon_fp_far(depth, x, cv, w, h, pz, trunc, depth_min, depth_max);
+                    for (int x = cu + 1; x <= hu_ + 1 && fa && !fb; ++x)
+                        fb = recon_fp_far(depth, x, cv, w, h, pz, trunc, depth_min, depth_max);
+                    if (!(fa && fb)) {
+                        fa = 0;
+                        fb = 0;
+                        for (int y = cv - 1; y >= lv - 1 && !fa; --y)
+                            fa = recon_fp_far(depth, cu, y, w, h, pz, trunc, depth_min, depth_max);
+                        for (int y = cv + 1; y <= hv_ + 1 && fa && !fb; ++y)
+                            fb = recon_fp_far(depth, cu, y, w, h, pz, trunc, depth_min, depth_max);
+                    }
+                    if (fa && fb) {
+                        best = dp;
+                        bu = cu;
+                        bv = cv;
+                    }
+                }
+            }
+            ui = bu;
+            vi = bv;
+            pix = vi * w + ui;
+        }
+    }
     const float d = depth[pix];  // raw: NaN, or outside [depth_min, depth_max], is no depth
     if (!(d >= depth_min && d <= depth_max)) return;
     const float sdf = d - pz;
@@ -596,7 +696,7 @@ __kernel void recon_bricks(
 """
 _I, _F = np.int32, np.float32
 _ARGS = ([None] * 12 + [_I] + [None, None] + [_I, _I, _I] + [None, None] + [_F] * 5 + [_F] * 12 + [_F] * 10
-         + [None] * 3 + [_F] + [None] * 3)
+         + [None] * 3 + [_F] + [None] * 3 + [_I])
 _GAP_ROW_ARGS = [None, None, _I, _I, _I, _F, _F, None, _I]
 _GAP_DIST_ARGS = [None, None, _I, _I, _I]
 _GUARD_MARK_ARGS = [None, None, _I, _I, _I, _F, None, None, _I, _F, _F, _I] + [_F] * 8
@@ -829,6 +929,10 @@ class ConfidenceTsdf:
         The brick search also takes each block's nearest and farthest valid pixel (module docstring, "The block
         search"); ``None`` (the default): ``BLOCK_SEARCH`` (off: the samples alone, as before). True: on (to
         measure it; no setting shows it).
+    footprint:
+        A voxel whose centre pixel carves it may read a thin feature in its footprint (module docstring, "The
+        footprint read"); ``None`` (the default): ``FOOTPRINT`` (off: the centre pixel alone, as before). True: on (to
+        measure it; no setting shows it).
     """
 
     def __init__(self, K: np.ndarray, image_size: tuple[int, int], voxel_mm: float = 1.0, trunc_mm: float = 4.0,
@@ -838,8 +942,10 @@ class ConfidenceTsdf:
                  back_mm: float | None = None, opposite_mm: float | None = None,
                  opposite_shares: tuple[float, float] = (OPPOSITE_FROM, OPPOSITE_FULL),
                  sigma_guard_mm: float | None = None, sigma_guard_px: float | None = None,
-                 sigma_guard_angle: bool = True, block_search: bool | None = None) -> None:
+                 sigma_guard_angle: bool = True, block_search: bool | None = None,
+                 footprint: bool | None = None) -> None:
         self.block_search = bool(BLOCK_SEARCH if block_search is None else block_search)
+        self.footprint = bool(FOOTPRINT if footprint is None else footprint)
         self.voxel_mm, self.trunc_mm = float(voxel_mm), float(trunc_mm)
         self.depth_min_mm, self.depth_max_mm = float(depth_min_mm), float(depth_max_mm)
         if not (self.voxel_mm > 0 and self.trunc_mm > 0 and 0 <= self.depth_min_mm < self.depth_max_mm):
@@ -1495,6 +1601,97 @@ class ConfidenceTsdf:
         out[1:-1, 1:-1] = np.where(ok[..., None], n, np.nan)
         return out
 
+    def _footprint_pixels(self, u: np.ndarray, v: np.ndarray, ui: np.ndarray, vi: np.ndarray, z: np.ndarray,
+                          iz: np.ndarray, depth: np.ndarray, guard: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """The footprint read (module docstring): per voxel (its centre's projection ``u``, ``v``, its centre pixel
+        ``ui``, ``vi``, camera z ``z`` and ``1 / z``), the pixel it reads, ``(ui, vi)``. ``depth`` 0 = none,
+        ``guard`` (flat) the gap guard's drop. What ``recon_integrate`` does with ``fp_px``."""
+        h, w = depth.shape
+        K = self.K
+        R = min(int(FOOTPRINT_PX), 4)  # never more than 4 px, as the kernel
+        tr = np.float32(self.trunc_mm)
+        df, gf = depth.ravel(), guard.ravel()
+        ui, vi = ui.copy(), vi.copy()
+        pc = vi * w + ui
+        dc = df[pc]
+        todo = np.flatnonzero((dc <= 0) | (~gf[pc] & (dc - z > tr)))  # the centre has no depth, or carves the voxel
+        if not len(todo):
+            return ui, vi
+        import cv2
+
+        # only those with a depth near enough in the 5 x 5 round the centre pixel can read another (the least depth
+        # the voxel may read there, minus z, is the least of the differences: the same test as below)
+        near = cv2.erode(np.where((depth > 0) & ~guard.reshape(h, w), depth, np.float32(np.inf)).astype(np.float32),
+                         np.ones((2 * R + 1, 2 * R + 1), np.uint8), borderType=cv2.BORDER_CONSTANT,
+                         borderValue=float("inf")).ravel()
+        todo = todo[near[pc[todo]] - z[todo] <= tr]
+        if not len(todo):
+            return ui, vi
+        u0, v0, zt, iz0 = ui[todo], vi[todo], z[todo], iz[todo]
+        # the window: the pixels whose centre lies within half a voxel of the projection, at most R from the centre
+        # pixel, the centre pixel always, inside the image
+        hu = np.float32(0.5) * np.float32(self.voxel_mm) * np.float32(K[0, 0]) * iz0
+        hv = np.float32(0.5) * np.float32(self.voxel_mm) * np.float32(K[1, 1]) * iz0
+        lu = np.maximum(np.minimum(np.maximum(u0 - R, np.ceil(u[todo] - hu).astype(np.int64)), u0), 0)
+        hu_ = np.minimum(np.maximum(np.minimum(u0 + R, np.floor(u[todo] + hu).astype(np.int64)), u0), w - 1)
+        lv = np.maximum(np.minimum(np.maximum(v0 - R, np.ceil(v[todo] - hv).astype(np.int64)), v0), 0)
+        hv_ = np.minimum(np.maximum(np.minimum(v0 + R, np.floor(v[todo] + hv).astype(np.int64)), v0), h - 1)
+
+        def far(qu: np.ndarray, qv: np.ndarray, zq: np.ndarray) -> np.ndarray:
+            # a pixel that carves the voxel: inside the image, without depth or with depth beyond the voxel's band
+            ins = (qu >= 0) & (qu < w) & (qv >= 0) & (qv < h)
+            dq = df[np.where(ins, qv * w + qu, 0)]
+            return ins & ((dq <= 0) | (dq - zq > tr))
+
+        def band_neighbour(c: np.ndarray, cu: np.ndarray, cv: np.ndarray) -> np.ndarray:
+            # a lone pixel is no feature: one of its four neighbours has depth in the voxel's band too
+            zc = zt[c]
+            out = np.zeros(len(c), bool)
+            for qu, qv in ((cu - 1, cv), (cu + 1, cv), (cu, cv - 1), (cu, cv + 1)):
+                ins = (qu >= 0) & (qu < w) & (qv >= 0) & (qv < h)
+                dq = df[np.where(ins, qv * w + qu, 0)]
+                sq = dq - zc
+                out |= ins & (dq > 0) & (sq >= -tr) & (sq <= tr)
+            return out
+
+        def flanked(c: np.ndarray, cu: np.ndarray, cv: np.ndarray) -> np.ndarray:
+            # a pixel with a carving pixel on either side along its row, or along its column, within the window and
+            # one pixel round it: a proud feature narrower than the footprint (an edge, a slot: one side only)
+            zc = zt[c]
+            sides = []
+            for lo, hi, along_u in ((lu[c] - 1, hu_[c] + 1, True), (lv[c] - 1, hv_[c] + 1, False)):
+                at = cu if along_u else cv
+                a_, b_ = np.zeros(len(c), bool), np.zeros(len(c), bool)
+                for k in range(1, 2 * R + 3):
+                    m = at - k >= lo
+                    if m.any():
+                        a_ |= m & (far(cu - k, cv, zc) if along_u else far(cu, cv - k, zc))
+                    m = at + k <= hi
+                    if m.any():
+                        b_ |= m & (far(cu + k, cv, zc) if along_u else far(cu, cv + k, zc))
+                sides.append(a_ & b_)
+            return sides[0] | sides[1]
+
+        best = np.full(len(todo), np.inf, np.float32)
+        bu, bv = u0.copy(), v0.copy()
+        for dv in range(-R, R + 1):  # row-major: the first on a tie
+            cv_ = v0 + dv
+            okv = (cv_ >= lv) & (cv_ <= hv_)
+            for du in range(-R, R + 1):
+                cu = u0 + du
+                ok = okv & (cu >= lu) & (cu <= hu_)
+                dp = df[np.where(ok, cv_ * w + cu, 0)]
+                s = dp - zt
+                ok &= (dp > 0) & ~gf[np.where(ok, cv_ * w + cu, 0)] & (s >= -tr) & (s <= tr) & (dp < best)
+                c = np.flatnonzero(ok)  # the band holds the voxel, nearer than the best so far: is it a thin feature?
+                if len(c):
+                    c = c[band_neighbour(c, cu[c], cv_[c])]
+                    c = c[flanked(c, cu[c], cv_[c])]
+                    best[c], bu[c], bv[c] = dp[c], cu[c], cv_[c]
+        found = np.isfinite(best)
+        ui[todo[found]], vi[todo[found]] = bu[found], bv[found]
+        return ui, vi
+
     def _integrate_cpu(self, slots: np.ndarray, keys: np.ndarray, depth: np.ndarray, wmap: np.ndarray,
                        sigma_mm: np.ndarray | None, R_cw: np.ndarray, t_cw: np.ndarray,
                        seen: np.ndarray | None = None) -> None:
@@ -1527,6 +1724,9 @@ class ConfidenceTsdf:
         ui = np.minimum(np.floor(u[sel] + 0.5).astype(np.int64), w - 1)
         vi = np.minimum(np.floor(v[sel] + 0.5).astype(np.int64), h - 1)
         pix = vi * w + ui
+        if self.footprint:  # the pixel the voxel reads (module docstring, "The footprint read")
+            ui, vi = self._footprint_pixels(u[sel], v[sel], ui, vi, z[sel], iz[sel], depth, guard)
+            pix = vi * w + ui
         d = depth.ravel()[pix]
         sdf = d - z[sel]
         wt = wmap.ravel()[pix]
@@ -1678,7 +1878,8 @@ class ConfidenceTsdf:
                 self.gap_near_px ** 2, self.hole_amp, self.hole_r_px ** 2,
                 _BACK_OFF if self.back_mm is None else self.back_mm, BACK_WEIGHT,
                 *((b["w2"], b["t2"], b["npos"], self.opposite_mm, b["dx"], b["dy"], b["dz"]) if self.opposite_mm is not None
-                  else (b["tsdf"], b["tsdf"], b["tsdf"], 0.0, b["tsdf"], b["tsdf"], b["tsdf"])))  # off: the kernel does not touch them
+                  else (b["tsdf"], b["tsdf"], b["tsdf"], 0.0, b["tsdf"], b["tsdf"], b["tsdf"])),  # off: the kernel does not touch them
+                int(FOOTPRINT_PX) if self.footprint else 0)  # the footprint read: its reach (px), 0 off
 
         def run(b0: int, b1: int) -> Any:
             # bricks b0 .. b1 of the lists: work-items b0 * 512 on (the kernel stops at brick b1); every voxel is its

@@ -427,6 +427,164 @@ def test_gpu_and_numpy_agree_with_the_short_band():
             v.close()
 
 
+def border_frames(rng, n: int = 3, turned: bool = False) -> list:
+    """The plane with one-pixel proud strips at the image's border (columns 0, 1 and W - 2, row 1), sigmas that vary
+    (some NaN), and a patch left out on purpose (``seen``: the frame as the camera saw it): ``(depth, sigma, T,
+    seen)``. ``turned``: every camera turned a little about x and y and moved by no multiple of a voxel, so no frame
+    is square to the voxel lattice."""
+    out = []
+    for k in range(n):
+        if turned:
+            from scipy.spatial.transform import Rotation
+
+            R = Rotation.from_euler("xy", [0.9 + 0.4 * k, -0.7 - 0.3 * k], degrees=True).as_matrix()
+            T = make_se3(R, np.array([1.5 * k + 0.29, -k + 0.43, 0.0]))
+        else:
+            T = make_se3(np.eye(3), np.array([1.5 * k, -k, 0.0]))
+        d = plane_depth(T, 0.2, rng)
+        for c in (0, 1, W - 2):
+            d[:, c] -= 40.0
+        d[1, :] -= 40.0
+        s = (0.2 + 0.4 * rng.random(d.shape)).astype(np.float32)
+        s[rng.random(d.shape) < 0.01] = np.nan
+        seen = d.copy()
+        d[80:110, 150:190] = 0.0  # left out on purpose
+        out.append((d, s, T, seen))
+    return out
+
+
+# the least number of voxels the footprint read changes on the processor, per scene (ENGINE_PLAN SR1b); the graphics
+# card must change the same ones. About 80 % of what the processor gives with the turned poses (2508 / 3853 / 2696 /
+# 0 / 6841).
+FOOTPRINT_CHANGED_FLOOR = {"features": 2000, "features-sigma": 3080, "gappy": 2150, "plate": 0, "border": 5470}
+
+
+def test_gpu_and_numpy_agree_with_the_footprint():
+    """The footprint read (ENGINE_PLAN SR1b, ``footprint=True``): the kernel picks the same pixel as numpy and reads
+    everything from it (depth, sigma, the distance to missing depth, the gap guard, the four neighbours of the
+    normal, the look's pixel). Scenes: strips, a slot and a step narrower than the brick step, holes and depth out
+    of range (``feature_depth``; with sigmas too, and at 4 mm voxels on an odd image size); the plane at 35 degrees
+    with gaps and sigmas; the plate seen from both sides with the band behind the surface and the second mean; and
+    strips at the image's border with sigmas and depth left out on purpose (``seen``).
+
+    Besides the whole volume (as the other both-paths tests), the voxels the footprint read CHANGES on the processor
+    (where its run differs from the run without it) are compared one by one: there the graphics card must give the
+    same ``nobs`` and ``luv`` exactly and ``tsdf`` to this file's tolerance (1e-3 relative, at least 1e-3 mm), so a
+    kernel that picks other pixels cannot pass. A voxel whose centre rounds to the neighbouring pixel in float32 (the
+    same 0.1 % the whole-volume comparisons allow) may differ: at most 0.5 % of the changed voxels.
+
+    No frame is square to the voxel lattice (each camera is turned a little about two axes and moved by no multiple of
+    a voxel): square on, whole rows of voxel edges project exactly onto pixel boundaries (7e-15 px off in float64)
+    and the card's float32 rounds some to the other side; measured on the card, 63 voxels in the three square frames
+    (47 in the features scene's, 2263 changed) and 0 in every turned one, all 63 with a window edge or the centre
+    within 1e-3 px of a pixel boundary. What a square frame does is pinned by
+    ``test_a_frame_square_to_the_voxel_lattice_differs_only_on_knife_edges``."""
+    if compute.get_device() is None:
+        pytest.skip(f"no GPU: {compute.status()}")
+    from scipy.spatial.transform import Rotation
+
+    rng = np.random.default_rng(9)
+    # the first camera turned by 1.3 degrees (x) and -0.65 (y) and moved by no multiple of a voxel: none is square
+    feat = [make_se3(Rotation.from_euler("xy", [ang, -0.5 * ang], degrees=True).as_matrix(), np.asarray(t, float))
+            for ang, t in ((1.3, (0.37, 0.61, 0.0)), (15.0, (2.0, 1.0, 0.0)), (-25.0, (4.0, 2.0, 0.0)))]
+    cases = [("features", {}, (W, H), 2.0), ("features-sigma", {"back_mm": 4.0, "opposite_mm": 2.0}, (322, 203), 4.0),
+             ("gappy", {}, (W, H), 2.0), ("plate", {"back_mm": 4.0, "opposite_mm": 2.0}, (W, H), 2.0),
+             ("border", {}, (W, H), 2.0)]
+    for scene, kw, size, vox in cases:
+        w, h = size
+        Ks = np.array([[FX, 0.0, (w - 1) / 2], [0.0, FX, (h - 1) / 2], [0.0, 0.0, 1.0]])
+        trunc = 2.0 * vox if scene.startswith("features") else 8.0
+
+        def make(backend: str, fp: bool) -> ConfidenceTsdf:
+            return ConfidenceTsdf(Ks, size, voxel_mm=vox, trunc_mm=trunc, depth_min_mm=150.0, depth_max_mm=450.0,
+                                  backend=backend, footprint=fp, **kw)
+
+        vols = [make("cpu", True), make("gpu", True), make("gpu", False), make("cpu", False)]
+        assert vols[1].backend == "gpu" and vols[1].footprint and not vols[2].footprint
+        if scene.startswith("features"):
+            frames = []
+            for T in feat:
+                d = feature_depth(vols[0], T, rng)
+                s = (0.2 + 0.4 * rng.random(d.shape)).astype(np.float32) if scene == "features-sigma" else None
+                frames.append((d, s, T, None))
+        elif scene == "gappy":
+            frames = [(d, s, T, None) for d, s, T in gappy_frames(np.random.default_rng(4))]
+        elif scene == "plate":
+            frames = [(d, None, T, None) for d, T in plate_frames()]
+        else:
+            frames = border_frames(rng, turned=True)
+        for d, s, T, seen in frames:
+            for v in vols:
+                v.integrate(d, s, T, seen=seen)
+        (kc, c), (kg, g), (ko, o), (kc0, c0) = (v.download() for v in vols)
+        assert np.array_equal(kc, kg) and np.array_equal(kc, kc0), scene
+        both = (c["nobs"] == g["nobs"]) & (c["nobs"] > 0)
+        assert (c["nobs"] == g["nobs"]).mean() > 0.999, scene
+        assert both.sum() > 5000, scene
+        for ch in c:
+            if ch == "luv":
+                continue
+            close = np.abs(c[ch] - g[ch])[both] <= 1e-3 * np.maximum(1.0, np.abs(c[ch][both]))
+            assert close.mean() > 0.99, (scene, ch)
+        # the voxels the footprint read changes on the processor: the graphics card changes them the same way
+        changed = (c["nobs"] != c0["nobs"]) | (c["tsdf"] != c0["tsdf"]) | (c["luv"] != c0["luv"])
+        n = int(changed.sum())
+        assert n >= FOOTPRINT_CHANGED_FLOOR[scene], (scene, n)
+        if n:
+            same = ((c["nobs"] == g["nobs"]) & (c["luv"] == g["luv"])
+                    & (np.abs(c["tsdf"] - g["tsdf"]) <= 1e-3 * np.maximum(1.0, np.abs(c["tsdf"]))))[changed]
+            assert (~same).sum() <= max(1, int(0.005 * n)), (scene, n, int((~same).sum()))
+            # and without the footprint the graphics card does not change them (it is the switch that does)
+            assert (g["nobs"] != o["nobs"])[changed].any() or (g["tsdf"] != o["tsdf"])[changed].any(), scene
+        for v in vols:
+            v.close()
+
+
+def test_a_frame_square_to_the_voxel_lattice_differs_only_on_knife_edges():
+    """The footprint read on a frame square to the voxel lattice (the camera at identity, the features scene at 2 mm
+    voxels): whole rows of voxel edges then project exactly onto pixel boundaries, and the graphics card's float32
+    rounds some of them to the other side of the processor's. Measured on the card: 47 of the 2263 voxels the
+    footprint changes (2.1 %) differ, every one with an edge of its window (``u -+ hu``, ``v -+ hv``) or its centre
+    (``u + 0.5``, ``v + 0.5``) no more than 1.1e-14 px from an integer in float64. Pinned: at most 3 % differ, and each one
+    lies within 1e-3 px of such a boundary (a real scan is never square to the lattice; the turned frames of
+    ``test_gpu_and_numpy_agree_with_the_footprint`` give 0)."""
+    if compute.get_device() is None:
+        pytest.skip(f"no GPU: {compute.status()}")
+    vox = 2.0
+
+    def make(backend: str, fp: bool) -> ConfidenceTsdf:
+        return ConfidenceTsdf(K, (W, H), voxel_mm=vox, trunc_mm=2.0 * vox, depth_min_mm=150.0, depth_max_mm=450.0,
+                              backend=backend, footprint=fp)
+
+    vols = [make("cpu", True), make("gpu", True), make("cpu", False)]
+    assert vols[1].backend == "gpu" and vols[1].footprint
+    T = np.eye(4)
+    d = feature_depth(vols[0], T, np.random.default_rng(9))
+    for v in vols:
+        v.integrate(d, None, T)
+    (kc, c), (kg, g), (k0, c0) = (v.download() for v in vols)
+    for v in vols:
+        v.close()
+    assert np.array_equal(kc, kg) and np.array_equal(kc, k0)
+    changed = (c["nobs"] != c0["nobs"]) | (c["tsdf"] != c0["tsdf"]) | (c["luv"] != c0["luv"])
+    n = int(changed.sum())
+    assert n >= 1810, n  # about 80 % of the 2263 measured
+    same = ((c["nobs"] == g["nobs"]) & (c["luv"] == g["luv"])
+            & (np.abs(c["tsdf"] - g["tsdf"]) <= 1e-3 * np.maximum(1.0, np.abs(c["tsdf"]))))
+    differ = changed & ~same
+    m = int(differ.sum())
+    assert m <= 0.03 * n, (n, m)
+    # each differing voxel, in float64 (the camera at identity: camera = world): its window's edges and its centre
+    idx = np.argwhere(differ)  # (brick, z, y, x): voxel l = z * 64 + y * 8 + x
+    P = (kc[idx[:, 0]].astype(np.float64) * 8 + idx[:, [3, 2, 1]]) * vox  # 8: BRICK
+    u = FX * P[:, 0] / P[:, 2] + K[0, 2]
+    v = FX * P[:, 1] / P[:, 2] + K[1, 2]
+    hw = 0.5 * vox * FX / P[:, 2]
+    edges = np.stack([u - hw, u + hw, v - hw, v + hw, u + 0.5, v + 0.5], axis=1)
+    near = np.abs(edges - np.round(edges)).min(axis=1)
+    assert (near < 1e-3).all(), np.round(near[near >= 1e-3], 4)
+
+
 def test_the_short_band_must_be_positive():
     with pytest.raises(ValueError, match="back_mm"):
         volume("cpu", back_mm=0.0)

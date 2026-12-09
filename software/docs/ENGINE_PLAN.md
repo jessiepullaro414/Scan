@@ -1985,6 +1985,25 @@ VALIDATION.md, "The source review, round 2".
   it is a measured task: the scorecard on both paths, the strips of VALIDATION.md, time (about nine depth reads a
   voxel in the launch that dominates a frame). When it holds, measure SR1's search again and switch it on if it is
   then better or the same everywhere.
+- **SR1b, measured (2026-12-09, the owner: "go ahead and do SR1b"): written and switched off.** The plain remedy (the
+  nearest valid depth over the whole footprint) was tried first on small scenes and thrown out: it grew a free edge by
+  0.4 mm, closed slots, moved a 45 degree plane by 0.21 mm and thickened a 1 mm wall by 0.64 mm. What was built is
+  narrower, "the footprint read" (`FOOTPRINT`, `FOOTPRINT_PX`, `ConfidenceTsdf(footprint=True)`, the same on both
+  paths): only a voxel whose own pixel has no depth, or looks past it, reads another pixel of its footprint, and only
+  a pixel that holds the voxel in its band, has a neighbour that agrees (a lone pixel is not a feature) and has
+  pixels that look past it on both sides along its row or column. So it acts on a strip narrower than the footprint
+  and never on an edge or a slot; everything read with the depth follows the chosen pixel. On the small scenes it
+  does what was asked: the 0.3 and 0.5 mm strips SR1's search lost are meshed again, nothing meshed today is lost,
+  edges, slots, a slanted plane, the 0.5 mm plate and the 1 and 2 mm walls come out the same, and six noise scenes
+  add no surface. On the scorecard (graphics card, the app's chain, 36 recordings, against a baseline of the same
+  morning) it is not better or the same on every scene. Alone: holes-high and hard-bracket-speckle are worse. With
+  SR1's search: holes-low, holes-high, hard-bracket-dark and hard-bracket-speckle. By E-D1 both switches stay off;
+  with them off the fused model is the same as before, bit for bit, and a frame takes the same time. The scorecard
+  on the processor path was not run, as the graphics-card result already decides. Numbers: VALIDATION.md, "The
+  footprint read (ENGINE_PLAN SR1b)". Not looked into, and not started: which voxels the read changes on the
+  speckled bracket and on the plate 120 mm above its background (it was meant to act on narrow strips only); a rule
+  that also asks the feature to continue along its length. Small leftover: `app/fine_walls.py` records and passes
+  `footprint` but not `block_search`, so a fine-walls model would not follow SR1's switch if it were ever turned on.
 - [ ] **SR3b. The speckle filter and small free-standing features.** A count of what the filter removes would not
   tell a pin from noise. To measure: keep a removed patch that is seen again at the same place in the next frames, or
   that is long and narrow; on the scorecard and on a pin and a tab.

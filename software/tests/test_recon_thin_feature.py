@@ -66,3 +66,67 @@ def test_thin_strip_between_samples_is_meshed():
     off by default: a strip narrower than a voxel can be lost with it (ENGINE_PLAN SR1); this tests the switch."""
     assert strip_top_vertices(643, block_search=True) > 0
     assert strip_top_vertices(643, block_search=False) == 0
+
+
+# --------------------------------------------------------------------------- strips narrower than a voxel (SR1b)
+# VALIDATION.md's sweep (subvoxel.py of SR1): a strip w mm wide standing 50 mm proud of a plane, seen by a camera
+# that moves ACROSS it, -20 .. +20 mm, over 30 frames; 1280 x 64 px, fx 720, 1 mm voxels, trunc 4 mm. With the
+# block search on, more bricks are fused in more frames, and the voxel whose centre pixel lands on the plane is
+# carved: strips of 0.3 and 0.5 mm that the samples alone mesh were lost. With the footprint read (SR1b) the voxel
+# reads the strip in its footprint instead.
+SW_, SH_, SZS, SZP = 1280, 64, 250.0, 300.0
+SK_ = np.array([[FX, 0, (SW_ - 1) / 2], [0, FX, (SH_ - 1) / 2], [0, 0, 1.0]])
+
+
+def sweep_depth(tx: float, x0: float, wd: float) -> np.ndarray:
+    """Depth of a camera at (tx, 0, 0) looking along +z: the strip x0 +- wd/2 from SZS to SZP (its top and side
+    walls), the plane at SZP, 30 mm of it either side of the strip."""
+    vs, us = np.mgrid[0:SH_, 0:SW_].astype(np.float64)
+    a = (us - SK_[0, 2]) / FX
+    xl, xr = x0 - wd / 2, x0 + wd / 2
+    xs = tx + SZS * a
+    zhit = np.where((xs >= xl) & (xs <= xr), SZS, np.inf)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        for xw in (xl, xr):
+            zw = (xw - tx) / a
+            zhit = np.where((zw > SZS) & (zw <= SZP) & (zw < zhit), zw, zhit)
+    xp = tx + SZP * a
+    zhit = np.where(np.isinf(zhit), SZP, zhit)
+    keep = np.abs(np.where(zhit == SZP, xp, xs) - x0) < 30.0
+    return np.where(keep, zhit, 0.0).astype(np.float32)
+
+
+def sweep_strip(wd: float, phase: float, block_search: bool, footprint: bool) -> tuple[int, int]:
+    """(vertices on the strip, of them on its top) after the 30-frame sweep; the strip's centre on column
+    643 + phase at the middle frame. Needs Open3D: the mesh is made by its marching cubes (``extract_mesh``)."""
+    pytest.importorskip("open3d")
+    x0 = (643 + phase - SK_[0, 2]) / FX * SZS
+    v = ConfidenceTsdf(SK_, (SW_, SH_), backend="cpu", block_search=block_search, footprint=footprint)
+    for tx in np.linspace(-20.0, 20.0, 30):
+        v.integrate(sweep_depth(tx, x0, wd), None, make_se3(np.eye(3), np.array([tx, 0.0, 0.0])))
+    V, _, _ = v.extract_mesh()
+    if not len(V):
+        return 0, 0
+    strip = (np.abs(V[:, 1]) < 0.35 * SH_ / FX * SZS) & (V[:, 2] < SZP - 5.0) & (np.abs(V[:, 0] - x0) < 6.0)
+    return int(strip.sum()), int((strip & (np.abs(V[:, 2] - SZS) < 2.0)).sum())
+
+
+@pytest.mark.parametrize("wd,phase", [(0.3, 0.0), (0.5, 0.0), (0.5, 1 / 3)])
+def test_strips_narrower_than_a_voxel_the_block_search_lost_are_meshed_with_the_footprint(wd, phase):
+    """SR1b: the strips the block search lost (their top, or all of it) are meshed with the footprint read, top
+    and all; without it (the block search alone) the top is lost, as VALIDATION.md's sweep found."""
+    assert sweep_strip(wd, phase, True, False)[1] < sweep_strip(wd, phase, False, False)[1]  # SR1's loss
+    n, top = sweep_strip(wd, phase, True, True)
+    assert n > 0 and top > 0, (n, top)
+
+
+@pytest.mark.parametrize("wd", [0.3, 0.5, 0.7, 1.0])
+def test_the_footprint_loses_no_strip_that_is_meshed_today(wd):
+    """SR1b, the samples alone (the block search off): every strip that is meshed today, and its top, is meshed with
+    the footprint read too, with at least 80 % of today's vertices on it and on its top, at three sub-pixel
+    positions."""
+    for phase in (0.0, 1 / 3, 2 / 3):
+        n0, top0 = sweep_strip(wd, phase, False, False)
+        n1, top1 = sweep_strip(wd, phase, False, True)
+        assert (n1 > 0 or n0 == 0) and (top1 > 0 or top0 == 0), (wd, phase, n0, top0, n1, top1)
+        assert n1 >= 0.8 * n0 and top1 >= 0.8 * top0, (wd, phase, n0, top0, n1, top1)

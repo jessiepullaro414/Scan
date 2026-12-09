@@ -43,13 +43,14 @@ def _model_kwargs(m: Any) -> dict:
             "hole_factor": [float(m.hole_amp), float(m.hole_r_px)], "gap_guard_px": float(m.gap_guard_px),
             "back_mm": m.back_mm, "opposite_mm": m.opposite_mm, "opposite_shares": list(m.opposite_shares),
             "sigma_guard_mm": m.sigma_guard_mm, "sigma_guard_px": float(m.sigma_guard_px),
-            "sigma_guard_angle": bool(m.sigma_guard_angle)}
+            "sigma_guard_angle": bool(m.sigma_guard_angle), "footprint": bool(m.footprint)}
 
 
 def fine_model(kw: dict, voxel_mm: float = FINE_VOXEL_MM, backend: str = "gpu") -> Any:
     """A model like the one ``kw`` describes (:func:`_model_kwargs`) at mesh detail ``voxel_mm``: the lengths given in
     mesh detail (the truncation, the band behind the surface, the second mean's cut) scaled with it, as the pipeline
-    makes its model at that mesh detail."""
+    makes its model at that mesh detail. The footprint read (ENGINE_PLAN SR1b) follows the model ``kw`` describes;
+    settings kept before it was recorded leave it to the engine's default."""
     from ohs.track.recon_tsdf import ConfidenceTsdf  # noqa: PLC0415
 
     r = float(voxel_mm) / float(kw["voxel_mm"])
@@ -60,7 +61,8 @@ def fine_model(kw: dict, voxel_mm: float = FINE_VOXEL_MM, backend: str = "gpu") 
                           back_mm=None if kw["back_mm"] is None else float(kw["back_mm"]) * r,
                           opposite_mm=None if kw["opposite_mm"] is None else float(kw["opposite_mm"]) * r,
                           opposite_shares=tuple(kw["opposite_shares"]), sigma_guard_mm=kw["sigma_guard_mm"],
-                          sigma_guard_px=kw["sigma_guard_px"], sigma_guard_angle=kw["sigma_guard_angle"])
+                          sigma_guard_px=kw["sigma_guard_px"], sigma_guard_angle=kw["sigma_guard_angle"],
+                          footprint=kw.get("footprint"))
 
 
 class FusedDepthSpool:
