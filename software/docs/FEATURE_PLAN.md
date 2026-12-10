@@ -1437,7 +1437,7 @@ no object size anywhere in the engine or the app.
 
 ---
 
-### X2. Sections as lines, arcs and circles, and a row of sections (M)
+### [x] X2. Sections as lines, arcs and circles, and a row of sections (M)
 *Asked for 2026-12-10, after a look at SolidCraft (an open-source CAD program; its "Fit Curves to Mesh Section" and
 "Section Stack"). Ideas only: it is Rust, nothing of it is used.*
 - **Why:** a section (I1) is downloaded as the cut's own points, thousands of short lines. To redraw a part in CAD
@@ -1470,6 +1470,14 @@ no object size anywhere in the engine or the app.
   0.05, 1.6 mm at 0.1, each 1 mm wide; nothing with an estimated noise at its cap), and a fitted file always holds
   the whole measured cut too (DXF layer `CUT`). Without sigma the noise is estimated from the line. Numbers and what
   is not done: VALIDATION.md, "Sections as lines, arcs and circles".
+- **In the app, done 2026-12-10 (X2b).** Server: `fitted` and `tolerance_mm` on a cut, on a kept section and on
+  the four downloads; `POST .../section-row` and `.../section-row.dxf`; ceilings that refuse in words (50,000
+  points for a fitted cut, 100,000 for a fitted row, 500,000 for a plain row); 17 tests of its own (`APP_API.md`,
+  "Lines and arcs, and a row of sections"). App: the switch "Lines and arcs" and the panel "Row of sections" in the
+  Section tool; the guide's `measuring.md` and `to-cad.md` with two pictures. Each half reviewed independently and
+  mended.
+  - **Left:** not tried against the real engine in a browser (the demo and the tests only); the row as a job with
+    progress and Cancel; telling a thread from noise; a cut of a real scan with its own sigma.
 
 ## What this plan leaves out
 

@@ -25,6 +25,8 @@ All the buttons are in the viewer, in the side panel's **Export** group (see [Th
 | A mesh to model against in CAD | STL (or PLY) of the mesh, best along the part's axes | **Download**: **STL along the part's axes** | [Make a good STL](#make-a-good-stl) |
 | Exact faces, axes and holes for CAD | STEP file of the fitted shapes, or a FreeCAD macro | **For CAD**: **STEP**, **FreeCAD macro** | [Make a STEP file](#make-a-step-file-of-the-fitted-shapes) |
 | A 2D outline or profile for a sketch or a drawing | DXF or SVG of a section | **Measure** group, **Sections**: **DXF**, **SVG** | [Sections for sketches](#sections-for-sketches-dxf-and-svg) |
+| The same as lines, arcs and circles | DXF or SVG with lines and arcs | **Sections**: **Lines and arcs** on, then **DXF, lines and arcs** | [Lines and arcs instead of thousands of points](#lines-and-arcs-instead-of-thousands-of-points) |
+| Profiles at a spacing, for lofting | DXF of a row of sections | **Sections**: **Row of sections**, **Cut the row**, **Download DXF** | [A row of sections in CAD](#a-row-of-sections-in-cad) |
 | Numbers for a spreadsheet, a program or a report | CSV, JSON, an HTML report | **Report** part of **Export**, under **For CAD**: **Features (CSV)**, **Features (JSON)**, **Report (HTML)** | [The numbers behind the files](#the-numbers-behind-the-files) |
 
 The plain mesh files can also be saved from the scan's row on the project page (**More**: **Mesh (STL)**, **Mesh (PLY)**, **Mesh (OBJ)**, **Laser points (PLY)**) and from the **Download** panel of the Edit mesh page (**STL**, **PLY**, **OBJ**).
@@ -254,6 +256,33 @@ The drawing is the cut seen from the side the plane's normal points to, never mi
 
 **When a section is better than a fit:** for anything that is not a plane, a cylinder or a circle: a curved outline, a fillet, a rib's profile. A fit gives one exact shape with a ±; a section gives the scanned line as it is, noise and all, to trace in a sketch.
 
+### Lines and arcs instead of thousands of points
+
+The plain files hold the cut as its measured points: thousands of short segments, hard to build a sketch on. To get real lines, arcs and circles:
+
+1. In the Section tool, turn on **Lines and arcs** (see [Lines and arcs](measuring.md#lines-and-arcs)).
+2. Look at the profile: green are the fitted pieces. Read the counts and the sentence about the detail that may be smoothed over. Set **Tolerance** if the automatic one does not suit you.
+3. Click **DXF, lines and arcs** or **SVG, lines and arcs**.
+
+| File | What is in it |
+|---|---|
+| DXF, lines and arcs | Named `...-fitted.dxf`. The lines, arcs and circles as DXF's own LINE, ARC and CIRCLE on layer **FITTED**; the stretches **kept as measured** as polylines on **MEASURED** (and **NOT_MEASURED** over filled surface). Layer **CUT** holds the whole measured cut, exactly as the plain DXF: hide **FITTED** to see it. The tolerance sentence is at the top of the file as a comment. |
+| SVG, lines and arcs | Named `...-fitted.svg`. The lines, arcs and circles over the measured cut, at 1:1 in mm. |
+
+**Small detail may be smoothed.** A fitted line or arc can pass over a step, rib or groove smaller than the size the app names (for example "at least 0.48 mm high and 1 mm wide"). That detail is never lost: it is on layer **CUT**. An arc marked **radius uncertain** has a shape you can use, but check its radius another way before you rely on it.
+
+### A row of sections in CAD
+
+![A row of sections every 10 mm: the number of cuts, the planes that missed the part, the points and the counts, and the Download button](images/to-cad-section-row.png)
+
+*A row of ten cuts through the demo's block and ball, with Lines and arcs on.*
+
+1. In the Section tool, set the plane, then under **Row of sections** type **Spacing** (and **From** and **to**, or leave them empty for the whole part). See [A row of sections](measuring.md#a-row-of-sections).
+2. Click **Cut the row** and read the answer.
+3. Click **Download DXF** (with Lines and arcs on, **Download DXF, lines and arcs**). The file is named after the scan, the plane and the spacing, for example `Bracket_top-section-Top-row-5mm-from-minus10-to-40mm.dxf` (`-fitted` before `.dxf` with Lines and arcs on).
+
+The row is one DXF R12 file in the plane's own 2D axes, with each cut at its distance along the normal as its height (Z). Open it in your CAD program and you see the cuts stacked like the ribs of a boat; take one as a sketch, or loft through several. Planes that missed the part add nothing to the file. With Lines and arcs on, each cut has its lines, arcs and circles on **FITTED** and its measured cut on **CUT**, as above.
+
 ## The numbers behind the files
 
 | File | What is in it | Read |
@@ -303,4 +332,9 @@ In demo mode the STEP file and the macro are small fixed texts that say they com
 | **The mesh is already watertight** / **No opening is that small** | Make watertight has nothing to close at this size. | Raise **Up to**, or leave it. |
 | **The mesh already has ... triangles** | The triangle target is not below the current count. | Choose a smaller target. |
 | **The plane misses the scan** | The section plane does not cross the mesh. | Change the offset or the value. |
+| "No cut at … mm: the plane misses the part." | In a row of sections, those planes do not cross the mesh; the file has nothing for them. | Nothing, or narrow **From** and **to**. |
+| "This cut has too many points (…) to fit as lines and arcs: at most 50,000. A cut this big usually means the plane lies in a rough flat face and cuts its noise into many small loops." | One cut is too big to fit; the plain cut is still drawn and can be downloaded. | "Move the plane a little off that face, or take the cut and its files without lines and arcs." |
+| "This row has too many points to fit as lines and arcs in one go: more than 100,000 after … of its … sections." | A row with Lines and arcs on stops once its cuts pass 100,000 points. | "Choose a larger spacing or a shorter range, or a plane that does not lie in a flat face (its noise cuts into many small loops), or take the row without lines and arcs." |
+| "This row has too many points: more than 500,000 after … of its … sections." | A row stops once its cuts pass 500,000 points. | "Choose a larger spacing or a shorter range, or a plane that does not lie in a flat face (its noise cuts into many small loops)." |
+| "Radius uncertain on … arcs (dashed)." | Some arcs are too short or too flat for their radius to be trusted. | Check those radii another way. |
 | "Couldn't download …" | The file could not be fetched, or the engine did not give it: the notice then says why in the engine's words (for example the CAD files before any fitted shape is kept). | Do what the notice says, or try again. See [Troubleshooting](troubleshooting.md). |

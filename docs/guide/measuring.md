@@ -268,6 +268,35 @@ A **section** is the line where a plane cuts the scan, drawn flat as a 2D profil
 
 A kept section keeps its plane as numbers. Opening it (the folder button) cuts the current mesh again.
 
+### Lines and arcs
+
+A cut is thousands of measured points. For a CAD sketch you usually want straight lines, arcs and circles with a radius instead. Turn on **Lines and arcs** (under **Hide the part in front**; off by default).
+
+![Lines and arcs on: the block's outline as green lines, the ball's cut as one circle, its radius and diameter under the profile](images/measuring-section-lines-arcs.png)
+
+*A cut through the demo's block and ball with Lines and arcs on. The circle was clicked: its numbers are under the profile.*
+
+- Once the plane stops moving, the engine fits the cut. While you drag the offset, the profile follows as before; the lines and arcs come back when you let go.
+- In the profile, green are the fitted lines, arcs and circles. The cut itself stays faint underneath.
+- **Kept as measured**: a stretch that is neither a line nor an arc within the tolerance stays as the cut's own points, drawn as before. Nothing is removed: every point of the cut belongs to exactly one piece.
+- **Radius uncertain** (a dashed green arc): the arc spans too small an angle, or bulges too little, for its radius to be trusted. Hover over it to read why.
+- Hover over or click a piece for its numbers: a line's length; an arc's or circle's radius (R) and diameter (Ø), with "radius uncertain" and the reason when it is flagged; and how far its points lie from it.
+- Under the switch: the counts, for example "12 straight lines, 4 arcs, 1 circle. 3 stretches kept as measured." (straight lines: the profile's own count of "lines" means its connected runs), and a sentence on the tolerance and on the size of detail that may be smoothed over, for example steps or ribs smaller than about 0.5 mm high. When the lines of the cut differ, it shows the one that may smooth the most.
+- **Tolerance**: how far the points may lie from a line or arc. Leave it empty for the automatic one, from the scan's ± along each line; beside it the app shows the value used ("Automatic: 0.15 mm"). Type a value from 0.001 to 10 mm to set your own.
+
+With Lines and arcs on, the download buttons say **DXF, lines and arcs** and **SVG, lines and arcs**. These files hold the lines, arcs and circles, and always the measured cut too, so the detail the fit may smooth over is still in the file (see [Sections for sketches](to-cad.md#sections-for-sketches-dxf-and-svg)). When the engine cannot fit the cut (the message is under the switch), these two buttons stay grey; turn Lines and arcs off for the plain files. **Keep** keeps the plane only, as before, not the lines and arcs: a kept section opened with Lines and arcs on is fitted again on the current mesh.
+
+### A row of sections
+
+**Row of sections** (under the download buttons) cuts the plane on screen again and again, moved along its normal, for example every 5 mm along a rib.
+
+1. Set the plane as above.
+2. Type **Spacing**, and **From** and **to** if you want only part of the way (distances along the normal from the plane on screen). Leave them empty for the whole part.
+3. Read the line under the fields: how many cuts that makes, for example "11 cuts, 5 mm apart, from 0 to 50 mm.", or "About 24 cuts, 5 mm apart, over the whole part." when it is worked out from the part's box. Above 100 cuts the app warns that it can take a while; at most 500 cuts make one row. A field the app cannot read is named there instead, for example "From is not a number: give it in mm, or leave it empty for the whole part."
+4. Click **Cut the row**. "Cutting the row…" shows while it runs (about 4 s for 100 cuts, 13 s with Lines and arcs, on the engine).
+5. Read the answer: the number of cuts, the planes that missed the part ("No cut at 45 and 50 mm: the plane misses the part."), the points in all, and with Lines and arcs on the counts. The answer takes the place of the line under the fields. Change a field, the plane or the switch and the line comes back; a row still on its way is then dropped, so click **Cut the row** again.
+6. Click **Download DXF** (or **Download DXF, lines and arcs**) for the whole row in one file. See [A row of sections in CAD](to-cad.md#a-row-of-sections-in-cad).
+
 ## Measure the flush along a seam
 
 **Flush** is the step between two panels across their seam: how far one stands above or below the other. The gap (the width of the seam) is not offered.
@@ -351,6 +380,20 @@ When you edit the mesh or make it again, what you measured stays, marked:
 | "A fitted shape they were set from is gone: pick another below." | A slot's fit was removed. | Choose another fit for that slot, then **Set**. |
 | **The plane misses the scan** | The section plane does not cross the mesh. | Change the offset or the value. |
 | **The mesh has changed since it was kept** | A kept section or seam was made on another mesh version. | Open it, then **Mark as current** if it looks right. |
+| "Fitting lines and arcs…" | Lines and arcs is on and the engine is fitting the cut. | Wait a moment; it comes once the plane stops moving. |
+| "From 0.001 to 10 mm, or empty" (beside **Tolerance**) | The tolerance typed is not a number in that range; it is not used. | Type a value in the range, or empty the field for the automatic one. |
+| "The tolerance for lines and arcs must be a number from 0.001 to 10 mm." | The engine refused the tolerance. | As above. |
+| "Radius uncertain on … arcs (dashed)." and "This arc spans only … degrees: …" | An arc is too short, or too flat, for its radius to be trusted. | Use the radius with care, or measure it with a fit or with calipers. |
+| "Choose a plane first: the row is cut along it." | **Row of sections** has no plane yet. | Choose the plane in the Section tool. |
+| "Give the spacing in mm, for example 5.", "The spacing is not a number: …", "The spacing must be more than 0 mm." | **Spacing** is empty, not a number, or not more than 0. The field is marked. | Type a spacing. |
+| "From is not a number: give it in mm, or leave it empty for the whole part." (or "To is not a number: …") | That field is not a number. The field is marked. | Type a number, or empty the field. |
+| "No cut: the last distance comes before the first." | **to** is smaller than **From**, so the row would have no cut. **Cut the row** stays off. | Swap them. |
+| "Over 100 cuts: this can take a while." / "At most 500 cuts in one row: choose a larger spacing or a shorter range." | The row has many cuts; above 500 the engine refuses it. | Choose a larger spacing, or **From** and **to**. |
+| "No cut at … mm: the plane misses the part." | Those planes of the row do not cross the mesh. They are listed, not skipped in silence. | Nothing, or narrow **From** and **to**. |
+| "The last distance (… mm) comes before the first (… mm), so there is no section between them." | **to** is smaller than **From**. | Swap them. |
+| "This cut has too many points (…) to fit as lines and arcs: at most 50,000. A cut this big usually means the plane lies in a rough flat face and cuts its noise into many small loops." | One cut is too big to fit; the plain cut is still drawn and can be downloaded. | "Move the plane a little off that face, or take the cut and its files without lines and arcs." |
+| "This row has too many points to fit as lines and arcs in one go: more than 100,000 after … of its … sections." | A row with Lines and arcs on stops once its cuts pass 100,000 points. | "Choose a larger spacing or a shorter range, or a plane that does not lie in a flat face (its noise cuts into many small loops), or take the row without lines and arcs." |
+| "This row has too many points: more than 500,000 after … of its … sections." | A row stops once its cuts pass 500,000 points. | "Choose a larger spacing or a shorter range, or a plane that does not lie in a flat face (its noise cuts into many small loops)." |
 | **Gap: not offered** | The scan closes a narrow gap, so the panels' edges are not measured. | Use the flush; measure the gap another way. |
 | "Keep a fit first: click a plane, cylinder or hole with the fit tool (G)." | The CAD files need at least one kept fit. | Fit a shape. |
 | **Couldn't keep the measurement**, **Couldn't keep the section**, **Couldn't keep the seam**, **Couldn't rename it**, **Couldn't remove it** | The engine refused or could not be reached. | Try again. See [Troubleshooting](troubleshooting.md). |

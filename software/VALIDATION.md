@@ -9419,6 +9419,35 @@ that held only at 0.1 mm spacing) are mended and each has a test that failed fir
 the app. At 0.1 mm spacing and sigma 0.05 a slot keeps more than a tenth of its points as measured in 2 of 50 seeds.
 A way to tell a thread from noise (a periodic signal in the second differences) is not built.
 
+**Over the API and in the app (X2b, 2026-12-10).** The server gives the fitted pieces with a cut when asked
+(`fitted`, `tolerance_mm`), the fitted DXF and SVG, and a row of sections with its DXF (`APP_API.md`, "Lines and
+arcs, and a row of sections"); without the option every answer and file is byte for byte what it was. An
+independent review rebuilt every piece from the compact answer alone and found it within 0.0005 mm of the full
+answer on 40 scenes, also when the answer is cut short; about 130 bad requests each got a 4xx with a plain
+sentence. Its findings are mended, each with a test that failed first: a 500 on extreme row numbers, no limit on
+the work (on a noisy plate of 287,000 faces cut in its noise band a plain row of 49 cuts made 3.9 million points
+in 26 s and a 296 MB file, and one fitted cut of 216,379 points took 58 s), a boolean taken as a tolerance.
+There are now ceilings, each a refusal in words that says what to do: 50,000 points for a fitted cut, 100,000
+for a fitted row and 500,000 for a plain row, the row stopping as soon as it passes them. Measured on the
+processor path on a mesh of 910,618 triangles: a row of 25 cuts 1.0 s to cut (28,787 points) and 2.3 s more to
+fit; 100 cuts 3.8 s (112,124 points) and 9.1 s. Fitting noise runs at about 4,000 points a second.
+
+In the app's Section tool: the switch **Lines and arcs** (off by default; off, the tool sends the requests it
+sent before) draws the fitted pieces over the cut once the plane has stopped moving, with the counts, the
+engine's sentence, a Tolerance field and each piece's numbers on a click; the downloads become "DXF, lines and
+arcs" and "SVG, lines and arcs". **Row of sections** takes a spacing and a range, says how many cuts that makes,
+and shows the planes that missed the part and one DXF. An independent review of the app found the drawing right
+(the direction of arcs, spans over 180 degrees, closed lines) and six things that are mended: a late row answer
+shown under changed fields, a refusal left on screen, a "Fitting" message that never ended, a wrong limit in the
+guide. The guide's pages "Cut a section" and "Sections for sketches" follow, with two new pictures.
+
+Checked: the server's and the engine's section tests from a frozen copy on this PC, 196 passed on the
+graphics-card path and 196 on the processor path, ruff clean, no driver timeout (5 before and after); the app's
+tests 95 files passed, the type check and the guide check clean. **Not done:** the app was tried in its demo
+(the mock server), not against the real engine in a browser; the request names were compared by reading. The
+ceilings were tested with small patched values, not with the reviewer's large plate again. A row runs inside
+its request; a job with progress and Cancel is not built.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

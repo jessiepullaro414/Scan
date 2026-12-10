@@ -17,13 +17,18 @@ import { Spinner } from "../../components/ui/Feedback";
 import { Tooltip } from "../../components/ui/Popover";
 import { fmtInt } from "../../lib/format";
 import { axisNames, distance2d, fitView, panBy, profileNumbers, profileOf, scaleBar, snapTo, toScreen, zoomAbout, type Snap, type View } from "../../lib/section";
+import { fitDrawing, fitPaths, pieceAt, pieceInfo, type DrawnPiece } from "../../lib/sectionFit";
 import { cn } from "../../lib/util";
 
 const SIZES = { normal: { w: 440, h: 250 }, large: { w: 760, h: 470 } } as const;
 const SNAP_PX = 12;
+const PIECE_PX = 6;
 const NOT_MEASURED = "#e5484d";
+const FITTED = "var(--c-ok)";
 const HELP =
   "The cut in the plane's own axes, seen from the side its normal points to, at the engine's numbers. Solid: measured surface; dashed red: surface that hole filling made up. Click two points of the profile to measure between them (a click snaps to the nearest point of the profile). Drag to pan, the wheel zooms, a double click fits the profile again.";
+const HELP_FIT =
+  " With Lines and arcs on: green are the fitted lines, arcs and circles (dashed green: an arc whose radius is uncertain); the stretches kept as measured stay as the cut is. Hover over or click a piece for its numbers.";
 
 const mm = (x: number, d = 2) => `${(Math.abs(x) < 0.5 * 10 ** -d ? 0 : x).toFixed(d)}`;
 const area = (x: number) => `${Math.abs(x) >= 1000 ? fmtInt(Math.round(x)) : x.toFixed(1)}\u202fmm²`;
@@ -60,6 +65,12 @@ export function SectionProfile({ answer, frame, busy, onClose }: { answer: Secti
   const names = useMemo(() => axisNames(answer.plane, answer.plane.in_part_frame ? frame : null), [answer.plane, frame]);
   const nums = useMemo(() => profileNumbers(answer), [answer]);
   const planeKey = JSON.stringify([answer.plane.point, answer.plane.normal, answer.mesh_version]);
+  // lines and arcs (FEATURE_PLAN X2): the fitted pieces drawn over the cut, the one under the mouse or clicked named
+  const fitted = answer.fitted ?? null;
+  const drawn = useMemo<DrawnPiece[] | null>(() => (fitted ? fitDrawing(fitted, lines) : null), [fitted, lines]);
+  const fpaths = useMemo(() => (drawn ? fitPaths(drawn) : null), [drawn]);
+  const [hoverPiece, setHoverPiece] = useState<DrawnPiece | null>(null);
+  const [pinned, setPinned] = useState<DrawnPiece | null>(null);
 
   // a new cut: fitted (unless the user has zoomed or panned); a new plane drops the measurement
   useEffect(() => {
@@ -69,6 +80,10 @@ export function SectionProfile({ answer, frame, busy, onClose }: { answer: Secti
     setMarks([]);
     setHover(null);
   }, [planeKey]);
+  useEffect(() => {
+    setHoverPiece(null);
+    setPinned(null);
+  }, [drawn]);
   const fit = () => {
     touched.current = false;
     setView(fitView(answer.bbox, w, h));
@@ -110,16 +125,19 @@ export function SectionProfile({ answer, frame, busy, onClose }: { answer: Secti
       touched.current = true;
       setView((v) => panBy(v, dx, dy));
       setHover(null);
+      setHoverPiece(null);
       return;
     }
     const [sx, sy] = local(e);
     setHover(snapTo(lines, view, w, h, sx, sy, SNAP_PX));
+    if (drawn) setHoverPiece(pieceAt(drawn, view, w, h, sx, sy, PIECE_PX));
   };
   const onUp = (e: ReactPointerEvent<SVGSVGElement>) => {
     const d = drag.current;
     drag.current = null;
     if (!d || d.moved || e.button !== 0) return;
     const [sx, sy] = local(e);
+    if (drawn) setPinned(pieceAt(drawn, view, w, h, sx, sy, PIECE_PX)); // a click on a piece keeps its numbers shown
     const s = snapTo(lines, view, w, h, sx, sy, SNAP_PX);
     if (!s) return; // not on the profile: nothing to measure from
     setMarks((m) => (m.length >= 2 ? [s] : [...m, s]));
@@ -132,6 +150,9 @@ export function SectionProfile({ answer, frame, busy, onClose }: { answer: Secti
   const dist = marks.length === 2 ? distance2d(marks[0], marks[1]) : null;
   const sc = (s: Snap) => toScreen(view, w, h, s.x, s.y);
   const firstSigma = answer.lines[0]?.sigma_mm?.mean ?? null;
+  const named = hoverPiece ?? pinned;
+  const info = named ? pieceInfo(named.piece) : null;
+  const help = fitted ? HELP + HELP_FIT : HELP;
 
   return (
     <div className="absolute bottom-4 right-4 z-10 max-w-[calc(100%-2rem)] animate-pop-in overflow-hidden rounded-xl border border-line-strong bg-panel shadow-lg" style={{ width: w + 2 }} aria-label="Section profile">
@@ -142,8 +163,8 @@ export function SectionProfile({ answer, frame, busy, onClose }: { answer: Secti
           <span className="font-normal text-subtle"> · {answer.plane.description.replace(/^Section /, "")}</span>
         </span>
         {busy ? <Spinner size={13} className="text-accent" /> : null}
-        <Tooltip side="top" content={<div className="max-w-[300px] text-muted">{HELP}</div>}>
-          <button type="button" className="grid h-5 w-5 shrink-0 place-items-center rounded text-subtle hover:text-fg" aria-label={`About the profile: ${HELP}`}>
+        <Tooltip side="top" content={<div className="max-w-[300px] text-muted">{help}</div>}>
+          <button type="button" className="grid h-5 w-5 shrink-0 place-items-center rounded text-subtle hover:text-fg" aria-label={`About the profile: ${help}`}>
             <CircleHelp size={13} aria-hidden />
           </button>
         </Tooltip>
@@ -159,7 +180,10 @@ export function SectionProfile({ answer, frame, busy, onClose }: { answer: Secti
         onPointerDown={onDown}
         onPointerMove={onMove}
         onPointerUp={onUp}
-        onPointerLeave={() => setHover(null)}
+        onPointerLeave={() => {
+          setHover(null);
+          setHoverPiece(null);
+        }}
         onDoubleClick={fit}
         role="img"
         aria-label={`The section's profile: ${nums.lines} lines, ${mm(nums.length, 1)}\u202fmm long`}
@@ -172,8 +196,28 @@ export function SectionProfile({ answer, frame, busy, onClose }: { answer: Secti
           </g>
         ) : null}
         <g transform={transform} fill="none" strokeLinejoin="round" strokeLinecap="round">
-          <path d={paths.measured} stroke="currentColor" className="text-fg" strokeWidth={1.4} vectorEffect="non-scaling-stroke" />
-          {paths.filled ? <path d={paths.filled} stroke={NOT_MEASURED} strokeWidth={1.4} strokeDasharray="5 3" vectorEffect="non-scaling-stroke" /> : null}
+          {/* with lines and arcs: the cut faint under them, the stretches kept as measured as ever */}
+          <g opacity={fpaths ? 0.3 : 1}>
+            <path d={paths.measured} stroke="currentColor" className="text-fg" strokeWidth={1.4} vectorEffect="non-scaling-stroke" />
+            {paths.filled ? <path d={paths.filled} stroke={NOT_MEASURED} strokeWidth={1.4} strokeDasharray="5 3" vectorEffect="non-scaling-stroke" /> : null}
+          </g>
+          {fpaths ? (
+            <g aria-label="Lines and arcs">
+              {fpaths.measured ? <path d={fpaths.measured} stroke="currentColor" className="text-fg" strokeWidth={1.4} vectorEffect="non-scaling-stroke" /> : null}
+              {fpaths.notMeasured ? <path d={fpaths.notMeasured} stroke={NOT_MEASURED} strokeWidth={1.4} strokeDasharray="5 3" vectorEffect="non-scaling-stroke" /> : null}
+              {fpaths.shapes ? <path d={fpaths.shapes} stroke={FITTED} strokeWidth={1.8} vectorEffect="non-scaling-stroke" /> : null}
+              {fpaths.uncertain ? <path d={fpaths.uncertain} stroke={FITTED} strokeWidth={1.8} strokeDasharray="6 4" vectorEffect="non-scaling-stroke" /> : null}
+              {named && named.pts.length >= 4 ? (
+                <path
+                  d={`M${named.pts.reduce<string[]>((a, x, i) => (i % 2 ? a : [...a, `${x} ${named.pts[i + 1]}`]), []).join("L")}`}
+                  stroke={named.kind === "measured" ? "var(--c-fg)" : named.kind === "not_measured" ? NOT_MEASURED : FITTED}
+                  strokeWidth={3.6}
+                  strokeOpacity={0.55}
+                  vectorEffect="non-scaling-stroke"
+                />
+              ) : null}
+            </g>
+          ) : null}
         </g>
         {/* the measurement */}
         {marks.length === 2 ? (
@@ -230,6 +274,19 @@ export function SectionProfile({ answer, frame, busy, onClose }: { answer: Secti
             </span>
           )}
         </div>
+        {fitted ? (
+          <div className="tnum" aria-label="Fitted piece" aria-live="polite">
+            {info ? (
+              <>
+                <span className={cn("font-semibold", named?.uncertain ? "text-warn" : "text-fg")}>{info.title}</span>
+                {info.fit ? <span className="text-subtle"> · {info.fit}</span> : null}
+                {info.note ? <div className="text-warn">{sentence(info.note).replace(/([^.!?])$/, "$1.")}</div> : null}
+              </>
+            ) : (
+              <span className="text-subtle">Hover over or click a line or arc for its numbers</span>
+            )}
+          </div>
+        ) : null}
         <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-subtle tnum">
           <span>
             {fmtInt(nums.lines)} {nums.lines === 1 ? "line" : "lines"}, {fmtInt(nums.closed)} closed

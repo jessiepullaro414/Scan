@@ -60,8 +60,11 @@ import type {
   NewSection,
   SectionAnswer,
   SectionFile,
+  SectionFitAsk,
   SectionPlaneDef,
   SectionRequest,
+  SectionRowAnswer,
+  SectionRowRequest,
   FlushAnswer,
   FlushRequest,
   KeptSeam,
@@ -222,6 +225,25 @@ export function sectionQuery(def: SectionPlaneDef): string {
   } else q.set("points", def.points.flat().join(","));
   return q.toString();
 }
+
+/** Lines and arcs asked for in a query (FEATURE_PLAN X2): "fitted=true", with "&tolerance_mm=0.2" when one is given;
+ * "" when not asked (the query is then today's). */
+export function fitQuery(fit?: SectionFitAsk | null): string {
+  if (!fit) return "";
+  return fit.tolerance_mm === null ? "fitted=true" : `fitted=true&tolerance_mm=${fit.tolerance_mm}`;
+}
+
+/** A row of sections' download query: the plane, the spacing, the first and last distance when given, and the fit. */
+export function sectionRowQuery(req: SectionRowRequest): string {
+  const q = new URLSearchParams(sectionQuery(req));
+  q.set("spacing_mm", String(req.spacing_mm));
+  if (req.first_mm !== undefined) q.set("first_mm", String(req.first_mm));
+  if (req.last_mm !== undefined) q.set("last_mm", String(req.last_mm));
+  const f = req.fitted ? fitQuery({ tolerance_mm: req.tolerance_mm ?? null }) : "";
+  return f ? `${q.toString()}&${f}` : q.toString();
+}
+
+const withQuery = (url: string, q: string) => (q ? `${url}${url.includes("?") ? "&" : "?"}${q}` : url);
 
 async function send<T>(method: string, path: string, body?: unknown): Promise<RawResponse<T>> {
   let res: Response;
@@ -527,18 +549,23 @@ export const api = {
    * unknown fit. */
   section: (pid: string, sid: string, body: SectionRequest) => post<SectionAnswer>(`${scanPath(pid, sid)}/section`, body),
   /** URL of a cut's DXF or SVG (1:1, mm), the plane in the query. */
-  sectionFileUrl: (pid: string, sid: string, def: SectionPlaneDef, name: SectionFile) => `${scanPath(pid, sid)}/section/${name}?${sectionQuery(def)}`,
+  sectionFileUrl: (pid: string, sid: string, def: SectionPlaneDef, name: SectionFile, fit?: SectionFitAsk | null) =>
+    withQuery(`${scanPath(pid, sid)}/section/${name}?${sectionQuery(def)}`, fitQuery(fit)),
+  /** A row of sections (FEATURE_PLAN X2): numbers per cut, the planes that miss the part; with `fitted`, the counts. */
+  sectionRow: (pid: string, sid: string, body: SectionRowRequest) => post<SectionRowAnswer>(`${scanPath(pid, sid)}/section-row`, body),
+  /** URL of a row of sections as one DXF (each cut at its own height). */
+  sectionRowFileUrl: (pid: string, sid: string, req: SectionRowRequest) => `${scanPath(pid, sid)}/section-row.dxf?${sectionRowQuery(req)}`,
   /** The kept sections, each with `mesh_changed`. */
   sections: (pid: string, sid: string) => get<KeptSections>(`${scanPath(pid, sid)}/sections`),
   /** Keep a section (its plane as numbers, the current mesh version). */
   keepSection: (pid: string, sid: string, body: NewSection) => post<KeptSection>(`${scanPath(pid, sid)}/sections`, body),
   /** A kept section cut again on the current mesh (compact), with `kept` (and a warning when the mesh has changed). */
-  keptSection: (pid: string, sid: string, id: string) => get<SectionAnswer>(`${scanPath(pid, sid)}/sections/${enc(id)}?compact=true`),
+  keptSection: (pid: string, sid: string, id: string, fit?: SectionFitAsk | null) => get<SectionAnswer>(withQuery(`${scanPath(pid, sid)}/sections/${enc(id)}?compact=true`, fitQuery(fit))),
   /** Rename a kept section, and/or mark it as cut on the current mesh (`recut`). */
   updateSection: (pid: string, sid: string, id: string, body: { name?: string; recut?: boolean }) => patch<KeptSection>(`${scanPath(pid, sid)}/sections/${enc(id)}`, body),
   deleteSection: (pid: string, sid: string, id: string) => del(`${scanPath(pid, sid)}/sections/${enc(id)}`),
   /** URL of a kept section's DXF or SVG, cut on the current mesh. */
-  keptSectionFileUrl: (pid: string, sid: string, id: string, name: SectionFile) => `${scanPath(pid, sid)}/sections/${enc(id)}/${name}`,
+  keptSectionFileUrl: (pid: string, sid: string, id: string, name: SectionFile, fit?: SectionFitAsk | null) => withQuery(`${scanPath(pid, sid)}/sections/${enc(id)}/${name}`, fitQuery(fit)),
 
   // ---------------------------------------------------------------- flush along a seam (FEATURE_PLAN I4)
   /** The flush along the seam between the panels of two clicks, on the current mesh (APP_API.md "Flush along a seam"). */

@@ -9,13 +9,18 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, api } from "../../api/http";
-import type { KeptSection, PartFrameView, SectionAnswer, SectionPlane, SectionPlaneDef } from "../../api/types";
+import type { KeptSection, PartFrameView, SectionAnswer, SectionFit, SectionFitAsk, SectionPlane, SectionPlaneDef } from "../../api/types";
 import { latestOnly } from "../../lib/latest";
 import { frameAxis, frameControls, fromMinusAfter, planeFromDef, type PlaneFit, type Vec3 } from "../../lib/section";
+import { fitState } from "../../lib/sectionFit";
 
 export type SectionMode = "fit" | "frame" | "points";
 export type SectionAxis = "X" | "Y" | "Z";
-type Source = { def: SectionPlaneDef } | { kept: string };
+/** What is cut: a plane named by the controls, or a kept section; `fit`: lines and arcs asked for too. */
+type Source = ({ def: SectionPlaneDef } | { kept: string }) & { fit?: SectionFitAsk };
+
+/** Lines and arcs are asked for once the plane has stayed put this long (not on every step of a drag). */
+const FIT_DELAY_MS = 350;
 
 /** The mesh's bounding box in the scan's frame (for the sliders' ranges). */
 export type Bounds = { min: Vec3; max: Vec3 };
@@ -56,6 +61,24 @@ export type SectionTool = {
   setHideFront: (on: boolean) => void;
   /** The sliders' ranges (mm): along the kept plane's normal, along the frame's axis. */
   ranges: { offset: [number, number]; value: [number, number] };
+  /** "Lines and arcs" is on (FEATURE_PLAN X2): the cut is also asked as lines, arcs and circles once the plane settles. */
+  lines: boolean;
+  setLines: (on: boolean) => void;
+  /** The tolerance given for lines and arcs (mm), null for automatic (each line's own, from the scan's ±). */
+  tolerance: number | null;
+  setTolerance: (mm: number | null) => void;
+  /** The fit of the cut shown (lines and arcs on, at the tolerance asked), else null. */
+  fit: SectionFit | null;
+  /** A fit is awaited: lines and arcs on, a cut shown, no fit yet and no refusal. */
+  fitting: boolean;
+  /** The last request for lines and arcs was refused (the refusal is `error`; the plain cut is still shown). */
+  fitRefused: boolean;
+  /** Lines and arcs as the downloads ask for them, null when off. */
+  fitAsk: SectionFitAsk | null;
+  /** The plane a row of sections is cut along (a kept section's own plane), null without one. */
+  rowDef: SectionPlaneDef | null;
+  /** The part's lowest and highest distance from that plane along its normal (from the mesh's box), mm. */
+  rowExtent: [number, number] | null;
 };
 
 /** The lowest and highest of the box's corners along a direction from a point, rounded out to whole mm. */
@@ -104,6 +127,9 @@ export function useSectionTool({
   const [answer, setAnswer] = useState<SectionAnswer | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
   const [busy, setBusy] = useState(false);
+  const [lines, setLines] = useState(false);
+  const [tolerance, setTolerance] = useState<number | null>(null);
+  const [errorFromFit, setErrorFromFit] = useState(false);
 
   // a control changed: the cut is the live one again (a kept section opened is left)
   const live = <T,>(set: (v: T) => void) => (v: T) => {
@@ -178,13 +204,20 @@ export function useSectionTool({
       latestOnly<Source, SectionAnswer>(
         (src) => {
           setBusy(true);
-          return "kept" in src ? api.keptSection(pid, sid, src.kept) : api.section(pid, sid, { ...src.def, compact: true });
+          const fit = src.fit;
+          if ("kept" in src) return fit ? api.keptSection(pid, sid, src.kept, fit) : api.keptSection(pid, sid, src.kept);
+          // without lines and arcs: exactly today's request
+          const extra = fit ? { fitted: true, ...(fit.tolerance_mm !== null ? { tolerance_mm: fit.tolerance_mm } : {}) } : {};
+          return api.section(pid, sid, { ...src.def, compact: true, ...extra });
         },
         (a) => {
           setAnswer(a);
           setError(null);
         },
-        (e) => setError(e instanceof ApiError ? e : new ApiError(0, String(e), null, "section")),
+        (e, q) => {
+          setError(e instanceof ApiError ? e : new ApiError(0, String(e), null, "section"));
+          setErrorFromFit(!!q.fit); // a fit refused: the plain cut stays, and switching lines and arcs off clears it
+        },
         () => setBusy(false),
       ),
     [pid, sid],
@@ -201,6 +234,12 @@ export function useSectionTool({
     }
     cut.ask(source);
   }, [on, sourceKey, meshVersion, cut]); // eslint-disable-line react-hooks/exhaustive-deps
+  // lines and arcs: asked once the plane has settled (a drag sends the plain cut as above; the fit when it stops)
+  useEffect(() => {
+    if (!on || !source || !lines) return;
+    const t = setTimeout(() => cut.ask({ ...source, fit: { tolerance_mm: tolerance } }), FIT_DELAY_MS);
+    return () => clearTimeout(t);
+  }, [on, sourceKey, meshVersion, cut, lines, tolerance]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => cut.cancel(), [cut]);
 
   const openKept = useCallback(
@@ -246,6 +285,16 @@ export function useSectionTool({
   }, [bounds, fitShape, frame, axis]);
 
   const plane = keptId ? (answer?.kept?.id === keptId ? answer.plane : null) : local.plane;
+  // the fit is shown only while lines and arcs are on and it is the one at the tolerance asked
+  // the fit shown only while lines and arcs are on and at the tolerance asked; a fit's refusal only while they are on
+  const fs = useMemo(() => fitState({ lines, tolerance, answer, error, errorFromFit }), [lines, tolerance, answer, error, errorFromFit]);
+  const shown = fs.answer;
+  const shownFit = fs.fit;
+  const rowDef = useMemo<SectionPlaneDef | null>(() => {
+    if (keptId) return plane ? { kind: "point_normal", point: [...plane.point], normal: [...plane.normal] } : null;
+    return def && !local.error ? def : null;
+  }, [keptId, plane, def, local.error]);
+  const rowExtent = useMemo<[number, number] | null>(() => (plane && bounds ? span(bounds, plane.point, plane.normal) : null), [plane, bounds]);
   return {
     mode,
     setMode,
@@ -266,12 +315,22 @@ export function useSectionTool({
     def,
     plane,
     planeError: local.error,
-    answer: on ? answer : null,
-    error: on ? error : null,
+    answer: on ? shown : null,
+    error: on ? fs.error : null,
+    fitting: on && fs.fitting,
+    fitRefused: on && lines && !!error && errorFromFit,
     busy: on && busy,
     hideFront,
     setHideFront,
     ranges,
+    lines,
+    setLines,
+    tolerance,
+    setTolerance,
+    fit: on ? shownFit : null,
+    fitAsk: lines ? { tolerance_mm: tolerance } : null,
+    rowDef,
+    rowExtent,
   };
 }
 

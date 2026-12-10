@@ -83,6 +83,8 @@ Each page ends with a table "Messages on this page": the warnings and messages y
 | get a STEP file | [Make a STEP file of the fitted shapes](to-cad.md#make-a-step-file-of-the-fitted-shapes) |
 | know why the STEP file is not the whole surface | [What the app does and does not do](to-cad.md#what-the-app-does-and-does-not-do) |
 | get a 2D profile for a sketch (DXF, SVG) | [Sections for sketches: DXF and SVG](to-cad.md#sections-for-sketches-dxf-and-svg) |
+| get a profile as lines, arcs and circles | [Lines and arcs instead of thousands of points](to-cad.md#lines-and-arcs-instead-of-thousands-of-points) |
+| cut sections at a spacing (a row of sections) | [A row of sections in CAD](to-cad.md#a-row-of-sections-in-cad) |
 | compare a scan with a CAD model | [Comparing a scan with a reference](compare.md) |
 | scan both sides of a part | [Aligning and merging scans](align-merge.md) |
 | understand "The scans share little" | [The scans share little](align-merge.md#the-scans-share-little) |

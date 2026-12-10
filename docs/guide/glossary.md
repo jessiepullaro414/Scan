@@ -23,8 +23,10 @@ This page explains the words the app and this guide use, in alphabetical order. 
 | **Frame** | One moment of a scan: the two camera pictures taken together, with the motion sensor's readings. | [Scanning](scanning.md) |
 | **Graphics card** (GPU) | The part of a computer that the engine uses to process frames quickly. Without one, scans still work, with limits. | [What this computer can do](getting-started.md#what-this-computer-can-do) |
 | **Job** | A longer piece of work the engine does in the background, such as making a mesh or aligning two scans. | [The Jobs panel](projects.md#the-jobs-panel) |
+| **Kept as measured** | In a section with **Lines and arcs** on: a stretch of the cut that is neither a line nor an arc within the tolerance, so it stays as the cut's own points. Nothing is removed. | [Lines and arcs](measuring.md#lines-and-arcs) |
 | **Laser points** | The points measured along the laser lines themselves. They can be downloaded as their own file, and **Refine with lasers** uses them. | [Download the scan](viewer.md#download-the-scan) |
 | **Line lasers** | The laser lines the scanner projects (two, or four on the four-laser build). They give precise extra points along each line. | [The lasers and dots](scanning.md#the-lasers-and-dots), [Line lasers](settings.md#line-lasers) |
+| **Lines and arcs** | A section redrawn as straight lines, arcs and circles that hold its points within a tolerance, for a CAD sketch. Small detail may be smoothed over; the files always hold the measured cut too. | [Lines and arcs](measuring.md#lines-and-arcs) |
 | **Loose bits** | Small pieces of mesh that float apart from the part: dust, reflections, bits of the table's edge. | [Remove loose bits](editing.md#remove-loose-bits) |
 | **Markerless / Markers** | The two tracking modes. Markerless follows the part's own shape. Markers follows tags you stick on or beside the part. | [Tags for large plain parts](scanning.md#tags-for-large-plain-parts) |
 | **Merge** | To make one new scan out of two or more aligned scans. A merge adds coverage; it does not make the part more accurate than the better scan. | [Merge into a new scan](align-merge.md#merge-into-a-new-scan) |
@@ -39,9 +41,11 @@ This page explains the words the app and this guide use, in alphabetical order. 
 | **Preset** | A named set of values for a kind of part, such as **Thin sheet metal and small parts**. | [Presets and mesh detail](make-mesh.md#presets-and-mesh-detail) |
 | **Project** | A folder on your computer that holds the scans of one job, with their results and measurements. | [Projects and scans](projects.md) |
 | **Quality** | How many of the recorded frames are used to make the mesh: **Preview**, **Standard** or **Best**. | [Choose the quality](make-mesh.md#choose-the-quality) |
+| **Radius uncertain** | Said of an arc of **Lines and arcs** that spans too small an angle, or bulges too little, for its radius to be trusted. Drawn dashed. | [Lines and arcs](measuring.md#lines-and-arcs) |
 | **Recipe** | A saved set of stage settings and edits that can be applied to any scan. Make mesh runs the **Default** recipe. | [Recipes](editing.md#recipes) |
 | **Recording** | The raw camera frames and motion sensor readings of a scan, kept as the scanner sent them. The mesh can be made again from it at any time. | [What a project and a scan are](projects.md#what-a-project-and-a-scan-are) |
 | **Reference** | The part as it should be, for a comparison: a CAD model, or a scan of a good part. | [Add a reference](compare.md#add-a-reference) |
+| **Row of sections** | The same section plane moved along its normal at a spacing, cut again and again, downloaded as one DXF with each cut at its own height. | [A row of sections](measuring.md#a-row-of-sections) |
 | **Scan** | One recording of a part, with the mesh and the measurements made from it. | [Projects and scans](projects.md) |
 | **Scan check** | The app's answer to "is this scan good enough for my tolerance?", with the areas that are not. | [Is it good? The Scan check](viewer.md#is-it-good-the-scan-check) |
 | **Seam** | The line where two panels meet. The flush tool measures along it at stations, points spaced along the seam. | [Measure the flush along a seam](measuring.md#measure-the-flush-along-a-seam) |
@@ -52,7 +56,7 @@ This page explains the words the app and this guide use, in alphabetical order. 
 | **STEP** | A file format CAD programs exchange exact geometry in. The app writes the shapes you fitted and kept (planes, cylinders, holes, axes) as a STEP file. It does not turn the scanned surface into one. | [From the mesh to STL and STEP](to-cad.md#what-the-app-does-and-does-not-do) |
 | **STL** | A file format for a mesh: the surface as triangles, without units (the app writes millimetres). What slicers and most CAD programs read. | [Make a good STL](to-cad.md#make-a-good-stl) |
 | **Tag** | A printed square sticker with a pattern the cameras can recognise (an AprilTag). Tags hold tracking on large plain parts and can help align two scans. | [Tags for large plain parts](scanning.md#tags-for-large-plain-parts), [Align from tags](align-merge.md#align-from-tags) |
-| **Tolerance** | How far off a surface may be before you call it wrong. You give it to the Scan check and to a comparison. | [Is it good? The Scan check](viewer.md#is-it-good-the-scan-check) |
+| **Tolerance** | How far off a surface may be before you call it wrong. You give it to the Scan check and to a comparison. For **Lines and arcs** it is how far the cut's points may lie from a line or arc. | [Is it good? The Scan check](viewer.md#is-it-good-the-scan-check) |
 | **Tracking** | How the app works out where the scanner is for each frame, by matching what it sees with the model built so far. | [Tracking](scanning.md#tracking) |
 | **Trash** | Where deleted projects and scans go. You can restore them until you empty it. | [Restore from the trash, or empty it](projects.md#restore-from-the-trash-or-empty-it) |
 | **Watertight** | A mesh that is closed all round, with no open edge. A 3D print needs one. **Make it watertight** on the Edit mesh page closes the outer edge too. | [Fill holes](editing.md#fill-holes) |

@@ -4,22 +4,25 @@
  * (X, Y or Z = a value, when the scan has a coordinate system) or by clicking three points on the surface; a switch
  * hides the part of the model in front of it. "Keep" keeps the section on screen under a name (its plane as numbers);
  * the kept ones are listed, opened (cut again on the current mesh), renamed and deleted; one cut on an earlier mesh is
- * marked, with "Mark as current". DXF and SVG download the section on screen at 1:1 in mm. The cut itself is
- * useSectionTool.ts's, the profile SectionProfile.tsx's.
+ * marked, with "Mark as current". DXF and SVG download the section on screen at 1:1 in mm (with "Lines and arcs" on,
+ * the fitted files). "Lines and arcs" and "Row of sections" (FEATURE_PLAN X2) are SectionFitRow.tsx's. The cut itself
+ * is useSectionTool.ts's, the profile SectionProfile.tsx's.
  */
 import { Bookmark, CircleHelp, Download, FolderOpen, MousePointerClick, RotateCcw, Slice, TriangleExclamationPoint, X } from "lucide-react";
 import { useState, type ReactNode } from "react";
-import { api, sentence } from "../../api/http";
+import { api } from "../../api/http";
 import type { KeptSection, SectionFile } from "../../api/types";
 import { Button, IconButton } from "../../components/ui/Button";
 import { Kbd } from "../../components/ui/Feedback";
 import { Segmented, Select, Slider, Switch, TextInput } from "../../components/ui/Form";
 import { Tooltip } from "../../components/ui/Popover";
 import { downloadFile, useFetching } from "../../lib/download";
+import { withStop } from "../../lib/sectionFit";
 import { cn } from "../../lib/util";
 import { useSections } from "../../store/sections";
 import type { FitItem } from "./FitTool";
 import { NameEdit } from "./NameEdit";
+import { LinesAndArcs, SectionRow } from "./SectionFitRow";
 import type { SectionAxis, SectionMode, SectionTool } from "./useSectionTool";
 
 export const SECTION_ICON = Slice;
@@ -107,12 +110,25 @@ export function SectionPanel({
   const planes = fits.filter((f) => f.kind === "plane");
   const a = tool.answer;
   const fetching = useFetching();
-  const fileUrl = (f: SectionFile) => (tool.keptId ? api.keptSectionFileUrl(pid, sid, tool.keptId, f) : tool.def ? api.sectionFileUrl(pid, sid, tool.def, f) : null);
+  // with "Lines and arcs" on, the downloads are the fitted files (lines, arcs and circles, and the measured cut on its own layer)
+  const fitAsk = tool.fitAsk;
+  const fileUrl = (f: SectionFile) =>
+    tool.keptId
+      ? fitAsk
+        ? api.keptSectionFileUrl(pid, sid, tool.keptId, f, fitAsk)
+        : api.keptSectionFileUrl(pid, sid, tool.keptId, f)
+      : tool.def
+        ? fitAsk
+          ? api.sectionFileUrl(pid, sid, tool.def, f, fitAsk)
+          : api.sectionFileUrl(pid, sid, tool.def, f)
+        : null;
   const file = (f: SectionFile) => {
     const url = fileUrl(f);
     if (!url) return;
-    const fallback = `section.${f === "section.dxf" ? "dxf" : "svg"}`;
-    void downloadFile(url, (f === "section.dxf" ? a?.filenames.dxf : a?.filenames.svg) ?? fallback, "small");
+    const ext = f === "section.dxf" ? "dxf" : "svg";
+    const plain = (f === "section.dxf" ? a?.filenames.dxf : a?.filenames.svg) ?? `section.${ext}`;
+    const fitted = tool.fit ? (f === "section.dxf" ? tool.fit.filenames.dxf : tool.fit.filenames.svg) : plain.replace(/\.(dxf|svg)$/, "-fitted.$1");
+    void downloadFile(url, fitAsk ? fitted : plain, "small");
   };
   const keep = async () => {
     if (!tool.def) return;
@@ -210,13 +226,14 @@ export function SectionPanel({
             </div>
             <Help text={HELP.hide} label="Hide the part in front" />
           </div>
+          <LinesAndArcs tool={tool} />
           {tool.planeError || tool.error ? (
             <div className="rounded-lg border border-danger/40 bg-danger-soft/40 px-3 py-2 text-[11.5px] leading-4 text-fg" role="alert">
               <div className="flex items-start gap-1.5">
                 <TriangleExclamationPoint size={12} className="mt-px shrink-0 text-danger" aria-hidden />
-                <span>{sentence(tool.planeError ?? tool.error!.detail)}.</span>
+                <span>{withStop(tool.planeError ?? tool.error!.detail)}</span>
               </div>
-              {!tool.planeError && tool.error?.hint ? <div className="mt-1 pl-[18px] text-subtle">{sentence(tool.error.hint)}.</div> : null}
+              {!tool.planeError && tool.error?.hint ? <div className="mt-1 pl-[18px] text-subtle">{withStop(tool.error.hint)}</div> : null}
             </div>
           ) : null}
           <div className="flex items-center gap-1.5">
@@ -237,13 +254,28 @@ export function SectionPanel({
               Keep
             </Button>
           </div>
-          <div className="grid grid-cols-2 gap-2">
-            <Button size="sm" icon={Download} disabled={!a || (!tool.def && !tool.keptId)} loading={fetching(fileUrl("section.dxf"))} onClick={() => file("section.dxf")} title="The section as a DXF drawing (R12) at 1:1 in mm, measured and not-measured stretches on two layers">
-              DXF
-            </Button>
-            <Button size="sm" icon={Download} disabled={!a || (!tool.def && !tool.keptId)} loading={fetching(fileUrl("section.svg"))} onClick={() => file("section.svg")} title="The section as an SVG at 1:1 in mm, with a scale bar">
-              SVG
-            </Button>
+          {fitAsk ? (
+            <div className="grid grid-cols-1 gap-1.5">
+              {/* a refused fit has no fitted files: the buttons wait until the cut can be fitted or Lines and arcs is off */}
+              <Button size="sm" icon={Download} disabled={!a || (!tool.def && !tool.keptId) || tool.fitRefused} loading={fetching(fileUrl("section.dxf"))} onClick={() => file("section.dxf")} title="Lines, arcs and circles as a DXF drawing (R12) at 1:1 in mm, with the measured cut on its own layer (CUT)">
+                DXF, lines and arcs
+              </Button>
+              <Button size="sm" icon={Download} disabled={!a || (!tool.def && !tool.keptId) || tool.fitRefused} loading={fetching(fileUrl("section.svg"))} onClick={() => file("section.svg")} title="Lines, arcs and circles as an SVG at 1:1 in mm, with the measured cut and a scale bar">
+                SVG, lines and arcs
+              </Button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-2">
+              <Button size="sm" icon={Download} disabled={!a || (!tool.def && !tool.keptId)} loading={fetching(fileUrl("section.dxf"))} onClick={() => file("section.dxf")} title="The section as a DXF drawing (R12) at 1:1 in mm, measured and not-measured stretches on two layers">
+                DXF
+              </Button>
+              <Button size="sm" icon={Download} disabled={!a || (!tool.def && !tool.keptId)} loading={fetching(fileUrl("section.svg"))} onClick={() => file("section.svg")} title="The section as an SVG at 1:1 in mm, with a scale bar">
+                SVG
+              </Button>
+            </div>
+          )}
+          <div className="border-t border-line pt-2.5">
+            <SectionRow pid={pid} sid={sid} tool={tool} ready={ready} />
           </div>
           <div className="text-[11px] text-subtle">
             <Kbd>S</Kbd> or <Kbd>Esc</Kbd> leaves the tool; the view comes back as it was.

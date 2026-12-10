@@ -614,7 +614,7 @@ class MockBackend {
           const r = this.features.route(method, `${p.id}/${s.id}`, seg.slice(5), body, this.studio.featureEngine(p, s));
           if (r) return r;
         }
-        if (e === "section" || e === "sections") {
+        if (e === "section" || e === "sections" || e === "section-row" || e === "section-row.dxf") {
           // sections (section.ts): the demo's own simple cut of the current mesh, kept sections in memory
           const key = `${p.id}/${s.id}`;
           const fe = this.studio.featureEngine(p, s);

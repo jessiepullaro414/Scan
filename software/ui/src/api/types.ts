@@ -1481,8 +1481,86 @@ export type SectionAnswer<L = SectionLineCompact> = {
   truncated: { lines_shown: number; points_shown: number; lines: number; points: number } | null;
   filenames: { dxf: string; svg: string };
   kept: KeptSection | null; // a kept section's record (GET .../sections/{id}), else null
+  /** The cut as lines, arcs and circles (FEATURE_PLAN X2), only when asked (`fitted`). */
+  fitted?: SectionFit;
 };
-export type SectionRequest = SectionPlaneDef & { compact?: boolean; max_points?: number };
+export type SectionRequest = SectionPlaneDef & { compact?: boolean; max_points?: number; fitted?: boolean; tolerance_mm?: number };
+
+/** A piece of a fitted line (FEATURE_PLAN X2): a line, an arc, a whole circle, or a stretch kept as measured (or not
+ * measured: over filled surface). `first`..`last` are the line's points it stands for (wrapping on a closed line);
+ * `start`, `end`, `center` are drawing points (mm, the plane's axes). In the compact answer a measured or not-measured
+ * piece has no points: draw `start` if `added_start`, then the line's points first..last, then `end` if `added_end`. */
+export type FitPiece = {
+  kind: "line" | "arc" | "circle" | "measured" | "not_measured";
+  first: number;
+  last: number;
+  n_points: number;
+  closed: boolean;
+  start: number[];
+  end: number[];
+  max_mm: number | null;
+  rms_mm: number | null;
+  length_mm?: number; // line
+  center?: number[]; // arc, circle
+  radius_mm?: number;
+  start_deg?: number;
+  end_deg?: number;
+  span_deg?: number;
+  ccw?: boolean;
+  radius_gain?: number;
+  radius_change_mm?: number;
+  radius_uncertain?: boolean;
+  note?: string;
+  points?: number[][]; // measured / not_measured, full answer only
+  added_start?: boolean; // measured / not_measured, compact answer only
+  added_end?: boolean;
+};
+export type FitLine = {
+  closed: boolean;
+  n_points: number;
+  tolerance_mm: number;
+  tolerance_source: "given" | "sigma" | "estimated" | "default";
+  /** The engine's sentence on the tolerance and the detail the fit may smooth over. */
+  tolerance_text: string;
+  detail_mm: number;
+  detail_width_mm: number;
+  spacing_mm: number;
+  pieces: FitPiece[];
+};
+export type FitCounts = { line: number; arc: number; circle: number; measured: number; not_measured: number; uncertain_arcs: number };
+export type SectionFit = {
+  format_version: 1;
+  tolerance_asked_mm: number | null;
+  counts: FitCounts; // the whole cut's
+  n_lines: number;
+  lines: FitLine[]; // one per entry of the answer's `lines`, same order
+  filenames: { dxf: string; svg: string }; // "<...>-fitted.dxf"
+};
+/** A row of sections: the plane moved along its normal at a spacing (FEATURE_PLAN X2). */
+export type SectionRowRequest = SectionPlaneDef & { spacing_mm: number; first_mm?: number; last_mm?: number; fitted?: boolean; tolerance_mm?: number };
+export type SectionRowCut = { offset_mm: number; missing: boolean; n_lines: number; n_closed: number; n_points: number; length_mm: number; counts?: FitCounts };
+export type SectionRowAnswer = {
+  format_version: 1;
+  units: "mm";
+  plane: SectionPlane;
+  definition: SectionDefinition;
+  mesh_version: number;
+  stale_fit: boolean;
+  warnings: string[];
+  spacing_mm: number;
+  first_mm: number;
+  last_mm: number;
+  last_mm_asked: number | null;
+  n_cuts: number;
+  offsets_mm: number[];
+  missing_mm: number[];
+  n_points: number;
+  cuts: SectionRowCut[];
+  filenames: { dxf: string };
+  fitted?: { format_version: 1; tolerance_asked_mm: number | null; counts: FitCounts; filenames: { dxf: string } };
+};
+/** Lines and arcs asked for (a download's or a kept section's query): the tolerance, or null for each line's own. */
+export type SectionFitAsk = { tolerance_mm: number | null };
 export type KeptSection = {
   id: string; // "s-…"
   name: string; // "Section N" unless the user named it
