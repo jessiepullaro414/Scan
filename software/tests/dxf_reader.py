@@ -99,3 +99,70 @@ def read(text: str) -> dict:
     if current is not None:
         raise ValueError("a POLYLINE without its SEQEND")
     return {"header": header, "layers": layers, "linetypes": linetypes, "polylines": polylines}
+
+
+def read_entities(text: str) -> dict:
+    """Like :func:`read`, for the drawings of fitted sections and rows of sections (FEATURE_PLAN
+    X2): also ``LINE``, ``ARC`` and ``CIRCLE``, and points off z = 0. Gives ``{"header", "layers",
+    "linetypes", "polylines": [{"layer", "closed", "points" (k,3), "elevation"}], "lines": [{"layer",
+    "start" (3,), "end" (3,)}], "arcs": [{"layer", "center" (3,), "radius", "start_deg", "end_deg"}],
+    "circles": [{"layer", "center" (3,), "radius"}]}``; raises on any other entity. :func:`read`
+    itself is unchanged."""
+    text = _no_comments(text)  # 999 comments (a fitted file's tolerance sentence) are skipped, as readers do
+    sec = sections(text)
+    base = read(_no_entities(text))
+    out = {"header": base["header"], "layers": base["layers"], "linetypes": base["linetypes"], "polylines": [],
+           "lines": [], "arcs": [], "circles": []}
+    current = None
+
+    def xyz(rec, a, b, c):
+        return np.array([float(_get(rec, a)), float(_get(rec, b)), float(_get(rec, c, "0"))])
+
+    for rec in _records(sec.get("ENTITIES", [])):
+        kind = rec[0][1]
+        if kind == "POLYLINE":
+            if current is not None:
+                raise ValueError("a POLYLINE inside a POLYLINE")
+            if _get(rec, 66) != "1":
+                raise ValueError("a POLYLINE without its vertices-follow flag")
+            current = {"layer": _get(rec, 8), "closed": bool(int(_get(rec, 70, "0")) & 1), "points": [],
+                       "elevation": float(_get(rec, 30, "0"))}
+        elif kind == "VERTEX":
+            if current is None or _get(rec, 8) != current["layer"]:
+                raise ValueError("a VERTEX outside its POLYLINE, or on another layer")
+            current["points"].append(xyz(rec, 10, 20, 30))
+        elif kind == "SEQEND":
+            if current is None:
+                raise ValueError("a SEQEND without a POLYLINE")
+            current["points"] = np.asarray(current["points"], float).reshape(-1, 3)
+            out["polylines"].append(current)
+            current = None
+        elif current is not None:
+            raise ValueError(f"a {kind} inside a POLYLINE")
+        elif kind == "LINE":
+            out["lines"].append({"layer": _get(rec, 8), "start": xyz(rec, 10, 20, 30), "end": xyz(rec, 11, 21, 31)})
+        elif kind == "ARC":
+            out["arcs"].append({"layer": _get(rec, 8), "center": xyz(rec, 10, 20, 30), "radius": float(_get(rec, 40)),
+                                "start_deg": float(_get(rec, 50)), "end_deg": float(_get(rec, 51))})
+        elif kind == "CIRCLE":
+            out["circles"].append({"layer": _get(rec, 8), "center": xyz(rec, 10, 20, 30),
+                                   "radius": float(_get(rec, 40))})
+        else:
+            raise ValueError(f"an entity this reader does not know: {kind}")
+    if current is not None:
+        raise ValueError("a POLYLINE without its SEQEND")
+    return out
+
+
+def _no_entities(text: str) -> str:
+    """The file with its ENTITIES section emptied (to read its header and tables with :func:`read`)."""
+    p = pairs(text)
+    i = p.index((2, "ENTITIES"))
+    j = p.index((0, "ENDSEC"), i)
+    keep = p[: i + 1] + p[j:]
+    return "".join(f"{c}\n{v}\n" for c, v in keep)
+
+
+def _no_comments(text: str) -> str:
+    """The file without its comments (group code 999)."""
+    return "".join(f"{c}\n{v}\n" for c, v in pairs(text) if c != 999)

@@ -9337,6 +9337,88 @@ scan. Not looked into, and not started: why the average shrinks holes, shafts an
 the surface and far more off these), and whether the steady 0.1 mm can be taken out without a second match. The
 two tables are in `D:\OpenHandScan-work\scratch\sr5b` (`core-noflip.md`, `core-flip.md`) on this PC.
 
+## Sections as lines, arcs and circles, and a row of sections (FEATURE_PLAN X2a, 2026-12-10)
+
+A section's cut can now be turned into straight lines, circular arcs and whole circles, with everything else kept
+as the measured points (`ohs/mesh/section_fit.py`: `fit_section`, `fit_line`, `section_row`, `fit_row`), and DXF and
+SVG write them as such (`dxf_text(..., fitted=)`, `dxf_row_text`, `svg_text(..., fitted=)`). It is off unless asked
+for: without `fitted` the two writers give the same bytes as before (a test pins the SHA-256 of three files made by
+the code before the change). The app does not use it yet (X2b).
+
+**The rules it keeps, each tested.** Every point of the cut is in a piece; the pieces of a line join end to end;
+no piece is further than the tolerance from its points as drawn (an arc over its own sweep); a stretch over filled
+faces is never fitted; a piece runs one way along its points, so the two faces of a plate are never one line. A line
+or arc is accepted only when what is left over looks like noise and not like shape (a step test over the piece and
+step and bump tests in windows). An arc needs a radius of at least 4 tolerances and a bulge from its chord of at
+least 5 noise sigmas, and no line that holds its points; with a bulge under 10 sigmas, or a span under about 50
+degrees, it says that its radius is uncertain. Three arcs in a row without a corner (an ellipse, a free curve) stay
+as measured. Two points between two corners are a line. An empty line, a line of one point and a point that is not
+a number never raise.
+
+**The tolerance.** 5 x the median sigma of the line's points, between 0.05 and 0.5 mm. Without sigma the noise is
+estimated from the line's own point-to-point scatter and the tolerance is capped at 0.2 mm. A given tolerance (0.001
+to 10 mm) is used as it is. The answer names the tolerance and where it came from.
+
+**What a fit may smooth over, and what it says.** Simulated cuts with noise on every point, lines and an arc of
+radius 30 mm, points every 0.05 to 1 mm, 20 seeds each; steps, ribs and grooves at and above the size below are
+never inside a fitted piece:
+
+| Noise (sigma) | Point spacing | Detail that is never smoothed over |
+|---|---|---|
+| up to 0.03 mm | 0.05 to 1 mm | 0.48 mm high, 1 mm wide |
+| up to 0.05 mm | 0.05 to 1 mm | 0.8 mm high, 1 mm wide |
+| up to 0.1 mm | 0.2 to 1 mm | 1.6 mm high, 1 mm wide |
+| anything else, or an estimated noise at its cap | | nothing promised |
+
+Smaller detail can come out as part of a straight line (a 0.3 mm step at sigma 0.05 did in some seeds). So the
+result carries the size as a number (`detail_mm`, `detail_width_mm`) and a sentence, the fitted DXF and SVG say
+it too (DXF: comment lines at the top), and a fitted file always holds the whole measured cut as well: on the DXF
+layer `CUT`, and thin and grey under the fit in the SVG. With an estimated noise the sentence says that a fine
+regular profile (a thread, knurling) cannot be told from noise: a sawtooth of 0.3 mm pitch and height sampled every
+0.1 mm comes out as one line.
+
+**Accuracy on simulated cuts** (largest error over 10 seeds, mm):
+
+| Shape | Spacing | sigma 0.03 | sigma 0.05 | sigma 0.1 |
+|---|---|---|---|---|
+| Cylinder, radius 10 | 0.1 | 0.002 | 0.004 | 0.008 |
+| Cylinder, radius 10 | 0.5 | 0.011 | 0.015 | 0.023 |
+| Slot, radius 5 | 0.1 | 0.009 | 0.030 | 0.041 |
+| Slot, radius 5 | 0.5 | 0.032 | 0.048 | 0.138 |
+| Rounded corner, radius 6 | 0.1 | 0.09 | 0.14 | 0.23 |
+| Rounded corner, radius 6 | 0.5 | 0.25 | 0.35 | 1.04 (found in 8 of 10) |
+| 0.5 mm plate, thickness | 0.1 | 0.005 | 0.009 | 0.024 |
+| 0.5 mm plate, thickness | 0.5 | 0.011 | 0.022 | 0.047 |
+
+The rounded corner is a quarter circle seen over a few points: its radius is the least certain number here, and
+such arcs carry the uncertainty flag. An independent review's probes: plates of 0.2, 0.3 and 0.5 mm keep both faces
+(thickness within 0.03 mm, the 0.2 mm plate 0.227 at worst at sigma 0.1); a plain noisy line, circle and slot are
+fitted in 50 of 50 seeds at each sigma, with white noise and with noise smoothed over 5 points; arcs read back from
+the DXF lie on their points in both directions and for spans of 90 to 355 degrees; 0 of 305 noisy arcs and outlines
+raise (9 did before the mend).
+
+**A row of sections.** The plane moved along its normal at a spacing, over the whole mesh or between two distances
+(the last one rounded down to a multiple of the spacing, which the answer says), 500 cuts at most, refused in
+words beyond that; a plane that misses the mesh is listed. One DXF holds every cut in the plane's own X and Y at
+Z = its distance.
+
+**Time.** A cut of 208,000 points in 3,200 lines: 4.7 s. One noisy line of 200,000 points: 4.0 s with sigma, 9.9 s
+without (20,000 points: 0.5 and 1.2 s). Cuts of three simulated scans' meshes: 0.1 to 0.4 s each.
+
+**Read in CAD.** FreeCAD 1.1.4 opens the fitted DXF (lines, arcs and circles with the right ends, the `CUT` layer)
+and the row file (cuts at Z 0, 25 and 50), in mm at scale 1.
+
+**Checked.** From a frozen copy of the index, this PC, `test_mesh_section_fit.py`, `test_cad_section_fit_files.py`,
+`test_cad_section_files.py` and `test_mesh_section.py`: 108 passed on the graphics-card path and 108 on the
+processor path; ruff clean; no driver timeout (5 before and after). Built in four rounds with an independent review
+after the first and the third; the review's findings (a crash on noisy open arcs, small steps hidden in a line with
+no word of it, a plate face drawn as an arc of 2.9 m radius, quadratic time, two-point sides, bad input, a promise
+that held only at 0.1 mm spacing) are mended and each has a test that failed first.
+
+**Not done.** Not yet run on a cut of a real scan with its own sigma (the meshes at hand carry none), and not in
+the app. At 0.1 mm spacing and sigma 0.05 a slot keeps more than a tenth of its points as measured in 2 of 50 seeds.
+A way to tell a thread from noise (a periodic signal in the second differences) is not built.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

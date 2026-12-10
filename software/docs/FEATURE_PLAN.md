@@ -1463,6 +1463,13 @@ no object size anywhere in the engine or the app.
   same lines, arcs and circles; without the option the files are byte for byte today's.
 - **In the app (X2b):** in the Section tool "Lines and arcs" (the fitted pieces drawn over the cut, their count,
   the tolerance) and "Row of sections" (spacing, from, to), with the downloads; the guide's page follows.
+- **Engine done 2026-12-10 (X2a).** `ohs/mesh/section_fit.py` (`fit_section`, `fit_line`, `section_row`, `fit_row`),
+  `dxf_text(..., fitted=)`, `dxf_row_text`, `svg_text(..., fitted=)`; 65 tests of its own, on both paths. Beyond the
+  rules above: a line or arc is accepted only when what is left over looks like noise, not like shape; the answer
+  says in a number and a sentence what size of detail it never smooths over (0.48 mm high at sigma 0.03, 0.8 mm at
+  0.05, 1.6 mm at 0.1, each 1 mm wide; nothing with an estimated noise at its cap), and a fitted file always holds
+  the whole measured cut too (DXF layer `CUT`). Without sigma the noise is estimated from the line. Numbers and what
+  is not done: VALIDATION.md, "Sections as lines, arcs and circles".
 
 ## What this plan leaves out
 
