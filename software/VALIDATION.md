@@ -9270,6 +9270,73 @@ three frames kept on both paths (about +50 ms a frame in the prototype on the pr
 every scene. Not verified: anything on the graphics card, more than one seed of the recorded scenes, meshes at
 tracked poses.
 
+## The flip average for the processor matcher with the graphics-card tracking model (ENGINE_PLAN SR5b, 2026-12-09): measured, the table stays
+
+The flip average (the processor matcher run a second time on the pair upside down, the two results averaged) is on
+by default only where it was measured: the processor matcher with the Open3D tracking model (MAINTENANCE F14). A
+scan with the processor matcher and the graphics-card tracking model runs without it. That combination had never
+been measured either way. It was now, and the defaults table (`FramePipeline._resolve_tracking_defaults`) stays as
+it is: the flip average is better on the surface and worse on holes, round features and thin walls, and by E-D1 a
+default changes only when every scene is better or the same.
+
+**How.** The scorecard's core set (36 recordings, the app's chain, this PC's graphics card for the tracking model
+and fusion), the code of e44b86a, twice: `--set-param depth.backend=cpu --set-param depth.flip_average=false`
+saved as the baseline `sr5b-core-noflip`, then the same with `depth.flip_average=true` compared against it. The
+runs report the combination themselves ("depth cpu on None, tracking model gpu"). 5,288 s and 6,622 s; no driver
+timeout (5 before and after).
+
+**Better with the flip average.**
+
+| What | Off | On |
+|---|---|---|
+| Depth surface against the laser lines, median (every scene) | +0.07 to +0.15 mm | within about 0.01 mm |
+| Median distance to the part, true poses: bracket240 | 0.100 mm | 0.062 mm |
+| the same: sheet | 0.130 mm | 0.082 mm |
+| the same: holes-low | 0.095 mm | 0.066 mm |
+| the same: fins | 0.086 mm | 0.054 mm |
+| the same: panel200 | 0.032 mm | 0.022 mm |
+| plate05, 0.5 mm plate thickness error, true poses | -0.014 mm | -0.003 mm |
+| plate05, top surface kept, tracked | 0.945 | 0.995 |
+| hard-bracket-dark, tracked, median distance to the part | 23.7 mm (the track is lost) | 0.22 mm |
+| hard-bracket-dark, tracked, surface within 1 mm | 0.007 | 0.367 (one recording 0.72, the other still lost) |
+
+So the processor matcher reads about 0.1 mm off without it, on every scene, and the flip average takes that out;
+and one of the two dark-bracket recordings, which is lost without it, is followed with it.
+
+**Worse with the flip average.**
+
+| What | Off | On |
+|---|---|---|
+| e2e-sphere, radius error, tracked / true poses | -0.012 / +0.029 mm | -0.218 / -0.157 mm |
+| e2e-sphere, surface within 1 mm | 0.789 | 0.752 |
+| panel200, 25 mm hole diameter error, true poses | -4.1 mm (0.4 of 3 answered) | -12.9 mm (2.6 of 3 answered) |
+| bracket240, shaft diameter error, true poses | +0.185 mm | -0.192 mm |
+| bracket240, shaft radius error, true poses | +0.063 mm | -0.138 mm |
+| bracket240, surface within 0.5 mm, true poses | 0.923 | 0.896 (all five recordings) |
+| holes-low, bore diameter error, tracked | +0.171 mm | -0.571 mm (all three recordings) |
+| holes-low, part further than 3 mm, true poses | 0.0002 | 0.0038 |
+| holes-high, bore centre error, true poses | 0.138 mm | 0.234 mm (all three recordings) |
+| holes-high-s2, tracked | bore and both holes answered | none of the three answered |
+| fins-s0, true poses, 0.5 mm and 2 mm wall thickness | measured | not measured any more |
+| fins-s1, tracked, 0.5 mm wall, surface within 0.5 mm | | lower by 0.27 |
+| sheet, surface within 1 mm, true poses | 0.975 | 0.965 |
+| hard-bracket-dark, surface within 1 mm, true poses | 0.836 | 0.802 |
+| hard-bracket-dark, hard-dark2, tracked | no frame lost | one frame lost |
+| Time per frame, tracked | 271 to 305 ms | 371 to 441 ms |
+| Time per frame, true poses | 220 to 233 ms | 344 to 360 ms |
+
+The scorecard's verdict: worse on bracket240, panel200, holes-low, holes-high and hard-bracket-dark at both kinds
+of poses, on e2e-sphere (one recording, no spread to judge by), on sheet and fins at both, and on
+hard-bracket-speckle and hard-plate-0.5mm tracked; better on plate05 at both, and on hard-bracket-speckle and
+hard-plate-0.5mm at true poses. The comparison is incomplete by the readings named above that are no longer
+measured (and the base height of hard-dark2 and the gap of seam-flush_ramp at true poses).
+
+**Decision.** The table stays: this combination runs without the flip average, as before. No code changed, so no
+test was added and the whole suite was not run again. Whoever wants it can still set `depth.flip_average` for a
+scan. Not looked into, and not started: why the average shrinks holes, shafts and the sphere (it takes 0.1 mm off
+the surface and far more off these), and whether the steady 0.1 mm can be taken out without a second match. The
+two tables are in `D:\OpenHandScan-work\scratch\sr5b` (`core-noflip.md`, `core-flip.md`) on this PC.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

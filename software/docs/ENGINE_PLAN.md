@@ -2016,9 +2016,20 @@ VALIDATION.md, "The source review, round 2".
   of the pin again. Open, not started: a way through the gap guard for a confirmed small feature that does not take
   its rim along (the rim is where a pixel mixes the feature with what is behind it); a 1 mm tab seen edge-on never
   reaches the mesh, which is SR1b's subject; saying in the report that a small feature was seen and not kept.
-- [ ] **SR5b. The processor matcher with the graphics-card tracking model was never measured with the flip average**
+- [x] **SR5b. The processor matcher with the graphics-card tracking model was never measured with the flip average**
   (MAINTENANCE F14 measured the Open3D model only). A scan that starts in that combination, or falls into it when the
   graphics-card matcher fails, runs without it. Measure both ways on the scorecard, then set the table.
+- **SR5b, measured (2026-12-09): the table stays.** The core scorecard on this PC's card with the processor matcher,
+  the flip average off and then on (VALIDATION.md, "The flip average for the processor matcher with the
+  graphics-card tracking model"). On: the depth surface no longer sits 0.1 mm off the laser lines, the median
+  distance to the part falls on every scene (bracket240 0.100 -> 0.062 mm at true poses), the 0.5 mm plate is nearer
+  its thickness, and one of the two dark-bracket recordings that is lost without it is followed. Also on: the sphere's
+  radius 0.2 mm too small, the bracket's shaft 0.38 mm smaller, the holes' bores smaller and further off centre, the
+  high holes' third recording answers none of its holes, a fins recording loses two wall readings, less surface within
+  0.5 and 1 mm on the bracket, the sheet and the dark bracket, and each frame 100 to 150 ms longer. Worse on nine of
+  the ten scenes with more than one recording, so by E-D1 the default does not change; no code changed. Not
+  started: why the average shrinks holes and round features, and whether the steady 0.1 mm can be taken out without
+  a second match.
 - [x] **SR10. The second-pass test only merges when frames are dropped; with every frame the pass is refused as
   ambiguous.** `test_server_second_pass.py` replays its recordings through the live server against the wall clock, so
   the frames recorded depend on how busy the PC is (154 to 156 of 158, 44 to 51 of 60), and so does its result
