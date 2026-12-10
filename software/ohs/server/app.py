@@ -62,7 +62,7 @@ from ohs.server.keep import KeepManager
 from ohs.server.protocol import PROTOCOL_VERSION, ApiError, dumps, jsonable, sentence
 from ohs.server.reference import ReferenceManager
 from ohs.server.report import ReportManager
-from ohs.server.sections import SectionManager
+from ohs.server.sections import SectionManager, fit_option_from_query
 from ohs.server.studio import Studio
 from ohs.server.folders import FolderManager
 from ohs.server.trash import TrashManager
@@ -285,6 +285,18 @@ class SectionPlaneBody(BaseModel):
 class SectionBody(SectionPlaneBody):
     compact: bool = False  # the viewer's smaller answer (2D points to the micrometre, at most max_points)
     max_points: Optional[int] = Field(None, ge=1)  # default: all (20,000 when compact)
+    fitted: bool = False  # also its lines, arcs and circles (FEATURE_PLAN X2b)
+    tolerance_mm: Optional[Any] = None  # the fit's tolerance (checked by ohs.server.sections, a boolean refused); default each line's own
+
+
+class SectionRowBody(SectionPlaneBody):
+    """A row of sections (APP_API.md "Sections"; the numbers are checked by ohs.server.sections, with plain messages)."""
+
+    spacing_mm: Optional[float] = None  # required
+    first_mm: Optional[float] = None  # along the plane's normal; default the whole part
+    last_mm: Optional[float] = None
+    fitted: bool = False
+    tolerance_mm: Optional[Any] = None  # as in SectionBody
 
 
 class SectionKeepBody(SectionPlaneBody):
@@ -1007,6 +1019,14 @@ def create_app(config: Any = None, *, projects_dir: Any = None, static_dir: Any 
     def section_file(pid: str, sid: str, name: str, request: Request) -> Response:
         return _section_file(*secs.file(pid, sid, name, dict(request.query_params)))
 
+    @app.post(spath + "/section-row")
+    def section_row_cut(pid: str, sid: str, body: SectionRowBody) -> JSONResponse:
+        return JSONResponse(secs.row(pid, sid, body.model_dump()))
+
+    @app.get(spath + "/section-row.dxf")
+    def section_row_file(pid: str, sid: str, request: Request) -> Response:
+        return _section_file(*secs.row_file(pid, sid, dict(request.query_params)))
+
     @app.get(spath + "/sections")
     def sections_list(pid: str, sid: str) -> JSONResponse:
         return _json(secs.list(pid, sid))
@@ -1016,12 +1036,15 @@ def create_app(config: Any = None, *, projects_dir: Any = None, static_dir: Any 
         return _json(secs.keep(pid, sid, body.model_dump(), body.name))
 
     @app.get(spath + "/sections/{xid}")
-    def sections_get(pid: str, sid: str, xid: str, compact: bool = False, max_points: Optional[int] = None) -> JSONResponse:
-        return JSONResponse(secs.get(pid, sid, xid, compact, max_points))
+    def sections_get(pid: str, sid: str, xid: str, request: Request, compact: bool = False,
+                     max_points: Optional[int] = None) -> JSONResponse:
+        # fitted and tolerance_mm as the downloads read them: an empty value is absent (ohs.server.sections)
+        fitted, tolerance = fit_option_from_query(dict(request.query_params))
+        return JSONResponse(secs.get(pid, sid, xid, compact, max_points, fitted, tolerance))
 
     @app.get(spath + "/sections/{xid}/{name}")
-    def sections_file(pid: str, sid: str, xid: str, name: str) -> Response:
-        return _section_file(*secs.kept_file(pid, sid, xid, name))
+    def sections_file(pid: str, sid: str, xid: str, name: str, request: Request) -> Response:
+        return _section_file(*secs.kept_file(pid, sid, xid, name, dict(request.query_params)))
 
     @app.patch(spath + "/sections/{xid}")
     def sections_update(pid: str, sid: str, xid: str, body: SectionPatchBody) -> JSONResponse:

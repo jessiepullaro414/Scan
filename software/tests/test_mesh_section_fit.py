@@ -508,6 +508,44 @@ def test_row_refuses_too_many_cuts_and_bad_spacing():
         sf.section_row(V, F, plane, 1.0, first_mm=10.0, last_mm=5.0)
 
 
+def test_row_refuses_extreme_numbers_in_words():
+    """Numbers whose count of cuts overflows (a spacing of 1e-320, a range of +-1e308) are refused as
+    too many cuts, a ValueError in words, not an OverflowError."""
+    V, F = cylinder(r=10.0, h=100.0, n=64)
+    plane = sec.plane_from_point_normal([0, 0, 0], [0, 0, 1])
+    for kw in ({"spacing_mm": 1e-320}, {"spacing_mm": 1e-320, "first_mm": 0.0, "last_mm": 10.0},
+               {"spacing_mm": 1.0, "first_mm": -1e308, "last_mm": 1e308},
+               {"spacing_mm": 1e-300, "first_mm": -1e308, "last_mm": 1e308}):
+        with pytest.raises(ValueError, match="too many") as e:
+            sf.section_row(V, F, plane, **kw)
+        assert type(e.value) is ValueError and "at most 500" in str(e.value)
+
+
+def test_row_stops_at_its_points_ceiling(monkeypatch):
+    """With ``max_points`` the row stops cutting as soon as its running total passes it (cut by cut)
+    and refuses in words (:class:`~ohs.mesh.section_fit.TooManyPoints`, a ValueError); under the
+    ceiling the row is the same as without one."""
+    V, F = cylinder(r=10.0, h=100.0, n=256)
+    plane = sec.plane_from_point_normal([0, 0, 0], [0, 0, 1])
+    free = sf.section_row(V, F, plane, 10.0)
+    per_cut = free.cuts[1].section.n_points
+    calls = []
+    real = sf.section
+
+    def counting(*a, **kw):
+        calls.append(1)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(sf, "section", counting)
+    with pytest.raises(sf.TooManyPoints, match="more than") as e:
+        sf.section_row(V, F, plane, 10.0, max_points=2 * per_cut + 1)
+    assert isinstance(e.value, ValueError) and len(calls) <= 4 and e.value.max_points == 2 * per_cut + 1
+    calls.clear()
+    same = sf.section_row(V, F, plane, 10.0, max_points=10 ** 9)
+    assert len(calls) == len(free.cuts)
+    assert json.dumps(same.to_dict()) == json.dumps(free.to_dict())
+
+
 # --------------------------------------------------------------------------- speed
 def test_two_hundred_thousand_points_in_reasonable_time():
     """A cut of about 200,000 points in about 3,200 lines (circles, small polygons, small squares,

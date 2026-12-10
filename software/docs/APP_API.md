@@ -1684,6 +1684,94 @@ Rules:
   value), three points on a line, a zero normal, a kept fit that is not a plane, `"frame"` without a part's
   frame, an axis other than X, Y or Z, an empty or too long name. A cut and the downloads write nothing.
 
+### Lines and arcs, and a row of sections
+[`FEATURE_PLAN.md`](FEATURE_PLAN.md), X2 (2026-12-10). Only when asked for: without `fitted` every answer and file
+above is byte for byte what it was. The fit is the engine's (`ohs/mesh/section_fit.py`), the files are
+`dxf_text` / `svg_text` with `fitted=` and `dxf_row_text` (`ohs/cad`).
+
+```ts
+type SectionRequest = SectionPlaneDef & { compact?: boolean; max_points?: number;
+  fitted?: boolean; tolerance_mm?: number };    // tolerance_mm: 0.001 to 10; left out = the engine's own
+type FitPiece = {
+  kind: "line" | "arc" | "circle" | "measured" | "not_measured";
+  first: number; last: number; n_points: number;   // the line's points it stands for
+  closed: boolean; start: number[]; end: number[];  // 2D, the plane's axes, mm
+  max_mm: number | null; rms_mm: number | null;     // how far its points lie from it
+  length_mm?: number;                               // line
+  center?: number[]; radius_mm?: number; start_deg?: number; end_deg?: number; span_deg?: number;
+  ccw?: boolean;                                    // arc, circle: the direction from start_deg to end_deg
+  radius_gain?: number; radius_change_mm?: number;
+  radius_uncertain?: boolean; note?: string;        // a short or shallow arc: its radius is not to be trusted
+  points?: number[][];                              // measured / not_measured, full answer only
+  added_start?: boolean; added_end?: boolean };     // measured / not_measured, compact answer only
+type FitLine = { closed: boolean; n_points: number;
+  tolerance_mm: number; tolerance_source: "given" | "sigma" | "estimated" | "default";
+  tolerance_text: string;                           // the sentence to show: the tolerance and the detail it may smooth over
+  detail_mm: number; detail_width_mm: number;       // detail this high and wide is never smoothed over (0: nothing promised)
+  spacing_mm: number; pieces: FitPiece[] };
+type FitCounts = { line: number; arc: number; circle: number; measured: number; not_measured: number;
+  uncertain_arcs: number };
+type SectionFit = { format_version: 1; tolerance_asked_mm: number | null;
+  counts: FitCounts; n_lines: number;               // the whole cut
+  lines: FitLine[];                                 // one per entry of `lines`, same order (with `truncated`: the lines sent)
+  filenames: { dxf: string; svg: string } };        // "<...>-fitted.dxf"
+// SectionAnswer gains `fitted?: SectionFit`, only when asked
+type SectionRowRequest = SectionPlaneDef & { spacing_mm: number; first_mm?: number; last_mm?: number;
+  fitted?: boolean; tolerance_mm?: number };
+type SectionRowAnswer = { format_version: 1; units: "mm"; plane: SectionPlane; definition: SectionDefinition;
+  mesh_version: number; stale_fit: boolean; warnings: string[];
+  spacing_mm: number; first_mm: number; last_mm: number;   // the distances used, along the plane's normal
+  last_mm_asked: number | null;                     // the last distance is rounded down to a multiple of the spacing
+  n_cuts: number; offsets_mm: number[]; missing_mm: number[];   // missing: planes that do not meet the part
+  n_points: number;
+  cuts: { offset_mm: number; missing: boolean; n_lines: number; n_closed: number; n_points: number;
+          length_mm: number; counts?: FitCounts }[];           // no points: the DXF holds them
+  filenames: { dxf: string };
+  fitted?: { format_version: 1; tolerance_asked_mm: number | null; counts: FitCounts;
+             filenames: { dxf: string } } };
+```
+
+| Method and path | Body or query | Returns |
+|---|---|---|
+| `POST .../section` | `SectionRequest` with `fitted: true` | `SectionAnswer` with `fitted` |
+| `GET .../sections/{id}` | also `fitted`, `tolerance_mm` | the same for a kept section |
+| the four DXF and SVG downloads | also `fitted`, `tolerance_mm` in the query | the fitted file, named `...-fitted.dxf` / `.svg` |
+| `POST .../section-row` | `SectionRowRequest` | `SectionRowAnswer` |
+| `GET .../section-row.dxf` | the plane (as for the downloads) with `spacing_mm`, `first_mm`, `last_mm`, `fitted`, `tolerance_mm` | one DXF, every cut in the plane's X and Y at Z = its distance |
+
+Rules:
+- **The pieces** of a line are in order and join end to end; every point of the cut is in one. Lines, arcs and
+  circles are drawn from their own numbers; a stretch that is neither stays `measured`, and a stretch over
+  filled faces is `not_measured` and never fitted.
+- **Compact pieces carry no points.** A `measured` / `not_measured` piece is drawn as `start` if `added_start`,
+  then the line's points `first..last` (wrapping on a closed line), then `end` if `added_end`. With `truncated`
+  the indices are into the points sent, and `counts` and `n_lines` are still the whole cut's.
+- **The sentence** (`tolerance_text`) is for the user as it is: it names the tolerance, where it came from, and
+  the size of detail the fit never smooths over, or says that nothing is promised. A fitted DXF also holds the
+  whole measured cut on the layer `CUT` and the sentence as comment lines; the SVG draws the cut thin and grey
+  under the fit and prints the sentence.
+- **In a query** `fitted` is `true` / `1` / `false` / `0`; an empty `fitted=` or `tolerance_mm=` counts as absent.
+- **The row** is cut on request and nothing is stored. Its DXF is named
+  `<scan>-section-row-<spacing>mm-from-<first>-to-<last>mm.dxf` (`minus` for a negative distance, `-fitted`
+  before `.dxf`), with `X-OHS-Mesh-Version`.
+- **Ceilings**, so that a plane lying in a rough flat face (which cuts its noise into thousands of small loops)
+  cannot keep the server busy for minutes; each is 422 with a sentence and what to do:
+  - a fitted cut, answer and files: 50,000 points ("This cut has too many points (N) to fit as lines and arcs:
+    at most 50,000. ..."); the plain cut is not limited;
+  - a plain row: 500,000 points ("This row has too many points: more than 500,000 after k of its n sections.");
+  - a fitted row: 100,000 points ("This row has too many points to fit as lines and arcs in one go: more than
+    100,000 after k of its n sections."). The row stops cutting as soon as the total passes the ceiling.
+- **Other refusals**, 422: a tolerance that is not a number from 0.001 to 10 mm (a boolean is not one), a
+  tolerance without `fitted`, a `fitted` value the server does not know, a row without a spacing or with one
+  that is not more than 0, a first or last distance that is not a number, a last distance before the first,
+  more than 500 sections, no plane of the row meeting the part. As for a cut: 404 for a fit that no longer
+  exists, 409 before there is a mesh.
+- **Time**, measured on the processor path on a mesh of 910,618 triangles: a row of 25 cuts 1.0 s to cut (28,787
+  points) and 2.3 s more to fit; 100 cuts 3.8 s (112,124 points) and 9.1 s. Fitting a noisy cut runs at about
+  4,000 points a second, so a cut at its ceiling can take about 12 s and a fitted row at its ceiling about 25 s.
+  Both run inside the request (another request was answered within 2.2 s meanwhile). Not built: the row as a
+  job with progress and Cancel.
+
 ## References and the comparison with one
 [`FEATURE_PLAN.md`](FEATURE_PLAN.md), I2. The part as it should be (an STL, OBJ or PLY from CAD, or a scan
 of a good part) is added to a project, and a scan of the part as it is is compared with it: "87 % within

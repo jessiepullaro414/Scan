@@ -97,7 +97,7 @@ import numpy as np
 
 from ohs.mesh.section import Section, SectionLine, SectionPlane, section
 
-__all__ = ["fit_section", "fit_line", "section_row", "fit_row", "Piece", "FittedLine", "FittedSection", "RowCut",
+__all__ = ["fit_section", "fit_line", "section_row", "fit_row", "TooManyPoints", "Piece", "FittedLine", "FittedSection", "RowCut",
            "SectionRow", "arc_distance", "FORMAT_VERSION", "TOL_FLOOR_MM", "TOL_CAP_MM", "TOL_EST_CAP_MM", "TOL_SIGMA_FACTOR", "TOL_GIVEN_MIN_MM",
            "TOL_GIVEN_MAX_MM", "MIN_LINE_POINTS", "MIN_ARC_POINTS", "MIN_FIT_POINTS", "MIN_FIT_ARC_POINTS", "MIN_CIRCLE_POINTS", "CORNER_DEG",
            "PAIR_CORNER_DEG", "ARC_BREAK_DEG", "FREE_FORM_ARCS", "FREE_FORM_RADII", "SHORT_ARC_GAIN", "SHAPE_K", "STEP_K", "ARC_MIN_BULGE", "WHOLE_CIRCLE_SLACK", "ARC_MIN_R_TOL", "DETAIL_TABLE",
@@ -1423,8 +1423,23 @@ def _finite(x, what: str) -> float:
     return v
 
 
+class TooManyPoints(ValueError):
+    """A row stopped at its points ceiling (:func:`section_row`, ``max_points``): its words, and
+    ``max_points``, ``points`` (the running total when it stopped) and ``cuts_done`` of ``cuts``."""
+
+    def __init__(self, message: str, *, max_points: int, points: int, cuts_done: int, cuts: int) -> None:
+        super().__init__(message)
+        self.max_points, self.points, self.cuts_done, self.cuts = int(max_points), int(points), int(cuts_done), int(cuts)
+
+
+def _too_many_cuts(what: str, max_cuts: int) -> ValueError:
+    return ValueError(f"{what} are too many: at most {int(max_cuts)} in one row. Choose a larger spacing or a "
+                      "shorter range.")
+
+
 def section_row(V, F, plane: SectionPlane, spacing_mm: float, *, first_mm: float | None = None,
-                last_mm: float | None = None, sigma=None, filled=None, max_cuts: int = MAX_CUTS) -> SectionRow:
+                last_mm: float | None = None, sigma=None, filled=None, max_cuts: int = MAX_CUTS,
+                max_points: int | None = None) -> SectionRow:
     """Cut ``(V, F)`` with ``plane`` moved along its normal to ``first_mm, first_mm + spacing_mm,
     ...`` up to ``last_mm`` (module docstring). Without ``first_mm`` / ``last_mm``: the first / last
     multiple of the spacing (from the plane) within the mesh. The cuts are ``first + k x spacing``,
@@ -1432,7 +1447,10 @@ def section_row(V, F, plane: SectionPlane, spacing_mm: float, *, first_mm: float
     mesh's end) by up to one spacing; the row keeps both (``last_mm`` and ``last_mm_asked``).
     Offsets are rounded to 1e-9 mm (0.9, not 0.8999999999999999). ``sigma`` and ``filled`` as for
     :func:`~ohs.mesh.section.section`. ValueError for a spacing that is not a positive number, a
-    range that runs backwards, or more than ``max_cuts`` cuts."""
+    range that runs backwards, or more than ``max_cuts`` cuts (also where the count of cuts would not
+    even be a number: a spacing of 1e-320, a range of +-1e308; checked before any such arithmetic).
+    ``max_points``: the row stops as soon as the points of its cuts so far pass it, cut by cut, and
+    raises :class:`TooManyPoints` (a ValueError in words)."""
     sp = _finite(spacing_mm, "spacing")
     if sp <= 0.0:
         raise ValueError(f"the spacing must be more than 0 mm, got {spacing_mm!r}")
@@ -1444,24 +1462,47 @@ def section_row(V, F, plane: SectionPlane, spacing_mm: float, *, first_mm: float
             raise ValueError("the mesh has no faces, so there is nothing to cut")
         d = plane.distance(Va[used])
         lo_d, hi_d = float(d.min()), float(d.max())
-    first = _finite(first_mm, "first distance") if first_mm is not None else math.ceil(lo_d / sp - 1e-9) * sp
-    last = _finite(last_mm, "last distance") if last_mm is not None else math.floor(hi_d / sp + 1e-9) * sp
+    first = _finite(first_mm, "first distance") if first_mm is not None else None
+    last = _finite(last_mm, "last distance") if last_mm is not None else None
+    # the range in spacings, before any floor, ceil or int of it (which overflow on infinity)
+    lo_q = first / sp if first is not None else lo_d / sp
+    hi_q = last / sp if last is not None else hi_d / sp
+    span = hi_q - lo_q
+    # (the rounding below drops less than one spacing at each end: beyond max_cuts + 2 it is too many anyway)
+    if not (math.isfinite(lo_q) and math.isfinite(hi_q) and math.isfinite(span)) or span > float(max_cuts) + 2.0:
+        if not (first is not None and last is not None and last < first):
+            a = f"{first:g}" if first is not None else "the part's one end"
+            b = f"{last:g} mm" if last is not None else "its other end"
+            raise _too_many_cuts(f"Sections {sp:g} mm apart from {a} to {b}", max_cuts)
+    if first is None:
+        first = math.ceil(lo_q - 1e-9) * sp
+    if last is None:
+        last = math.floor(hi_q + 1e-9) * sp
     if last < first:
         if first_mm is not None and last_mm is not None:
             raise ValueError(f"the last distance ({last:g} mm) comes before the first ({first:g} mm)")
         raise ValueError(f"no plane {sp:g} mm apart from the given one crosses the part between {first:g} and "
                          f"{last:g} mm: give a smaller spacing, or the first and last distance")
-    count = int(math.floor((last - first) / sp + 1e-9)) + 1
+    q = (last - first) / sp
+    if not math.isfinite(q):
+        raise _too_many_cuts(f"Sections {sp:g} mm apart from {first:g} to {last:g} mm", max_cuts)
+    count = int(math.floor(q + 1e-9)) + 1
     if count > int(max_cuts):
         raise ValueError(f"{count} sections {sp:g} mm apart from {first:g} to {last:g} mm are too many: at most "
                          f"{int(max_cuts)} in one row. Choose a larger spacing or a shorter range.")
     cuts = []
+    total = 0
     for k in range(count):
         off = _clean(first + k * sp)
         pl = SectionPlane(point=plane.point + off * plane.normal, normal=plane.normal.copy(), u=plane.u.copy(),
                           v=plane.v.copy(), description=f"{plane.description}, moved {off:+g} mm along its normal",
                           in_part_frame=plane.in_part_frame)
         cuts.append(RowCut(offset_mm=float(off), section=section(Va, Fa, pl, sigma=sigma, filled=filled)))
+        total += cuts[-1].section.n_points
+        if max_points is not None and total > int(max_points):
+            raise TooManyPoints(f"these {count} sections hold more than {int(max_points):,} points (after {k + 1} of "
+                                f"them); choose a larger spacing or a shorter range", max_points=int(max_points),
+                                points=total, cuts_done=k + 1, cuts=count)
     return SectionRow(plane=plane, spacing_mm=sp, first_mm=_clean(first), last_mm=_clean(first + (count - 1) * sp),
                       cuts=cuts, last_mm_asked=_clean(last if last_mm is not None else hi_d))
 
