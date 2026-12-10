@@ -2007,6 +2007,15 @@ VALIDATION.md, "The source review, round 2".
 - [ ] **SR3b. The speckle filter and small free-standing features.** A count of what the filter removes would not
   tell a pin from noise. To measure: keep a removed patch that is seen again at the same place in the next frames, or
   that is long and narrow; on the scorecard and on a pin and a tab.
+- **SR3b, measured (2026-12-09): nothing built.** A prototype outside the engine (VALIDATION.md, "The speckle filter
+  and small free-standing features"). 93 % of what the filter removes is wrong, so it stays. "Long and narrow" brings
+  back nothing. "At least 3 mm in front of its surroundings and seen again in the previous frames" brings back a flat
+  4 x 6 mm tab standing free (0 -> 0.66 to 0.84 of its surface) at almost no cost, but not a pin: a 3 mm pin is kept
+  out by the fusion's gap guard, and sparing a confirmed patch from the guard brings the pin back (0.11 -> 0.63) while
+  its rim pixels fatten thin walls and edges by 1.3 to 1.9 mm. The tightest variant is all but neutral and loses most
+  of the pin again. Open, not started: a way through the gap guard for a confirmed small feature that does not take
+  its rim along (the rim is where a pixel mixes the feature with what is behind it); a 1 mm tab seen edge-on never
+  reaches the mesh, which is SR1b's subject; saying in the report that a small feature was seen and not kept.
 - [ ] **SR5b. The processor matcher with the graphics-card tracking model was never measured with the flip average**
   (MAINTENANCE F14 measured the Open3D model only). A scan that starts in that combination, or falls into it when the
   graphics-card matcher fails, runs without it. Measure both ways on the scorecard, then set the table.

@@ -9196,6 +9196,80 @@ they agree. That is the engine as it was, on simulated frames only a test would 
 
 **The whole suite and the exe on e44b86a** (the fifth whole run since the source review). Graphics card: 3,183 passed, 18 skipped in 1 h 14 min. Processor: 3,104 passed, 97 skipped in 1 h 14 min. No failure on either path and no driver timeout. The exe built from the same commit: 527 MB, starts in 2 s; its alignment, wall and hole checks give the same readings as Python.
 
+## The speckle filter and small free-standing features (ENGINE_PLAN SR3b, 2026-12-09): measured, nothing built
+
+A study with a prototype outside the engine, processor path, true poses unless said. The matcher was run once with its
+speckle filter off and the filter applied afterwards (byte for byte the matcher's own result), so that what the filter
+removes can be looked at. Meshes come from Make mesh's frame pass with the Standard values. No engine file changed.
+
+**What the filter removes.** Six recorded scenes (hard-speck, hard-dark, panel200-s0, bracket240-s0, holes-high-s0,
+fins-s0), four frames each: 5,500 to 35,000 px a frame in 476 to 3,878 patches. Of the patches of 10 px and more,
+10,529 of 11,263 (93 %) are wrong (median error over 1 mm against the true surface, typically 19 to 74 mm):
+
+| Patch size (px) | Patches | Right | Wrong |
+|---|---|---|---|
+| 10 to 49 | 9,153 | 514 | 8,639 |
+| 50 to 99 | 1,384 | 141 | 1,243 |
+| 100 to 200 | 543 | 62 | 481 |
+
+So the filter cannot be switched off, and a count of what it removes says nothing about features.
+
+**New scenes** (30 frames at 240 to 260 mm): pins of 3 x 20 mm and 2 x 12 mm standing on a plate; a flat tab of
+4 x 6 x 1 mm and a tab of 6 x 10 x 1 mm seen edge-on, both 40 mm over the table. A flat 6 x 10 mm tab is 190 to
+410 px and is kept today. The patches of the pin and the tabs are 70 to 200 px, 7 to 12 px wide and 11 to 20 px long:
+not "long and narrow", and that test brings back nothing (26 right patches against 312 wrong on the recorded scenes).
+
+**Rules tried.** (a) A removed patch of 50 px or more is put back when it lies at least 3 mm in front of the kept
+depth round it and is seen again at the same place in the two previous frames. (b) The fusion's gap guard also spares
+the patch. V* is the tightest variant found: in front on every side (eight sectors), seen again in three previous
+frames within 1 mm x (z / 250 mm) squared, and the guard spares only the patch less a 2 px rim. Share of the
+feature's seen surface with mesh within 1 mm:
+
+| Feature | Today | (a) | (a)+(b) | V* | Filter off |
+|---|---|---|---|---|---|
+| Pin 3 mm, seed 0 | 0.113 | 0.157 | 0.633 | 0.294 | 0.179 |
+| Pin 3 mm, seed 1 | 0.100 | 0.100 | 0.358 | 0.100 | |
+| Pin 2 mm | 0.10 | 0.10 | 0.10 | | |
+| Flat tab 4 x 6 mm, seed 0 | 0 | 0.656 | 0.758 | 0.840 | 0.662 |
+| Tab seen edge-on, seed 0 | 0 | 0 | 0.396 | 0 | 0 |
+| Tab seen edge-on, seed 1 | 0 | 0 | 0 | 0 | |
+| At 400 mm: flat tab 4 x 6 mm | 0 | 0 | 0.615 (25 to 45 % too small) | 0 | |
+| At 400 mm: pins of 2, 3 and 4 mm | 0.11 to 0.16 | same | same | same | |
+
+The pin is kept out by the gap guard, not by the filter: with the filter off it reaches 0.18, with the guard off 0.48
+(and the pin scene's stray vertices go from 1,386 to 5,133, so the guard cannot go either). With (a)+(b) the pin
+comes back at 2.82 mm across for 3 mm and 19 of 20 mm high.
+
+**What the rules cost on recorded scenes** (vertices more than 1 mm from the true surface, change against today's
+count):
+
+| Scene (today's count) | (a) | (a)+(b) | V* | Filter off |
+|---|---|---|---|---|
+| hard-speck (13,150) | +1 | 0 | 0 | +820 |
+| hard-dark (3,585) | +2 | +37 | -2 | +54 |
+| fins-s0 (1,936) | -2 | +78 | +2 | +166 |
+| panel200-s0 (26,303) | 0 | 0 | 0 | +674 |
+| bracket240-s0 (6,116) | +2 | 0 | 0 | +32 |
+| holes-high-s0 (20,275) | 0 | 0 | 0 | +1,941 |
+| holes-low-s0, plate05-s0 | | 0 | 0 | |
+
+No rule puts surface into a hole (the vertex counts inside each hole's true outline are the same as today), the
+0.5 mm plate is the same, and no wall gets thinner. The vertices (a)+(b) adds (36 new ones on hard-dark, 100 on
+fins-s0, while a few of today's go) are not from wrong patches: they sit
+1.3 to 1.9 mm outside the edges of the dark bracket's base and outside the 1 and 2 mm walls, next to patches that
+are right. Sparing a right patch from the gap guard also spares its rim pixels, and those fatten an edge or a thin
+wall (the scorecard's share over 0.3 mm on fins-s0: 0.1906 -> 0.2183). V* removes that, and with it most of the pin.
+By the scorecard's own judge V* is still not the same on fins-s0 (median distance 0.0748 -> 0.0765 mm, share over
+0.3 mm 0.1906 -> 0.1916, the 0.5 mm wall's coverage 0.1068 -> 0.1057; far points and coverage slightly better).
+With tracked poses (checked for (a)+(b) only) the rule puts back about as many patches as with true poses; on
+hard-speck 4 of 23 are wrong, which the fusion absorbs.
+
+**Result.** Nothing was built. (a)+(b) fattens thin walls and edges; V* is all but neutral, but what it brings back
+for certain is one size of feature, a flat tab of about 4 x 6 mm at 250 mm; it would need the unfiltered depth of
+three frames kept on both paths (about +50 ms a frame in the prototype on the processor) and it is not the same on
+every scene. Not verified: anything on the graphics card, more than one seed of the recorded scenes, meshes at
+tracked poses.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with
