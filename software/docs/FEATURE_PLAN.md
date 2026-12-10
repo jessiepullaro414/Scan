@@ -1437,6 +1437,33 @@ no object size anywhere in the engine or the app.
 
 ---
 
+### X2. Sections as lines, arcs and circles, and a row of sections (M)
+*Asked for 2026-12-10, after a look at SolidCraft (an open-source CAD program; its "Fit Curves to Mesh Section" and
+"Section Stack"). Ideas only: it is Rust, nothing of it is used.*
+- **Why:** a section (I1) is downloaded as the cut's own points, thousands of short lines. To redraw a part in CAD
+  one wants the straight stretches as lines, the round ones as arcs and circles with a radius, and often a row of
+  cuts at a spacing, not one.
+- **What, engine (X2a):** `ohs/mesh/section_fit.py` turns each measured stretch of a section into lines, arcs and
+  whole circles that hold its points within a tolerance, and leaves the rest as the points they are ("kept as
+  measured"). Each piece says how many points it stands for and how far they lie from it (largest and RMS); an arc
+  says the angle it spans, and a short arc says that its radius is uncertain. A row of sections: the same plane
+  moved along its normal at a spacing, over the whole part or between two distances; a plane that misses the part
+  is listed, not skipped in silence. DXF and SVG write lines, arcs and circles as such; the row is one DXF with
+  each cut at its own height.
+- **Rules:** off unless asked for: a section, its numbers and both downloads are the same bytes as today without
+  it. Nothing is dropped: every point of the cut belongs to exactly one piece, and the pieces of a line join end
+  to end. No piece is accepted outside the tolerance. Not-measured (filled) stretches are never fitted and stay
+  marked. Thin parts: the two faces of a 0.5 mm plate stay two lines 0.5 mm apart, and a short stretch is kept as
+  measured, not removed. The tolerance comes from the scan's own sigma unless the user gives one, and the answer
+  names it.
+- **Test first:** a box cut square gives four lines that meet at the corners, to the true size; a cylinder cut
+  square gives one circle of the true radius; a slot gives two lines and two half-circle arcs; a rounded corner
+  gives line, arc, line with the true radius; a 0.5 mm plate and 0.5 mm walls keep their thickness; a free-form
+  curve stays as measured; with noise of the scan's sigma the same shapes are found; the DXF read back gives the
+  same lines, arcs and circles; without the option the files are byte for byte today's.
+- **In the app (X2b):** in the Section tool "Lines and arcs" (the fitted pieces drawn over the cut, their count,
+  the tolerance) and "Row of sections" (spacing, from, to), with the downloads; the guide's page follows.
+
 ## What this plan leaves out
 
 - Anything the roadmap marks as waiting for the real scanner, apart from the tasks marked
