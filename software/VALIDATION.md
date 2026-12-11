@@ -9448,6 +9448,11 @@ tests 95 files passed, the type check and the guide check clean. **Not done:** t
 ceilings were tested with small patched values, not with the reviewer's large plate again. A row runs inside
 its request; a job with progress and Cancel is not built.
 
+**The whole suite and the exe on b941872** (2026-12-10, after X2). Graphics card: 3,267 passed, 18 skipped in
+1 h 21 min. Processor: 3,188 passed, 97 skipped in 1 h 24 min. No failure on either path and no driver timeout
+(5 before and after). The exe built from the same commit: 527 MB, starts in 2 s; its alignment, wall and hole
+checks give the same readings as Python.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with
