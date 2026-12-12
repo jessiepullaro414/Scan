@@ -42,6 +42,8 @@
 //  USB-C plug comes out are NOT known here: r2_cam_hole_sp, r2_cam_depth and r2_cam_usb are
 //  placeholders. Measure the camera and set them before printing the pods, caps and covers.
 //
+//  The wireless version is this brick with a pack bolted onto its back: rev2_wireless.scad.
+//
 //  This file includes scanner.scad for its parts and settings (grip, LED cartridge, screws, pins).
 //  Parts (print orientation in the dispatch at the end):
 //    openscad -D part=\"r2_center\"      -o rev2_center.stl      rev2_head.scad   lasers, projector, IMU, kill switch
@@ -137,6 +139,9 @@ r2_dish     = [24, 1.2];       // the thumb dish: diameter, depth
 // body in a pocket above the tube. Not under the hands.
 r2_toggle   = [24, -2];        // x, y
 r2_tog_body = [9, 14, 11];     // pocket for its body: x, y, depth below the top wall
+
+/* [Wireless pack (rev2_wireless.scad)] */
+r2_pack_screw = [36, 11];      // four inserts in the centre block's back face (x, z) for the bolt-on pack
 
 // ------------------------------- derived -------------------------------
 r2_cap_back = r2_front - r2_cap_t;                        // the pod's front face
@@ -271,6 +276,8 @@ module r2_center_body() {
             translate([-r2_tog_body[0]/2, -r2_tog_body[1]/2, zt - r2_wall - r2_tog_body[2]]) cube([r2_tog_body[0], r2_tog_body[1], r2_tog_body[2]]);
         }
         translate([r2_toggle[0] - 2, r2_toggle[1], 17]) ycyl(5, 20 - r2_toggle[1] + 1);
+        // inserts for the wireless pack's four screws (rev2_wireless.scad), in the back face
+        for (sx=[-1,1], sz=[-1,1]) translate([sx*r2_pack_screw[0], r2_back - eps, sz*r2_pack_screw[1]]) ycyl(ins_d, ins_depth + eps);
         r2_tube_cuts(2*r2_tongue_x, r2_mid_set_dx, -zt);
         // line lasers: bores through to the front, turned in; wire holes inward into the projector's bay
         for (sx=[-1,1]) {
