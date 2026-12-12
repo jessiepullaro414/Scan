@@ -62,6 +62,8 @@
 //           openscad -D lasers=4 -D part=\"head\" -D holder_type=\"commonlands_cla020\" -o head_led_4laser_cla020.stl scanner.scad
 //           openscad -D lasers=4 -D part=\"head\" -D projector=\"laser\" -o head_4laser.stl scanner.scad  (4 lasers, option A)
 //           openscad -D lasers=4 -D layout4=\"compact\" -D part=\"head\" -o head_led_4laser_compact.stl scanner.scad  (4 lasers, compact head)
+//           openscad -D led_rings=true -D part=\"faceplate\" -o faceplate_led_rings.stl scanner.scad  (rev2 option A: LED rings around the lenses)
+//  The rev2 head (two cameras on a carbon bar) is in rev2_head.scad.
 //  The faceplate, back cover, grip halves and LED cartridge are the same in all
 //  variants and layouts; only the head changes.
 // =====================================================================
@@ -151,6 +153,28 @@ st_base_gap   = 1.1;       // hole centre -> edge of the holder's base (estimate
 st_base_h     = 2.5;       // height of that base above the PCB
 st_base_clear = 0.3;       // gap left between the post and the base
 st_post_ext   = 2.5;       // how far each post is stretched away from the lens
+
+/* [LED rings around the lenses (rev2 option A, software/docs/REV2_STUDY.md)] */
+// A ring of 3 mm through-hole LEDs around each lens, to light retro-reflective target dots: the
+// dots send the light back toward its source, so the LEDs must sit as close to the lens axis as the
+// faceplate allows (the study, A3: the closer the brighter; at 250 mm, 10.8 mm off axis is 2.5 deg).
+// Off by default: with led_rings = false the faceplate is exactly the rev1 part.
+// Each LED is pushed in from the back: its flange sits in a counterbore on the back face and its
+// dome stands about 1 mm proud of the front. The lens opening loses its 45 deg flare (the LEDs sit
+// where the flare was); the lens stands 2 mm proud as before, so focus is still turned from the front.
+// The LEDs must not be the laser red if the dot frames are to stay free of them (the study, E3).
+// Wiring: the board stands 10 mm behind the faceplate. Only the LEDs at 90 and 270 deg sit above and
+// below the board; the leads of the other four are bent flat right behind the flange and soldered
+// to a ring of wire, kept off the board and the lens holder (sleeve or tape them).
+// Not built or measured.
+led_rings     = false;
+led_ring_r    = 10.8;     // lens axis -> LED axis
+// LED positions around each lens, degrees, 0 = away from the board's centre, 90 = up. 45 and -45
+// are left out: the board's mounting posts stand there, behind the faceplate.
+led_ring_ang  = [0, 90, 135, 180, 225, 270];
+led_hole_d    = 3.15;     // 3 mm LED body
+led_flange_d  = 4.1;      // its flange (3.8 mm nominal) ...
+led_flange_h  = 1.2;      // ... sunk into the back face this deep
 
 /* [Camera cable] */
 // The board's USB-C socket is on its FRONT (lens) face, in the middle, and opens over the bottom
@@ -360,6 +384,13 @@ module screw_seat(t, plain=false) {
     if (flush_screws) cylinder(d1=csk_d + 2*eps, d2=m3_clear, h=(csk_d - m3_clear)/2 + eps);
     else if (!plain) cylinder(d=m3_head_d, h=1.8);
 }
+// the LED ring around one lens, in a plate of thickness t lying on z = 0 (front) .. t (back):
+// cx = the lens axis (local x), out = +1 or -1, the side away from the board's centre
+module led_ring_holes(cx, out, t, r=led_ring_r, angs=led_ring_ang)
+    for (a = angs) translate([cx + out*r*cos(a), r*sin(a), 0]) {
+        translate([0, 0, -eps]) cylinder(d=led_hole_d, h=t + 2*eps);
+        translate([0, 0, t - led_flange_h]) cylinder(d=led_flange_d, h=led_flange_h + eps);
+    }
 // a flat plate with rounded corners and a chamfer around its z = 0 face
 module plate(x, y, t) {
     n = 4;
@@ -539,7 +570,12 @@ module faceplate() {
             for (p = pin_pos) translate([p[0], p[1], fp_t - eps]) pin(pin_d, pin_h);   // into the head's front
         }
         for (sx=[-1,1]) translate([sx*st_base/2, 0, -eps])               // lens openings, 45 deg flare
-            cylinder(d1=st_lens_hole + 2*fp_t, d2=st_lens_hole, h=fp_t + 2*eps);
+            if (led_rings) cylinder(d1=st_lens_hole + 1.2, d2=st_lens_hole, h=0.6 + eps);  // (LED rings: a small chamfer only)
+            else cylinder(d1=st_lens_hole + 2*fp_t, d2=st_lens_hole, h=fp_t + 2*eps);
+        if (led_rings) for (sx=[-1,1]) {
+            translate([sx*st_base/2, 0, -eps]) cylinder(d=st_lens_hole, h=fp_t + 2*eps);
+            led_ring_holes(sx*st_base/2, sx, fp_t);
+        }
         for (h = st_holes) hull() for (e = (h[0] > 0 ? st_slot : [0, 0])) translate([h[0] + e, h[1], fp_t + 1])
             cylinder(d=st_pilot_d, h=st_standoff_h);
         for (h = st_holes)                                               // notch for the lens holder's base
@@ -711,6 +747,8 @@ module assembly() {
     color("#e8762c") grip_left();
     color("#e8762c") grip_right();
     dummy_stereo();
+    if (led_rings) for (sx=[-1,1], a = led_ring_ang)                     // the LEDs' domes, in front of the faceplate
+        color("white") translate([sx*(st_base/2 + led_ring_r*cos(a)), fp_t, led_ring_r*sin(a)]) ycyl(3, 1.2);
     if (cam_plug_on) dummy_cam_plug();
     laser_v_frame() { dummy_laser(); if (show_fans) fan(true); }
     laser_h_frame() { dummy_laser(); if (show_fans) fan(false); }
