@@ -9537,6 +9537,34 @@ Checked from a frozen copy on this PC: the launcher tests, 8 passed on the graph
 program:** the click in the real window and its Save dialog. The owner tried it after the restart (2026-12-13):
 Download at the Print targets step works.
 
+## The laser step says why it finds no line (FEATURE_PLAN X4, 2026-12-13)
+
+On the owner's scanner the laser step took no view and only said "the vertical laser line misses the white page
+margin (0 points, need 15)". The real causes: four lasers lit while Settings > Line lasers said Two, and laser lines
+far too wide to measure (out of focus at first: bands of about 50 px; then focused but overexposed at 100 % with the
+camera's automatic exposure: saturated runs of 20 to 24 px on the white paper, where the extractor takes about 7).
+
+Now, only when a line misses the margin, the guide looks at the board's black squares (a laser lights black ink;
+nothing else on the page does), finds the lit lines that cross them and their widths, and says before the margin
+sentences: "2 vertical laser lines are in view, but the app is set up for 1" (only with fewer than four lasers set
+up; the hint: set Line lasers to Four), or "the vertical laser line is too wide to measure: too bright or out of
+focus (about 25 px; the app needs a thin line)" (the hint: lower the brightness, then focus). Too wide is wider than
+the widest profile the extractor can measure, 16 px at 1280 px width. The same reason reaches the "Not captured:"
+notice. Words only: which views are taken, the extractor and the solve are unchanged.
+
+Measured (`tests/test_calib_guide_line_causes.py`, 12 tests, 7 failed before): the six real pictures of the owner's
+scanner give "too wide", 35 to 58 px for the unfocused set and 22 to 28 px for the overexposed one (two are kept as
+fixtures); simulated wide lines give it and thin lines, a plateau of a few px, no laser at all and four set up with
+four lit give nothing new, the old sentences byte for byte. `detect` on a good 1280x800 view: 42 ms before, 40 ms
+after (the look does not run); on a failing view 38 to 41 ms before, 76 to 95 ms after.
+
+**Known limits:** a line that crosses no black square, or is wider than a square's inner part, is not seen (the old
+sentence is said); too bright and out of focus are not told apart; with Two set up and four THIN lines lit the
+normal detection passes with mixed lines and nothing is said yet (X4b adds a warning on the view). A first hint
+advised more room light; on the real scanner more light made the lines fainter against the paper, so it was removed.
+
+Checked from a frozen copy on this PC: the guide, calibration, laser and word tests (5 files), 174 passed on the graphics-card path and 174 on the processor path, ruff clean, the guide check clean, no driver timeout (5 before and after). Not yet tried on the real scanner with the new sentences.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

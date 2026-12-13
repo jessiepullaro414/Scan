@@ -48,6 +48,17 @@ estimated from the captured views (the gap between the two lines on the board sh
 there, :func:`meet_distance`). The fit does not need views on both sides of that distance
 (measured: VALIDATION.md, "Calibration of four planes"), so :func:`next_hint` does not ask for
 them; its accuracy follows the spread of distances, which the hints ask for anyway.
+
+**Why the lines are not found** (lasers / check; words only, nothing else changes). Only when a
+line misses the margin (a good view costs nothing more), :meth:`BoardDetector._look_closer` looks
+at the black squares of the board, whose place the board pose gives: a laser line lights the black
+ink, nothing else on the page does. It finds the lit lines that cross the black squares, per
+family, and their widths (``Detection.crowded`` / ``too_wide``). :func:`line_problems` then names,
+before the margin sentences: more lines of a family in view than configured (said only with fewer
+than four lasers set up, whose fix is Settings > Line lasers > Four), then lines too wide to measure
+(wider than the extractor's widest measurable profile, 16 px at 1280 px width: too bright, the
+usual cause with the camera's automatic exposure, or out of focus). A line that crosses no black
+square, or is wider than a square, is not seen: then only the old sentence is said.
 """
 from __future__ import annotations
 
@@ -90,6 +101,16 @@ LINE_PLANE_TOL_MM = 5.0  # several lines per family: a margin point is named aft
 MEET_MIN_GAP_MM = 3.0  # lines closer than this on the board are not measured (they may be one merged line)
 _ORDINALS = {2: "second", 3: "third", 4: "fourth", 5: "fifth", 6: "sixth"}
 _MARGIN_WHERE = {"vertical": "above or below the pattern", "horizontal": "left or right of the pattern"}
+# The closer look when a laser line misses the margin (BoardDetector._look_closer, "Why the lines are
+# not found" in the module docstring). Lengths in px are at 1280 px image width, scaled with it.
+LIT_MIN_DN = 15.0  # a laser line lights the black ink: brighter than the ink by this much (or 6 noise std) ...
+LIT_SQUARES = 2  # ... on at least this many black squares
+INNER = 0.05  # the closer look keeps this fraction of a square clear of its edges (blur, print)
+TOO_MANY_HINT = "If your scanner has four line lasers, set Settings > Line lasers to Four, then start this step again."
+FOCUS_HINT = "turn its focus ring until its line on a wall 25 cm away is thinnest (build guide, step 14)."
+BRIGHTNESS_STEPS = ("cancel this step, lower it in Settings > Line lasers > Brightness, then start this step again "
+                    "(the brightness cannot change during a calibration).")
+TOO_WIDE_HINT = f"Lower the lasers' brightness: {BRIGHTNESS_STEPS} If a line stays wide, focus its laser: {FOCUS_HINT}"
 
 
 def finish_label(kind: str) -> str:
@@ -152,6 +173,9 @@ class Detection:
     line_uv: dict | None = None  # {laser: (N, 2)} image points per named laser of a family with several
     line_sep: dict | None = None  # {family: mm} gap between a family's two lines on the board (its middle)
     meet_mm: dict | None = None  # {family: mm} where a family's sheets meet, from the calibrated planes
+    # the closer look, only when a line misses the margin (None: not looked, or nothing found)
+    crowded: dict | None = None  # {family: lines in view} where more than the configured lasers
+    too_wide: dict | None = None  # {family: (lines, width in px at 1280 px width)} lines too wide to measure
 
     @property
     def common(self) -> int:
@@ -216,6 +240,12 @@ class BoardDetector:
             n = lines_per_family(self.names)
             if n > 1:
                 self._lp = replace(self._lp, lines_per_family=n)
+            # the closer look: too wide is wider than the widest profile the extractor can measure
+            # at all, 2 (window - 1) px (both half-level crossings inside its window: 16 px at 1280 px
+            # width), which is more than twice the saturated plateau it is made for (about 7 px,
+            # LaserParams.ridge_sigma)
+            self._wide_px = 2.0 * (int(self._lp.window) - 1)
+            self._black = _black_squares(spec)
             try:
                 self._layout = charuco_page_layout(spec, paper)
             except ValueError as e:  # the board does not fit the paper: count on the board margin instead
@@ -289,6 +319,11 @@ class BoardDetector:
                     for m in members:
                         d.line_points[m] = n
                         d.lines_found[fam] = [n]
+                if line_problems(d):  # only then: a good view costs nothing more
+                    try:
+                        self._look_closer(d, left, lines, K)
+                    except Exception:  # words only: the old sentence is still right
+                        log.exception("the closer look at the laser lines failed")
             else:
                 for members in self._fams.values():
                     if len(members) > 1 and not self._sheets.get(_family(members[0])):
@@ -328,6 +363,170 @@ class BoardDetector:
             d.line_points[m] = int(((lab == j) & mask).sum())
             if (lab == j).any():
                 d.line_uv[m] = uv[lab == j]
+
+    # ------------------------------------------------------------------ the closer look
+    def _look_closer(self, d: Detection, img: np.ndarray, lines: Any, K: np.ndarray) -> None:
+        """Why the lines miss the margin, when it is one of these (module docstring, "Why the lines
+        are not found"): more lines of a family in view than configured (``d.crowded``), or lines
+        too wide to measure (``d.too_wide``). Sets nothing when unsure."""
+        img = np.asarray(img)
+        if img.ndim != 2 or img.dtype != np.uint8:
+            return
+        w = img.shape[1]
+        R, t = d.T_cb[:3, :3], d.T_cb[:3, 3]
+        Hb = np.asarray(K, np.float64) @ np.column_stack([R[:, 0], R[:, 1], t])  # board (x, y) mm -> image px
+        ink = self._ink_level(img, Hb)
+        if ink is None:
+            return
+        lit_level = ink[0] + max(LIT_MIN_DN, 6.0 * ink[1])
+        Hi = np.linalg.inv(Hb)
+        crowded: dict[str, int] = {}
+        wide: dict[str, tuple[int, float]] = {}
+        for fam, members in self._fams.items():
+            found = self._lit_lines(img, Hi, ink[0], lit_level, fam == "vertical")
+            if len(found) > len(members) and len(self.names) < 4:  # only the fix "set Four" is said
+                crowded[fam] = len(found)
+            too = [wd for wd in found if wd > self._wide_px]
+            if too:
+                wide[fam] = (len(too), float(np.median(too)) * 1280.0 / w)
+        d.crowded, d.too_wide = crowded or None, wide or None
+
+    def _ink_level(self, img: np.ndarray, Hb: np.ndarray) -> tuple[float, float] | None:
+        """``(median, robust std)`` of the picture on the black squares in view, or None (too few)."""
+        h, w = img.shape
+        rows, cols = np.nonzero(self._black)
+        offs = np.array([[0.5, 0.5], [0.3, 0.3], [0.7, 0.3], [0.3, 0.7], [0.7, 0.7]])
+        xy = ((np.stack([cols, rows], axis=1)[:, None, :] + offs[None]) * float(self.spec.square_mm)).reshape(-1, 2)
+        uv = _homog(Hb, xy)
+        ok = np.isfinite(uv).all(axis=1)
+        ok[ok] = (uv[ok, 0] >= 0) & (uv[ok, 0] <= w - 1) & (uv[ok, 1] >= 0) & (uv[ok, 1] <= h - 1)
+        if ok.sum() < 10:
+            return None
+        v = img[np.rint(uv[ok, 1]).astype(int), np.rint(uv[ok, 0]).astype(int)].astype(np.float64)
+        med = float(np.median(v))
+        return med, 1.4826 * float(np.median(np.abs(v - med)))
+
+    def _lit_lines(self, img: np.ndarray, Hi: np.ndarray, ink: float, lit_level: float,
+                   vertical: bool) -> list[float]:
+        """The laser lines of one family that cross the black squares: their widths (px across the line).
+
+        Only the black ink is looked at: a laser line lights it, while white squares, markers and
+        the white margin are never there, so a picture without a laser gives nothing. Every few
+        rows (columns for the horizontal family), each stretch of a black square's inner part
+        (:data:`INNER` clear of its edges) is searched for up to two lit runs: a peak at least
+        ``lit_level``, and around it the pixels above the half level between the ink and the peak
+        (the extractor's measure of a line's width), ending inside the stretch, ink on both
+        sides. A line of the other family fills the stretch and is no such run. The runs are then
+        joined into straight lines (within 45 deg of the family's direction), each crossing
+        :data:`LIT_SQUARES` black squares or more. A line's width is the median width of its runs,
+        across the line. A line wider than a square's inner part gives no runs: nothing is said."""
+        pic = img if vertical else np.ascontiguousarray(img.T)  # the lines run along the rows of pic
+        hh, ww = pic.shape
+        scale = float(img.shape[1]) / 1280.0
+        step = max(1, int(round(4 * scale)))
+        r0, r1, c0, c1 = 0, hh, 0, ww  # only the board's box in the picture is looked at
+        corners = _homog(np.linalg.inv(Hi), np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]])
+                         * np.asarray(self.spec.size_mm, np.float64))
+        if np.isfinite(corners).all():
+            tc = corners[:, 1] if vertical else corners[:, 0]
+            ccn = corners[:, 0] if vertical else corners[:, 1]
+            r0, r1 = max(0, int(tc.min())), min(hh, int(math.ceil(tc.max())) + 1)
+            c0, c1 = max(0, int(ccn.min())), min(ww, int(math.ceil(ccn.max())) + 1)
+        rows = np.arange(r0, r1, step)
+        if len(rows) == 0 or c1 - c0 < 5:
+            return []
+        tg = rows.astype(np.float64)[:, None]
+        cg = np.arange(c0, c1, dtype=np.float64)[None, :]
+        u, v = (cg, tg) if vertical else (tg, cg)
+        H = np.asarray(Hi, np.float64) * (1.0 / float(self.spec.square_mm))  # image px -> board squares
+        den = Hi[2, 0] * u + Hi[2, 1] * v + Hi[2, 2]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            x = (H[0, 0] * u + H[0, 1] * v + H[0, 2]) / den
+            y = (H[1, 0] * u + H[1, 1] * v + H[1, 2]) / den
+        sy, sx = self._black.shape
+        good = np.isfinite(x) & np.isfinite(y) & (x > 0) & (x < sx) & (y > 0) & (y < sy)
+        x, y = np.where(good, x, 0.5), np.where(good, y, 0.5)
+        cx, cy = np.floor(x), np.floor(y)
+        good &= (x - cx > INNER) & (x - cx < 1.0 - INNER) & (y - cy > INNER) & (y - cy < 1.0 - INNER)
+        ix, iy = cx.astype(np.int64), cy.astype(np.int64)
+        black = good & self._black[iy, ix]
+        if not black.any():
+            return []
+        sq = np.where(black, iy * sx + ix, -1)
+        P = pic[rows, c0:c1].astype(np.float64)
+        # the stretches: runs of one black square's inner part along a row
+        z = np.full((len(rows), 1), -1, np.int64)
+        e = np.concatenate([z, sq, z], axis=1)
+        r_, s_ = np.nonzero(e[:, 1:] != e[:, :-1])  # stretch borders (column of the first pixel after one)
+        tt_, cs_, ce_, sq_ = [], [], [], []
+        for k in range(len(r_) - 1):
+            if r_[k] == r_[k + 1] and sq[r_[k], s_[k]] >= 0 and s_[k + 1] - s_[k] >= 5:
+                tt_.append(r_[k])
+                cs_.append(s_[k])
+                ce_.append(s_[k + 1])
+                sq_.append(sq[r_[k], s_[k]])
+        t_l, c_l, w_l, sq_l = [], [], [], []
+        for r, a, b, q in zip(tt_, cs_, ce_, sq_):
+            s = P[r, a:b]
+            free = np.ones(len(s), bool)  # not part of a run found already, nor next to one
+            for _ in range(2):  # up to two lines in one stretch
+                k0 = int(np.argmax(np.where(free, s, -1.0)))
+                pk = s[k0]
+                if not free[k0] or pk < lit_level:
+                    break
+                level = ink + 0.5 * (pk - ink)
+                above = s >= level
+                lo = k0
+                while lo > 0 and above[lo - 1]:
+                    lo -= 1
+                hi = k0
+                while hi < len(s) - 1 and above[hi + 1]:
+                    hi += 1
+                if lo == 0 or hi == len(s) - 1 or not free[lo:hi + 1].all():  # not bounded by ink on both sides
+                    break
+                t_l.append(rows[r])
+                c_l.append(a + 0.5 * (lo + hi))
+                w_l.append(hi - lo + 1)
+                sq_l.append(q)
+                # a second line must stand apart: dark (below the ink-to-lit middle) between the two
+                dark = s < 0.5 * (ink + lit_level)
+                lo2, hi2 = lo, hi
+                while lo2 > 0 and not dark[lo2 - 1]:
+                    lo2 -= 1
+                while hi2 < len(s) - 1 and not dark[hi2 + 1]:
+                    hi2 += 1
+                free[max(0, lo2 - 1):hi2 + 2] = False
+        if len(t_l) < 6:
+            return []
+        t = np.asarray(t_l, np.float64)
+        c = np.asarray(c_l, np.float64)
+        width = np.asarray(w_l, np.float64)
+        squares = np.asarray(sq_l, np.int64)
+        out: list[float] = []
+        left = np.ones(len(t), bool)
+        tol = 3.0 * max(scale, 0.5)
+        for _ in range(6):  # a few lines at most; the one with the most runs first
+            idx = np.flatnonzero(left)
+            if len(idx) < 6:
+                break
+            best = None
+            for i in idx[:: max(1, len(idx) // 30)]:
+                for k in idx[:: max(1, len(idx) // 30)]:
+                    if t[k] - t[i] < 2 * step or squares[k] == squares[i]:
+                        continue
+                    a = (c[k] - c[i]) / (t[k] - t[i])
+                    if abs(a) > 1.0:
+                        continue
+                    inl = idx[np.abs(c[idx] - (c[i] + a * (t[idx] - t[i]))) <= tol + 0.25 * width[idx]]
+                    if best is None or len(inl) > len(best[1]):
+                        best = (a, inl)
+            if best is None or len(best[1]) < 6 or len(set(squares[best[1]].tolist())) < LIT_SQUARES:
+                break
+            a, inl = best
+            a = float(np.polyfit(t[inl], c[inl], 1)[0]) if np.ptp(t[inl]) > 0 else a
+            left[inl] = False
+            out.append(float(np.median(width[inl])) / math.sqrt(1.0 + a * a))
+        return out
 
     def _margin_mask(self, uv: np.ndarray, T: np.ndarray, K: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """``(on the margin (N,), board-plane points in frame C (N, 3), board coordinates (N, 2))``."""
@@ -380,6 +579,27 @@ class BoardDetector:
             board = (xy[:, 0] > 0) & (xy[:, 0] < bw) & (xy[:, 1] > 0) & (xy[:, 1] < bh)
             return int((inside & ~board).sum())
         return int(self._layout.margin_mask(xy, clearance_mm=MARGIN_CLEARANCE_MM).sum())
+
+
+def _black_squares(spec: Any) -> np.ndarray:
+    """(squares_y, squares_x) bool: the black squares of the ChArUco board (the ones without a marker)."""
+    from ohs.calib.board import make_charuco_board
+
+    board = make_charuco_board(spec)
+    obj = np.asarray(board.getObjPoints(), np.float64).reshape(-1, 4, 3)
+    cells = np.floor(obj[:, :, :2].mean(axis=1) / float(spec.square_mm)).astype(int)
+    black = np.ones((int(spec.squares_y), int(spec.squares_x)), bool)
+    black[cells[:, 1], cells[:, 0]] = False
+    return black
+
+
+def _homog(H: np.ndarray, p: np.ndarray) -> np.ndarray:
+    """(N, 2) points mapped by the homography ``H`` (NaN where they go to infinity)."""
+    q = np.column_stack([np.asarray(p, np.float64).reshape(-1, 2), np.ones(len(p))]) @ np.asarray(H, np.float64).T
+    with np.errstate(divide="ignore", invalid="ignore"):
+        out = q[:, :2] / q[:, 2:3]
+    out[np.abs(q[:, 2]) < 1e-12] = np.nan
+    return out
 
 
 def _group_lines(uv: np.ndarray, seg: np.ndarray, vertical: bool, tol_px: float) -> list[np.ndarray]:
@@ -495,7 +715,7 @@ def line_problems(d: Detection) -> list[str]:
     """
     names = tuple(d.names or STANDARD_LINES)
     pts = d.line_points or {}
-    out: list[str] = []
+    out: list[str] = _cause_problems(d, names)
     for fam, members in families(names).items():
         if len(members) == 1 or all(pts.get(m) is not None for m in members):
             for m in members:
@@ -508,6 +728,26 @@ def line_problems(d: Detection) -> list[str]:
             if found < len(members):
                 out.append(f"only {found} of the {len(members)} {fam} laser lines "
                            f"cross{'es' if found == 1 else ''} the white page margin (need {LINE_MIN_POINTS} points on each)")
+    return out
+
+
+def _wide_subject(fam: str, n: int, members: list[str]) -> str:
+    """"the vertical laser line" (the family's one laser), "a vertical laser line" (one of several),
+    "the vertical laser lines" (several lines)."""
+    if n > 1:
+        return f"the {fam} laser lines"
+    return f"the {line_label(members[0])} laser line" if len(members) == 1 else f"a {fam} laser line"
+
+
+def _cause_problems(d: Detection, names: tuple) -> list[str]:
+    """The causes the closer look found (``crowded``, then ``too_wide``), in plain words."""
+    fams = families(names)
+    out = [f"{n} {fam} laser lines are in view, but the app is set up for {len(fams.get(fam, []))}"
+           for fam, n in (d.crowded or {}).items()]
+    for fam, (n, px) in (d.too_wide or {}).items():
+        out.append(f"{_wide_subject(fam, int(n), fams.get(fam, [fam]))} {'are' if n > 1 else 'is'} too wide to measure: "
+                   f"too bright or out of focus (about {max(5, int(5 * round(float(px) / 5.0)))} px; the app needs a "
+                   "thin line)")
     return out
 
 
@@ -702,9 +942,22 @@ def _tilt_hint(div: dict, deg: str = "20–45°") -> dict | None:
 
 
 def _line_hint(d: Detection) -> dict | None:
-    """The first laser line that misses the margin: what to do about it."""
+    """What to do about the first problem of :func:`line_problems`: too many lines, a line too
+    wide, or the first laser line that misses the margin."""
     names = tuple(d.names or STANDARD_LINES)
     pts = d.line_points or {}
+    if d.crowded:
+        return _hint(TOO_MANY_HINT)
+    for fam, (n, _px) in (d.too_wide or {}).items():
+        members = families(names).get(fam, [fam])
+        if n > 1:
+            who = f"the {fam} lasers"
+        elif len(members) == 1:
+            who = f"the {line_label(members[0])} laser"
+        else:
+            who = f"the {fam} laser with the wide line"
+        return _hint(f"Lower the brightness of {who}: {BRIGHTNESS_STEPS} If the line{'s stay' if n > 1 else ' stays'} "
+                     f"wide, focus {'each' if n > 1 else 'the'} laser: {FOCUS_HINT}")
     for fam, members in families(names).items():
         where = _MARGIN_WHERE[fam]
         if len(members) == 1 or all(pts.get(m) is not None for m in members):

@@ -116,6 +116,8 @@ _KIND_TITLE = {"stereo": "Camera calibration", "lasers": "Laser calibration", "i
 _REASON_HINTS = (
     ("both cameras", "Hold the whole board in front of both cameras, 200–500 mm away."),
     ("not found", "Show the whole board to the camera and avoid reflections on it."),
+    ("in view, but the app is set up for", guide.TOO_MANY_HINT),
+    ("too wide to measure", guide.TOO_WIDE_HINT),
     ("margin", "Move or turn the board so the line crosses the blank paper around the pattern."),
     ("no camera image", "Wait a moment for the camera, then try again."),
 )

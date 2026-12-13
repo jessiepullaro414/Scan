@@ -487,6 +487,7 @@ Everything in the M2 section is implemented as written, with these clarification
 - `vertical_uv` / `horizontal_uv` are thinned to at most 200 points per line, rounded to 0.1 px.
 - `page` is the paper outline.
 - `ready` means a manual capture would be accepted now.
+- *Since 2026-12-13* (FEATURE_PLAN X4): in the lasers and check steps the `reason` (and the `hint`, and the "Not captured:" notice) can also say that more laser lines of one direction are in view than the settings have lasers (only with fewer than four set up), or that a laser line is too wide to measure (too bright or out of focus). These come before the white-margin reason. No field was added.
 - `reason` is the first unmet auto-capture condition. It can also be "View N captured: move the board to a new pose", "Calibrating…" or "Press Continue to add more views".
 - `coverage.*_pct` is the percentage (0–100) of the 64 cells that hold at least one view.
 - Tilt bins say where the printed face points:

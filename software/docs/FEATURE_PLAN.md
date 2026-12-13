@@ -1531,6 +1531,18 @@ calibrated. that way I can use it as a test to ensure its working before the sof
 - **Left:** the second press, the 120 s limit and a press with the app connected were not reported from the real
   scanner; not tried on an ESP32.
 
+### [x] X4. The laser step says why it finds no line (S)
+*Asked for 2026-12-13 by the owner on the real scanner ("the laser step isnt working"; then "Yes, add that").*
+- **Why:** the step only said that a line "misses the white page margin" while the real causes were four lasers
+  lit with Line lasers on Two, and lines too wide to measure (out of focus, then overexposed).
+- **What (done 2026-12-13, `ohs/server/calib_guide.py`):** when a line misses the margin, a closer look at the
+  board's black squares counts the lit lines and measures their widths; the reason and the hint then name "more
+  lines in view than set up" (fix: Line lasers to Four) or "too wide to measure: too bright or out of focus" (fix:
+  lower the brightness, then focus), before the margin sentences. Words only; a good view costs nothing more.
+- **Guide:** setup.md (Step 5) and troubleshooting.md. See VALIDATION.md, "The laser step says why it finds no line".
+- **Left for X4b:** the app sets the laser brightness itself during the step; a warning on a view taken with more
+  lines in view than set up; the closer look at most a few times a second.
+
 ## What this plan leaves out
 
 - Anything the roadmap marks as waiting for the real scanner, apart from the tasks marked

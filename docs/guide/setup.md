@@ -234,6 +234,11 @@ The laser calibration finds where each laser line lies, so its points can be mea
 
 With the 4-laser build (see [settings.md](settings.md#line-lasers)) every view needs all four lines on the margin. Two lasers draw lines in the same direction: the app counts them during capture and tells them apart after this calibration. The side panel may say that two lines run into each other at a certain distance; if one goes missing there, hold the board a little nearer or farther.
 
+If no view is taken, the app may name the cause instead of the margin:
+
+- **2 vertical laser lines are in view, but the app is set up for 1**: your scanner has more lasers than the setting says. If it has four line lasers, set **Line lasers** to **Four** in [Settings](settings.md#line-lasers), then start this step again.
+- **The vertical laser line is too wide to measure: too bright or out of focus**: the app needs a thin line. Cancel this step, lower the laser's **Brightness** in [Settings](settings.md#line-lasers) (it cannot change during a calibration), then start the step again. If the line stays wide, focus the laser: turn its focus ring until its line on a wall 25 cm away is thinnest (build guide, step 14).
+
 ## Step 6: Motion sensor (IMU)
 
 The motion sensor (IMU, on the control board) measures how the scanner turns. Calibrating it lets the app use it to keep tracking steady. It needs the camera calibration and the control board. Tracking works without it, so you can skip this step.

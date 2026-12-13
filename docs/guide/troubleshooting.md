@@ -44,6 +44,8 @@ The app warns, it does not block: a warning tells you what may be wrong and lets
 | The app says the calibration needs a check after you connect | The cameras seem to have moved since the calibration (a knock, heat). | [The calibration status after connecting](setup.md#the-calibration-status-after-connecting), then [Step 7: Calibration check](setup.md#step-7-calibration-check) |
 | **Show the board to the camera** stays on the capture screen | No board is found in the picture. | [The capture screen](setup.md#the-capture-screen) |
 | **Not captured:** and a reason | The view could not be used. | Follow the reason, for example hold the board still. See [The capture screen](setup.md#the-capture-screen). |
+| **... laser lines are in view, but the app is set up for 1** (laser step) | More laser lines of one direction light the board than the setting has lasers: four lasers lit, **Line lasers** on **Two**. | Set **Line lasers** to **Four** in [Settings](settings.md#line-lasers), then start the step again. See [Step 5: Lasers](setup.md#step-5-lasers). |
+| **The ... laser line is too wide to measure: too bright or out of focus** (laser step) | The line is a wide bright band; the app needs a thin line. | Cancel the step, lower the laser's **Brightness** in [Settings](settings.md#line-lasers), start it again. If the line stays wide, focus the laser on a wall 25 cm away. See [Step 5: Lasers](setup.md#step-5-lasers). |
 | A scan's row says **Scanned with a calibration that needed a check** | The scan was made while the calibration was in doubt. Its sizes may be off. | Check the calibration ([setup.md](setup.md)), then scan again if sizes matter. |
 
 ## While scanning
