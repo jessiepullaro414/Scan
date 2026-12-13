@@ -9534,7 +9534,8 @@ in the log and still opens the window.
 Tests (`tests/test_server_launcher.py`, 3 new, all failed before the change): a `UserDict` stand-in; the settings
 object of the installed pywebview itself (no window is opened); a settings object that refuses the key, and none.
 Checked from a frozen copy on this PC: the launcher tests, 8 passed on the graphics-card path and 8 on the processor path, ruff clean, no driver timeout (5 before and after). **Not tested by a
-program:** the click in the real window and its Save dialog; the owner tries it.
+program:** the click in the real window and its Save dialog. The owner tried it after the restart (2026-12-13):
+Download at the Print targets step works.
 
 ## What the metrics mean
 
