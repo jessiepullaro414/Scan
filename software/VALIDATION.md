@@ -9481,6 +9481,41 @@ Checked from a frozen copy on this PC: the trigger, device, setup, calibration a
 passed on the graphics-card path and 204 on the processor path, ruff clean, the guide check clean, no driver
 timeout (5 before and after).
 
+**Tried on the real scanner (owner, 2026-12-13 14:10).** Connected, not calibrated: six presses in a row switched
+the lasers and dots on and off, each with its sentence in the log. The scan start by the second press and the
+2-minute switch-off were not tried there.
+
+**Firmware 1.4.0, the test light (X3b, 2026-12-13).** At the owner's request, a trigger press with no program
+talking to the board (no line end from a host since power-up, or none for 10 s) toggles every laser channel, the
+4-laser build's second lasers included, and the dot projector between 100 % and off, so the scanner can be
+checked before any software. It lights only on a debounced press edge seen after start-up and only with every
+output off. It goes off after 120 s, on the next press, and on any host line end (also a bad, a too-long or an
+empty one; an empty line is not answered and does not feed the watchdog) before that line is handled; the 1.5 s
+watchdog does not apply to it. With a program talking, the firmware behaves byte for byte as 1.3.2: the
+recorded-session digest is unchanged, and a press during IMU streaming and ALT switching changes nothing but the
+`B` lines. The 10 s is twice the app's clock re-sync period (5 s), so even an older app is never taken for
+absent. The app now also sends `HB` every 3 s while connected and idle. That is less often than the 10 s, and
+longer than the firmware's 1.5 s watchdog, so a board that carried out an `EMIT` whose reply the app missed still
+goes dark by its watchdog (with a line every second it stayed lit: seen in the test first). With the simulated
+board behind the real client, a press after 11 s connected and idle and a press in the self-test's trigger window
+light nothing on the board. Tests: `tests/test_firmware_test_light.py` (25) and
+`tests/test_devices_pico_idle_line.py` (5), which failed before the change.
+
+An independent safety review, with probes on the fake pins and clock, found no way for the test light to come on
+while a program is in control or to stay on past a host line or the 120 s: a fault while it is lit ends with
+every output at 0; the clock is an unbounded count, so hours without a host line change nothing; the idle `HB`
+does not wait for a reply and cannot disturb one. Its small findings are mended (an empty line did not count;
+two places told the reader to press the trigger without the Class 3R warning).
+
+**Known limit:** a PC frozen for more than 10 s while connected is taken for absent; a press then lights
+everything until the app's next line, the next press or 120 s. **Not done:** not yet loaded onto a real board;
+not tried on an ESP32; all five outputs at 100 % draw about 0.5 A from USB, the same as the app's scan levels,
+not measured.
+
+Checked from a frozen copy on this PC: the firmware, board-client, live and server tests (14 files), 359 passed
+on the graphics-card path and 359 on the processor path (the one test that opens the real board left out), ruff
+clean, the guide check clean, no driver timeout (5 before and after).
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

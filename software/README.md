@@ -471,6 +471,10 @@ The two line lasers are **Class 3R**, and so is the dot laser of the laser + DOE
   calibration and check, for 1 s each in the self-test, and when you press `1`/`2`/`3`/`SPACE`
   in the preview. It switches them off at the end, on errors, on Ctrl-C and when the window
   closes. The firmware also switches them off 1.5 s after the PC stops talking to it.
+* With no program talking to the board (none since it was plugged in, or none for 10 s), the
+  firmware itself lights every laser and the dots at full power when you press the trigger, as a
+  test that the scanner works before any software (firmware 1.4.0 or later). The next press, 2
+  minutes, or the first line from a program switches them off.
 * The LED + printed mask projector is not a laser, but it is bright: don't stare into it.
 
 ## 12. Reference

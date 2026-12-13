@@ -225,7 +225,12 @@ Also solder, staying inside the grip:
 2. Optional but worth it: hold a laser's red wire on the +5 V tail and its black wire on the V
    return tail, point it at the wall, and type `EMIT 20 0 0`. The line lights and goes out 1.5 s
    later. `EMIT 0 20 0` tests the H return the same way.
-3. Unplug.
+3. The trigger test, with no program at all (firmware 1.4.0 or later): close the serial terminal and
+   wait 10 s (right after plugging in it works at once). Keep the laser held on its tails and
+   pointed at the wall, never at a face (Class 3R), and touch the two trigger wires together once. The laser lights at full power. Touch them again: it goes
+   out (it also goes out by itself after 2 minutes). This is the test you will use on the finished
+   scanner.
+4. Unplug.
 
 ---
 
@@ -339,11 +344,17 @@ the back cover goes on.
 5. Aim at a wall. Toggle **on**. Type `EMIT 20 0 0` (vertical line), `EMIT 0 20 0` (horizontal
    line), `EMIT 0 0 20` (dots). Each lights and goes out by itself after 1.5 s.
 6. Flip the toggle off while one is lit: it must go dark at once.
-7. Close the terminal and run `ohs selftest`. It checks the camera, the IMU, the clock, the
-   emitters and the trigger in about a minute.
+7. Close the terminal and wait 10 s. The trigger test (firmware 1.4.0 or later): with the toggle on, the scanner
+   pointed at a wall, never at a face (the lasers are Class 3R), and **no program open**, press the
+   trigger once. Every laser and the dots light at full power. Press again: all off. They also go
+   off by themselves after 2 minutes, and as soon as a program talks to the board. Use this test any
+   time you want to know the scanner works before you start the software.
+8. Run `ohs selftest`. It checks the camera, the IMU, the clock, the emitters and the trigger in
+   about a minute.
 
-Nothing lights? Toggle off, unplug, and check the toggle's lugs first (the middle one must carry
-the +5 V tail), then the transistor's leg order.
+Nothing lights? Check the kill toggle on the back cover first: it must be **on** (this is what was
+wrong on the first finished scanner). Then toggle off, unplug, and check the toggle's lugs (the
+middle one must carry the +5 V tail), then the transistor's leg order.
 
 ---
 

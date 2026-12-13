@@ -291,7 +291,7 @@ def test_emitters_clamping_heartbeat_and_close(sim):
         assert sim.duties() == [0, 0, 0] and pico.emitters == (0, 0, 0)
         n1 = sim.received.count("HB")
         time.sleep(0.5)
-        assert sim.received.count("HB") == n1  # no heartbeat while everything is off
+        assert sim.received.count("HB") == n1  # everything off: no 0.2 s heartbeat (only an idle HB every 3 s)
         pico.set_emitters(0, 0, 55)
         assert sim.duties()[2] == 55 * 65535 // 100
         with pytest.raises(ValueError):

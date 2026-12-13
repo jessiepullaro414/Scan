@@ -11,8 +11,9 @@ Threads
   The ``OK IMU`` scale factors are taken by the reader itself, so samples that follow the reply
   immediately are already converted correctly.
 * **maintenance** (``pico-maint``) sends ``HB`` every ``heartbeat_s`` while any emitter is
-  non-zero (the firmware turns emitters off 1.5 s after the last host line) and re-syncs the clock
-  every ``resync_s``.
+  non-zero (the firmware turns emitters off 1.5 s after the last host line), ``HB`` at least every
+  ``IDLE_HEARTBEAT_S`` (3 s) while everything is off (firmware 1.4.0 lights a test light on a trigger
+  press after 10 s without a host line), and re-syncs the clock every ``resync_s``.
 
 Commands are request/reply with one outstanding command at a time. A firmware ``E`` line that
 names the pending command (``E EMIT bad args``, ``E unknown FOO``) raises :class:`PicoError`.
@@ -96,6 +97,12 @@ ESPRESSIF_USB_VID = 0x303A  # the ESP32 variant (same firmware, native USB)
 MICROPYTHON_USB_PID = 0x0005
 _IMU_QUEUE_MAX = 1 << 16  # ~80 s at 833 Hz; the oldest samples are dropped (and counted) beyond
 _EVENT_QUEUE_MAX = 1024
+# While connected with every emitter off and no switching in turn, a line at least this often: firmware 1.4.0
+# lights its test light on a trigger press when no program has talked to it for 10 s, and a connected app must
+# never be taken for absent. Below those 10 s (the 5 s clock re-sync is there too), but above the firmware's
+# 1.5 s watchdog: a board lit behind the app's back (an EMIT whose reply was missed) still goes dark between
+# two idle lines.
+IDLE_HEARTBEAT_S = 3.0
 _STAT_KEYS = ("lines", "imu", "imu_gaps", "imu_dropped", "imu_unscaled", "events", "temps", "errors", "unparsed",
               "syncs", "emitters_off")
 
@@ -244,6 +251,7 @@ class Pico:
         self._channels: tuple[int, int, int, int, int] = (0, 0, 0, 0, 0)
         self._warned_old_firmware = False
         self._alt: AltSchedule | None = None
+        self._t_tx = 0.0  # perf_counter() of the last line written
         self._stop = threading.Event()
         self._reader: threading.Thread | None = None
         self._maint: threading.Thread | None = None
@@ -715,6 +723,7 @@ class Pico:
             if not self._connected:
                 raise ConnectionError(self._closed_reason())
             t = time.perf_counter()
+            self._t_tx = t
             try:
                 self._transport.write(data)
             except Exception as e:  # serial.SerialException is an OSError
@@ -906,9 +915,12 @@ class Pico:
         while not self._stop.is_set():
             now = time.perf_counter()
             try:
-                if (any(self._channels) or self._alt is not None) and now >= next_hb:
+                if any(self._channels) or self._alt is not None:
+                    if now >= next_hb:
+                        self._send("HB")
+                        next_hb = now + p.heartbeat_s
+                elif now - self._t_tx >= IDLE_HEARTBEAT_S:  # idle: still a line every 3 s (firmware 1.4.0)
                     self._send("HB")
-                    next_hb = now + p.heartbeat_s
                 if now >= next_sync:
                     try:
                         self.sync_clock(p.sync_samples)

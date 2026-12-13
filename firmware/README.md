@@ -55,7 +55,7 @@ python -m serial.tools.miniterm COM5 115200 --eol LF -e
 Then type:
 
 ```
-HELLO          -> OK HELLO ohs-fw 1.3.2 imu=LSM6DSOX
+HELLO          -> OK HELLO ohs-fw 1.4.0 imu=LSM6DSOX
 STATUS         -> S emit=0,0,0 imu=0 btn=0 up=42.137
 EMIT 0 0 20    -> OK EMIT 0 0 20      dot projector at 20 %; it switches off 1.5 s later (watchdog)
 IMU 104        -> OK IMU 104 6.1086524e-04 2.3928226e-03, then a stream of "I <t_us> gx gy gz ax ay az"
@@ -72,6 +72,17 @@ Press the trigger: `B <t_us> 1` when pressed, `B <t_us> 0` when released. At res
 read about +4100 counts (1 g, if the IMU's z axis points up).
 
 The lasers are Class 3R. Never look into them, and point the scanner at a wall or a sheet of paper while testing.
+
+### The trigger test, without any program (1.4.0+)
+
+The lasers are Class 3R: point the scanner at a wall, never at a face, before you press.
+Plug the board in and open no program at all. Point the scanner at a wall and press the trigger:
+every laser and the dot projector light at full power. Press again: all off. They also go off by
+themselves after 120 s. If nothing lights, check the kill toggle on the back cover first. This works
+only while no program talks to the board: as soon as a program sends a line (even an empty one) the light goes off, and
+a press then lights nothing until 10 s after the program's last line (the program decides): after
+closing a program, wait 10 s, then the trigger test works; right after plugging in it works at once. A trigger
+held down at power-up lights nothing; only a press after start-up counts.
 
 ## Pin map
 
@@ -138,6 +149,13 @@ Commands are case-insensitive.
 Asynchronous lines: `I <t_us> <gx> <gy> <gz> <ax> <ay> <az>` (raw int16 counts, IMU frame),
 `B <t_us> <0|1>`, `C <t_us> <centi_degC>`, `E <msg>`, `L <msg>`.
 
+* `B` comes for every debounced press and release, whether or not a program is in control. With no
+  program in control (no line end yet since power-up, or none for 10 s) a press also toggles the test
+  light (1.4.0+, see Safety behaviour); it sends no line of its own. Any line end from the PC, an
+  empty line included, switches it off before the line is handled (an empty line is not answered
+  and does not feed the watchdog), so a program always starts with everything off and the
+  protocol is unchanged.
+
 * `C` (firmware 1.1.0+) is the IMU chip's temperature in hundredths of a degree Celsius. It comes
   right after the first IMU sample of a stream, then about once a second, and only while the IMU
   streams (the sensor is off otherwise). Every recording stores it, so drift with heat can be
@@ -201,10 +219,20 @@ from what the pictures show.
 
 * Emitters are off at boot, on any exception (reported as an `E` line), whenever the main loop
   exits (including Ctrl-C), and **1.5 s after the last complete line from the PC**. The PC client
-  sends `HB` every 0.4 s while an emitter is on, so a crashed or unplugged PC turns them off.
+  sends `HB` every 0.4 s while an emitter is on, so a crashed or unplugged PC turns them off, and
+  every 3 s while everything is off (longer than the 1.5 s watchdog, so a board lit behind the PC's
+  back still goes dark; shorter than the test light's 10 s).
 * Each of these also stops the switching in turn (1.3.0+), with everything off. The watchdog stops
   a running switching even with every level at 0 and logs `L emitters-off watchdog`, so the PC
   learns it has stopped; the PC client keeps sending `HB` while the switching runs.
+* The one case where the board lights the emitters without a command, the test light (1.4.0+):
+  with no program in control (no line end from the PC since power-up, an empty line included, or
+  none for the last 10 s), a
+  debounced trigger press lights every laser channel (the 4-laser build's second lasers too) and
+  the dots at 100 %, and the next press puts them out. It lights only when everything is off and
+  only on a press seen after start-up (a trigger held at power-up does nothing). It goes off by
+  itself after 120 s, and at once on any line end from the PC, before that line is handled. The 1.5 s
+  watchdog does not apply to it (no program is talking); its limits are the next press and the 120 s.
 * Values outside 0..100 % are clamped.
 * The hardware kill toggle is still the primary safety. Optional hardening: a 10 kOhm resistor from
   each transistor base to GND keeps the emitters off while the Pico is held in reset or in BOOTSEL.
@@ -217,4 +245,4 @@ from what the pictures show.
 * No reply to `HELLO`: `main.py` is not running. Run `mpremote connect COM5 repl`, then press
   Ctrl-D (soft reset) to watch it start and see any traceback.
 * The firmware logic is unit-tested on the PC with fake hardware:
-  `python -m pytest software/tests/test_firmware.py software/tests/test_devices_pico.py -q`.
+  `python -m pytest software/tests/test_firmware.py software/tests/test_firmware_test_light.py software/tests/test_devices_pico.py -q`.

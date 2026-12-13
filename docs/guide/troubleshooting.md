@@ -28,6 +28,7 @@ The app warns, it does not block: a warning tells you what may be wrong and lets
 | The top bar says **No device** | No scanner or simulator is connected. | [Step 1: Connect](setup.md#step-1-connect), or [Try the simulator](getting-started.md#try-the-simulator) |
 | The cameras are found but not the control board, or the other way round | A cable, the wrong camera chosen, or the control board's firmware. | [Step 1: Connect](setup.md#step-1-connect) and its messages |
 | The self-test reports a failed check | Wiring, a camera, a laser or the trigger. | [Step 2: Self-test](setup.md#step-2-self-test) |
+| The lasers and the dots do not light | Most often the kill toggle on the back cover is off. | Turn the toggle on. Then try the trigger test without the app (firmware 1.4.0 or later): close Studio, wait 10 s, point the scanner at a wall, never at a face (the lasers are Class 3R), press the trigger; everything should light, and a second press turns it off. See [Step 1: Connect](setup.md#step-1-connect). |
 | **The 3D view couldn't start** | "WebGL is unavailable or the graphics driver reset." The 3D view needs the graphics driver. | Update the graphics driver, or close other 3D apps, then press **Try again**. |
 | **Something went wrong on this page** | A page of the app failed. "Your scans are safe on disk." | Press **Try again**, or **Reload Studio**. If it happens again, [report it](#report-a-problem) with the log. |
 | **This page doesn't exist** | The address is wrong, or it belongs to a project or scan that is gone. | Go back to Home with the sidebar. |

@@ -1497,7 +1497,36 @@ no object size anywhere in the engine or the app.
 - **Review:** an independent review found that the aim light stayed lit through a cameras or motion-sensor
   calibration started after it (shown with a probe), two small races and missing tests; all mended, each with a
   test that failed first. See VALIDATION.md, "The trigger lights the lasers first".
-- **Left:** not tried on the real scanner yet. Idle, the first press no longer starts a scan: it takes two.
+- **Tried on the real scanner 2026-12-13 (owner):** connected and not calibrated, presses switch the lasers and
+  dots on and off, with the right sentences. **Left:** the scan start by the second press and the 2-minute
+  switch-off were not tried on the real scanner. Idle, the first press no longer starts a scan: it takes two.
+
+### [x] X3b. Firmware 1.4.0: the trigger lights the lasers with no program running (S)
+*Asked for 2026-12-13 by the owner, right after X3: "I would like that to be the default state even if its not
+calibrated. that way I can use it as a test to ensure its working before the software".*
+- **Why:** X3 works only while the app is connected. With the app closed the board only reported the press, so a
+  freshly built scanner could not be checked without software (the owner's first test showed nothing because the
+  kill toggle was off, and nothing on the scanner itself could have told them).
+- **What (done 2026-12-13, `firmware/main.py`):** a program is in control while its last line end came less than
+  10 s ago (`HOST_IDLE_US`); from power-up until the first line and 10 s after the last one the board is on its
+  own. On its own, a debounced trigger press lights every emitter channel at 100 % (the four-laser build's second
+  lasers too) when all are off, and the next press puts them out. They also go out after 120 s
+  (`TEST_TIMEOUT_US`) and at any line end from a program, before that line is handled. A trigger held at power-up
+  lights nothing. With a program talking the firmware behaves as 1.3.2 did, byte for byte. No protocol change.
+- **The app's side (`ohs/devices/pico.py`):** while connected with everything off it now sends `HB` every 3 s
+  (`IDLE_HEARTBEAT_S`), on top of the clock re-sync every 5 s, so a connected program is never taken for absent.
+  3 s is above the firmware's 1.5 s watchdog on purpose: a board lit behind the app's back (an `EMIT` whose reply
+  was missed) still goes dark between two idle lines; 1 s would have kept it lit.
+- **Review:** the builder found that an idle app was silent for up to 5 s (the first design said 3 s: a press could
+  have lit everything during the self-test's trigger step); an independent safety review then found no way for the
+  light to come on with a program in control or to stay on, and small items (an empty line did not count as a
+  line; missing warnings and tests), all mended. See VALIDATION.md.
+- **Docs:** firmware/README.md, docs/BUILD.md (bench test and first power-up: press the trigger with no program
+  open; nothing lights: check the kill toggle first), guide setup.md and troubleshooting.md, software/README.md
+  section 11.
+- **Known limit:** a PC that freezes for more than 10 s while connected is taken for absent: a press then lights
+  everything until the app's next line, the next press or 120 s.
+- **Left:** to be loaded onto the owner's board and tried there; not tried on an ESP32.
 
 ## What this plan leaves out
 

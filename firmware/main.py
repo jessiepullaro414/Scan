@@ -14,7 +14,8 @@ Serial protocol (software/ARCHITECTURE.md section 5A), ASCII lines over USB CDC 
     IMU <rate_hz>     -> OK IMU <rate> <gyro_rad_per_lsb> <accel_ms2_per_lsb>   (0 = stop;
                          104/208/416/833 Hz)
     TIME              -> T <t_us>
-    HB                -> (no reply; only keeps the emitter watchdog alive)
+    HB                -> (no reply; keeps the emitter watchdog alive and tells the board a program is
+                         here, so a trigger press does not light the test light)
     ALT <period_ns> <dots_us> <lasers_us>
                       -> OK ALT <start_us> <start_ns> <period_ns> <dots_us> <lasers_us>   (1.3.0+) the
                          dots and the lasers in turn, timed by the Pico's clock (see below); the
@@ -30,6 +31,8 @@ Serial protocol (software/ARCHITECTURE.md section 5A), ASCII lines over USB CDC 
     other             -> E unknown <cmd>
     async             -> I <t_us> <gx> <gy> <gz> <ax> <ay> <az>   raw int16 counts, IMU frame
                          B <t_us> <0|1>                            debounced trigger, 1 = pressed
+                                                                   (sent always; a press may also toggle
+                                                                   the test light, see Safety)
                          C <t_us> <centi_degC>                     IMU chip temperature (1.1.0+)
                          E <msg>  /  L <msg>                       error / log
 
@@ -82,6 +85,17 @@ off on any exception, off when the main loop exits (including Ctrl-C), and off a
 without a complete host line (watchdog). Each of these also stops the switching in turn (and the
 watchdog stops a running switching even with every level at 0, logging ``L emitters-off watchdog``).
 
+The test light (1.4.0): the one case where the board lights the emitters without a command. A program is in
+control while its last line end (any line, also a bad or an empty one) came less than HOST_IDLE_US (10 s) ago; from
+power-up until the first line, and 10 s after the last one, the board is on its own. On its own, a debounced
+trigger PRESS (a 0 -> 1 edge seen after start-up, so a trigger held at power-up lights nothing) toggles every
+emitter, the second lasers' channels included, between TEST_LEVEL (100 %) and off; it lights only when every
+output is off (with anything else still on, a press puts everything out). It goes off by itself
+TEST_TIMEOUT_US (120 s) after it came on, and at once on any host line end, before that line is handled; from then
+on the program is in control exactly as before. An empty line counts only here: it is not answered and does not
+feed the watchdog. It sends no lines of its own and is not subject to the 1.5 s
+watchdog (no program is talking). While a program is in control a press lights nothing.
+
 Structure: ``Firmware`` holds all protocol/state logic with the hardware injected (PWM-like
 objects with ``duty_u16``, a Pin-like button, an LSM6DSOX-like IMU, a clock callable and a write
 callable). It never imports MicroPython modules, so tests can drive it on CPython
@@ -92,10 +106,11 @@ the main program (``main.py`` at boot, ``mpremote run``, Thonny "Run"), never on
 import sys
 
 FW_NAME = "ohs-fw"
-FW_VERSION = "1.3.2"  # 1.1.0: IMU chip temperature (C lines, STATUS temp=); 1.2.0: a channel per laser (EMIT with 5 levels);
+FW_VERSION = "1.4.0"  # 1.1.0: IMU chip temperature (C lines, STATUS temp=); 1.2.0: a channel per laser (EMIT with 5 levels);
 # 1.3.0: the dots and the lasers in turn, timed by the Pico's own clock (ALT, ALTN, ALTP)
 # 1.3.1: the main loop no longer asks gc.mem_free() (7 ms a call on a real Pico); no change to the protocol
 # 1.3.2: while switching in turn a command waits for a gap between the switches; no change to the protocol
+# 1.4.0: the test light: with no program talking, a trigger press lights every laser and the dots; no change to the protocol
 
 # Pin map (README.md wiring section): GPIO numbers on the Raspberry Pi Pico
 PIN_LASER_V = 2  # vertical-line laser, NPN low-side switch via 1 kOhm
@@ -125,6 +140,11 @@ I2C_FREQ = 400000
 PWM_FREQ_HZ = 10000
 
 WATCHDOG_US = 1500000  # emitters off after 1.5 s without a host line
+HOST_IDLE_US = 10000000  # a program is in control while its last line came less than 10 s ago (the test light;
+# the app re-syncs the clock every 5 s while connected and sends HB every 3 s while idle, so it is never taken for
+# absent)
+TEST_TIMEOUT_US = 120000000  # the test light goes off by itself 120 s after it came on
+TEST_LEVEL = 100  # the test light: every emitter at 100 %
 DEBOUNCE_US = 20000  # button state must be stable for 20 ms
 IMU_RATES = (104, 208, 416, 833)
 TEMP_PERIOD_US = 1000000  # IMU chip temperature at most once a second while the IMU streams
@@ -253,6 +273,14 @@ class Firmware:
         t = clock()
         self.t_boot = t
         self.last_rx = t
+        # The test light (1.4.0): with no program in control (no host line yet, or none for HOST_IDLE_US), a
+        # trigger press lights every emitter at TEST_LEVEL, the next press puts them out, and so do any host
+        # line and TEST_TIMEOUT_US. _t_host is the time of the last host line end of any kind (also empty); it is kept
+        # apart from last_rx so the watchdog works exactly as before.
+        self._host_seen = False
+        self._t_host = t
+        self._test_on = False
+        self._test_t = t
         self.btn = self._read_button()
         self._btn_raw = self.btn
         self._btn_t = t
@@ -286,7 +314,9 @@ class Firmware:
         self.levels2 = levels2
 
     def all_off(self):
-        """Every emitter off (and the switching in turn stopped). This is the safety path, so it never raises."""
+        """Every emitter off (the switching in turn and the test light stopped). This is the safety path, so it
+        never raises."""
+        self._test_on = False
         self.alt = False
         self._alt_lit = False
         for pwm in self.emitters:
@@ -322,6 +352,8 @@ class Firmware:
                     self._line(None)
                 elif rx:
                     self._line("".join(rx))
+                else:
+                    self._host_here()  # a bare line end: for the test light only, never dispatched or answered
             elif self._rx_overflow:
                 pass
             elif len(self._rx) >= MAX_LINE:
@@ -330,8 +362,18 @@ class Firmware:
             else:
                 self._rx.append(c)
 
+    def _host_here(self):
+        """Any line end from the host, also a bad or an empty line: a program is in control (for the test
+        light only; the watchdog is fed by dispatched lines, as before), and the test light goes off before the
+        line is handled."""
+        self._host_seen = True
+        self._t_host = self.now()
+        if self._test_on:
+            self.all_off()
+
     def _line(self, line):
         """A complete line (None: one that was too long): run it now, or hold it for process()."""
+        self._host_here()
         if self._holding and (self.alt or self._held):
             self._held.append((self.now(), line))
         elif line is None:
@@ -636,7 +678,10 @@ class Firmware:
         """Watchdog, switching in turn, button, IMU and temperature polling. Returns True if an IMU
         sample was sent."""
         now = self.now()
-        if (self.alt or self.emitters_on()) and now - self.last_rx >= WATCHDOG_US:
+        if self._test_on:  # no program in control: the test light has its own limit, not the watchdog
+            if now - self._test_t >= TEST_TIMEOUT_US:
+                self.all_off()
+        elif (self.alt or self.emitters_on()) and now - self.last_rx >= WATCHDOG_US:
             self.all_off()
             self.log("emitters-off watchdog")
         if self.alt:
@@ -665,6 +710,20 @@ class Firmware:
         elif raw != self.btn and now - self._btn_t >= DEBOUNCE_US:
             self.btn = raw
             self.send("B %d %d" % (self._btn_t, raw))
+            if raw:
+                self._test_press(now)
+
+    def _test_press(self, now):
+        """A debounced press: toggles the test light while no program is in control (a program decides
+        otherwise). Only lights when every output is off; with anything else on it puts everything out."""
+        if self._host_seen and now - self._t_host < HOST_IDLE_US:
+            return
+        if self._test_on or self.alt or self.emitters_on():
+            self.all_off()
+            return
+        self._test_on = True
+        self._test_t = now
+        self.set_levels(TEST_LEVEL, TEST_LEVEL, TEST_LEVEL, TEST_LEVEL, TEST_LEVEL)
 
     def _poll_imu(self):
         imu = self.imu

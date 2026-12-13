@@ -77,6 +77,8 @@ This step finds the scanner and connects it.
 
 *The Connect step with the cameras found and the control board connected.*
 
+**Check the scanner works first, without the app.** With firmware 1.4.0 or later, plug the control board in, keep Studio and every other program off the board (after closing one, wait 10 s; right after plugging in the test works at once), point the scanner at a wall (never at a face: the lasers are Class 3R) and press the trigger. Every laser and the dots light at full power; press again and they go off (they also go off by themselves after 2 minutes). If nothing lights, check the kill toggle on the back cover first. As soon as Studio connects it switches them off and takes over the trigger.
+
 1. Plug the scanner's camera cable into a USB 3 port, and the control board into any USB port.
 2. Press **Connect the scanner** (or **Switch to the scanner** if the simulator or a replay is connected).
 3. Check the three rows under **Your scanner**:
