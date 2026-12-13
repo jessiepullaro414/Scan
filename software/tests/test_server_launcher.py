@@ -150,3 +150,45 @@ def test_title_bar_colours_are_the_apps():
     with pytest.raises(ValueError, match="theme"):
         paint_title_bar(1, "purple")
     assert paint_title_bar(0, "dark") is False  # no window
+
+
+def test_downloads_are_allowed_when_the_settings_are_a_mapping_not_a_dict():
+    """pywebview 6 keeps its settings in a UserDict: a check for ``dict`` left every download blocked."""
+    import collections
+
+    from ohs.server.launcher import _run_window
+
+    wv = FakeWebview()
+    wv.settings = collections.UserDict({"ALLOW_DOWNLOADS": False})
+    assert _run_window("http://127.0.0.1:1/", lambda s: None, webview_module=wv) is True
+    assert wv.settings["ALLOW_DOWNLOADS"] is True
+
+
+def test_downloads_are_allowed_with_the_installed_window_library():
+    """The same with the settings object of the pywebview that is installed (its window is not opened)."""
+    webview = pytest.importorskip("webview")
+    from ohs.server.launcher import _run_window
+
+    before = webview.settings["ALLOW_DOWNLOADS"]
+    wv = FakeWebview()
+    wv.settings = webview.settings
+    try:
+        webview.settings["ALLOW_DOWNLOADS"] = False
+        assert _run_window("http://127.0.0.1:1/", lambda s: None, webview_module=wv) is True
+        assert webview.settings["ALLOW_DOWNLOADS"] is True
+    finally:
+        webview.settings["ALLOW_DOWNLOADS"] = before
+
+
+def test_a_window_library_without_the_download_switch_still_opens():
+    """A settings object that refuses the key (or none at all) must not stop the window."""
+    from ohs.server.launcher import _run_window
+
+    class Refuses(dict):
+        def __setitem__(self, key, value):
+            raise KeyError(key)
+
+    for settings in (Refuses(), None):
+        wv = FakeWebview()
+        wv.settings = settings
+        assert _run_window("http://127.0.0.1:1/", lambda s: None, webview_module=wv) is True and wv.started

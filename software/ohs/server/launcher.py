@@ -136,10 +136,14 @@ def _run_window(url: str, echo: Callable[[str], None], webview_module: Any = Non
     except ImportError:
         echo("pywebview is not installed (pip install -e .[app]): opening the app in your browser instead")
         return False
-    # pywebview blocks downloads by default; the app's STL/PLY/report buttons are plain downloads
+    # pywebview blocks downloads by default; the app's STL/PLY/report/printables buttons are plain downloads.
+    # Its settings are a mapping, not always a dict (6.x: a UserDict that refuses new keys), so set and see.
     settings = getattr(webview, "settings", None)
-    if isinstance(settings, dict):
-        settings["ALLOW_DOWNLOADS"] = True
+    if settings is not None:
+        try:
+            settings["ALLOW_DOWNLOADS"] = True
+        except Exception as e:
+            log.warning("the app window may not save files: its library did not take the download switch (%r)", e)
     from ohs.server.title_bar import WindowApi
 
     api = WindowApi(WINDOW_TITLE)  # the page sets the title bar's colours with its theme

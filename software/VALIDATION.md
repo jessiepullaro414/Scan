@@ -9515,11 +9515,26 @@ Checked from a frozen copy on this PC: the firmware, board-client, live and serv
 on the graphics-card path and 359 on the processor path (the one test that opens the real board left out), ruff
 clean, the guide check clean, no driver timeout (5 before and after).
 
-**Loaded onto the owner's scanner and tried there (2026-12-13 16:50).** With the owner's yes, `firmware/main.py`
+**Loaded onto the owner's scanner and tried there (2026-12-13, about 16:47).** With the owner's yes, `firmware/main.py`
 was copied onto the Pico over its REPL (43,575 bytes; length and SHA-256 read back the same) with Studio closed.
 After a restart the board answered `OK HELLO ohs-fw 1.4.0 imu=LSM6DSOX` and `S emit=0,0,0`. With no program
 open, the owner pressed the trigger: all four lasers and the dots lit. Not reported from the real scanner: the
 second press switching them off, the 120 s limit, and a press while the app is connected and idle.
+
+## Download buttons in the app window (2026-12-13)
+
+Found by the owner at the Print targets step: Download did nothing in the app window. The window library
+(pywebview 6.2.1) blocks downloads unless its `ALLOW_DOWNLOADS` setting is switched on, and keeps its settings in a
+`UserDict`; `ohs/server/launcher.py` switched it on only when the settings were a plain `dict`, so it never was.
+Every plain download in the window was blocked the same way: the printables, the mesh files, the reports and the
+log file. In a browser (`ohs app --no-window`) they always worked. The launcher's test used a plain `dict` as the
+stand-in and so passed. Now the switch is set on any settings object, and a library that refuses it leaves a line
+in the log and still opens the window.
+
+Tests (`tests/test_server_launcher.py`, 3 new, all failed before the change): a `UserDict` stand-in; the settings
+object of the installed pywebview itself (no window is opened); a settings object that refuses the key, and none.
+Checked from a frozen copy on this PC: the launcher tests, 8 passed on the graphics-card path and 8 on the processor path, ruff clean, no driver timeout (5 before and after). **Not tested by a
+program:** the click in the real window and its Save dialog; the owner tries it.
 
 ## What the metrics mean
 
