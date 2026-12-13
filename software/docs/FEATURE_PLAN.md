@@ -1526,7 +1526,10 @@ calibrated. that way I can use it as a test to ensure its working before the sof
   section 11.
 - **Known limit:** a PC that freezes for more than 10 s while connected is taken for absent: a press then lights
   everything until the app's next line, the next press or 120 s.
-- **Left:** to be loaded onto the owner's board and tried there; not tried on an ESP32.
+- **On the real scanner 2026-12-13:** loaded onto the owner's Pico (read back the same, answers as 1.4.0); with
+  no program open the owner pressed the trigger and all four lasers and the dots lit.
+- **Left:** the second press, the 120 s limit and a press with the app connected were not reported from the real
+  scanner; not tried on an ESP32.
 
 ## What this plan leaves out
 

@@ -9508,13 +9508,18 @@ does not wait for a reply and cannot disturb one. Its small findings are mended 
 two places told the reader to press the trigger without the Class 3R warning).
 
 **Known limit:** a PC frozen for more than 10 s while connected is taken for absent; a press then lights
-everything until the app's next line, the next press or 120 s. **Not done:** not yet loaded onto a real board;
-not tried on an ESP32; all five outputs at 100 % draw about 0.5 A from USB, the same as the app's scan levels,
-not measured.
+everything until the app's next line, the next press or 120 s. **Not done:** not tried on an ESP32; all five
+outputs at 100 % draw about 0.5 A from USB, the same as the app's scan levels, not measured.
 
 Checked from a frozen copy on this PC: the firmware, board-client, live and server tests (14 files), 359 passed
 on the graphics-card path and 359 on the processor path (the one test that opens the real board left out), ruff
 clean, the guide check clean, no driver timeout (5 before and after).
+
+**Loaded onto the owner's scanner and tried there (2026-12-13 16:50).** With the owner's yes, `firmware/main.py`
+was copied onto the Pico over its REPL (43,575 bytes; length and SHA-256 read back the same) with Studio closed.
+After a restart the board answered `OK HELLO ohs-fw 1.4.0 imu=LSM6DSOX` and `S emit=0,0,0`. With no program
+open, the owner pressed the trigger: all four lasers and the dots lit. Not reported from the real scanner: the
+second press switching them off, the 120 s limit, and a press while the app is connected and idle.
 
 ## What the metrics mean
 
