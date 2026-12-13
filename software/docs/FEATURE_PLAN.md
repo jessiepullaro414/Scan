@@ -1479,6 +1479,26 @@ no object size anywhere in the engine or the app.
   - **Left:** not tried against the real engine in a browser (the demo and the tests only); the row as a job with
     progress and Cancel; telling a thread from noise; a cut of a real scan with its own sigma.
 
+### [x] X3. The trigger lights the lasers first (S)
+*Asked for 2026-12-13 by the owner, the day rev1 was built: "when i press the trigger i want to turn the laser on".*
+- **Why:** with no scan running a trigger press either started a scan or, with no project chosen or no
+  calibration, only showed a sentence. Nothing lit, so the scanner could not be aimed from the grip.
+- **What (done 2026-12-13):** with a control board connected and nothing else using the scanner, a short press
+  with the lasers and dots all off switches them on at the levels a scan starts with (each laser's share as for a
+  scan; the next scan's levels are not touched). A short press while any of them is lit (by the trigger or by the
+  Device page) starts the scan in the last-used project, or switches them off and says why when no scan can start.
+  A long press switches them off. Lit by the trigger they switch off by themselves after 2 minutes
+  (`AIM_TIMEOUT_S` in `ohs/server/studio.py`); levels set on the Device page are never timed out. They also go
+  off the moment a calibration step or the self-test starts, before it sets its own levels. During a scan, a
+  calibration and the self-test the trigger does what it did. While the start-up check after connecting runs, a
+  press does nothing. Without a control board, or with a scan profile of all 0, nothing changes.
+- **No new setting, route or app code:** the Device page's slider follows through the device message, the
+  sentences are notices. Guide: scanning.md, setup.md, keys.md; software/README.md section 11.
+- **Review:** an independent review found that the aim light stayed lit through a cameras or motion-sensor
+  calibration started after it (shown with a probe), two small races and missing tests; all mended, each with a
+  test that failed first. See VALIDATION.md, "The trigger lights the lasers first".
+- **Left:** not tried on the real scanner yet. Idle, the first press no longer starts a scan: it takes two.
+
 ## What this plan leaves out
 
 - Anything the roadmap marks as waiting for the real scanner, apart from the tasks marked

@@ -47,7 +47,7 @@ Where: the **Scan** page, before and during a scan. See [scanning.md](scanning.m
 | F | Frame the model |
 | ? | Show this sheet |
 
-The scanner's trigger: press to start, pause or resume; hold it for 1 s to stop.
+The scanner's trigger: with no scan running, a short press switches the lasers and dots on to aim when they are off, and starts a scan in the last-used project when they are on; hold it for 1 s to switch them off. While scanning, a short press pauses or resumes; hold it for 1 s to stop.
 
 ## Viewer
 
@@ -182,7 +182,8 @@ Clicking on the mesh with a viewer tool picks a point: see [measuring.md](measur
 
 | Where | Short press | Long press (1 s or more) |
 |---|---|---|
-| Scan page, no scan running | Starts a scan in the last-used project | |
+| Scan page, no scan running, lasers and dots off | Switches the lasers and dots on to aim (off by themselves after 2 minutes) | Switches the lasers and dots off |
+| Scan page, no scan running, lasers and dots on | Starts a scan in the last-used project, or switches the lasers and dots off when no scan can start | Switches the lasers and dots off |
 | Scan page, scanning | Pauses or resumes | Stops the scan |
 | Setup, Cameras, Lasers or Calibration check | Takes a view | Finishes and works out the calibration, once there are enough views |
 | Setup, Motion sensor (IMU) | Starts or stops the recording | Works out the calibration, after recording |

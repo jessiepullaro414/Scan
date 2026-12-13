@@ -69,7 +69,7 @@ When the calibration status is not valid, a line above the view says so with a b
 
 1. Connect the device and choose the project.
 2. Point the scanner at the part, about 250 mm away.
-3. Press the trigger, press **Start scan**, or press Space.
+3. Press **Start scan**, or press Space. The scanner's trigger works too: a first short press switches the lasers and dots on to aim, and the next one starts a scan in the project you scanned in last (see [Hotkeys and the trigger](#hotkeys-and-the-trigger)).
 4. Sweep slowly over the part, keeping the distance gauge green.
 
 If **Start scan** is greyed out, the line above it says why, for example **Connect a device to start** or **Choose a project to start**.
@@ -246,7 +246,9 @@ The scanner's trigger:
 
 | Press | When | What it does |
 |---|---|---|
-| Short press | No scan running | Starts a scan in the last-used project. |
+| Short press | No scan running, lasers and dots off | Switches the lasers and dots on at the levels a scan starts with, so you can aim. They switch off by themselves after 2 minutes. |
+| Short press | No scan running, lasers and dots on | Starts a scan in the last-used project. When no scan can start (no project scanned in yet, or the scanner is not calibrated), it switches the lasers and dots off and the message says why. |
+| Long press (1 s or more) | No scan running | Switches the lasers and dots off. |
 | Short press | Scanning | Pauses or resumes. |
 | Long press (1 s or more) | Scanning | Stops the scan. |
 
@@ -261,7 +263,7 @@ The standard build has two line lasers, one vertical and one horizontal. The 4-l
 
 On the scanner, open **Lasers and dots** in the right panel to set the **Vertical laser**, the **Horizontal laser** and the **Dots** in percent, or press **Scan**, **Lines only**, **Dots only** or **All off**. Changes during a scan are kept for the rest of it. With four lasers, each laser's brightness within its pair is set in [Settings](settings.md#line-lasers).
 
-The lasers and dots switch on when a scan starts, off while it is paused, and off when it stops. On the Device page you can also turn them on by hand. The simulator and replays carry their own levels, so these controls appear only with the scanner.
+The lasers and dots switch on when a scan starts, off while it is paused, and off when it stops. On the Device page you can also turn them on by hand, and a short press of the trigger switches them on to aim (see [Hotkeys and the trigger](#hotkeys-and-the-trigger)). The simulator and replays carry their own levels, so these controls appear only with the scanner.
 
 ## A second pass
 
@@ -338,7 +340,7 @@ The line lasers, and the dot laser of the laser projector option, are **Class 3R
 
 - Never look into a beam, and never point the scanner at anyone's eyes, pets' included. Beware of reflections from chrome, glass and mirrors.
 - Use the kill toggle on the back cover whenever you are not scanning.
-- The software switches the lasers on only while scanning, during the laser calibration and check, and briefly in the self-test; the firmware switches them off if the computer stops talking to it.
+- The software switches the lasers on only while scanning, when you set them on the Device page or press the trigger to aim (the trigger's light goes off by itself after 2 minutes, and when a calibration or the self-test starts), during the laser calibration and check, and briefly in the self-test; the firmware switches them off if the computer stops talking to it.
 
 The full rules are in [software/README.md](../../software/README.md), section 11, "Laser safety".
 
@@ -354,6 +356,12 @@ The full rules are in [software/README.md](../../software/README.md), section 11
 | **Answer first: did you move or turn the part since the first scan?** | A second pass waits for your answer. | Press **Answer it** and choose **Yes** or **No**. |
 | **Nothing to scan again yet** | The page was opened for a pass, but there is none. | Start a pass from the first scan's Scan check, or press **Start scan** for an ordinary scan. |
 | **An ordinary scan was started, not the second pass of "…"** | The trigger started an ordinary scan. | Stop it; **Start scan** then begins the pass. |
+| **The lasers and dots are on: press the trigger again to start scanning in "…", or hold it for 1 s to switch them off.** | A short press of the trigger switched them on to aim. | Point the scanner at the part and press the trigger again to start the scan. |
+| **The lasers and dots are on: the next press of the trigger switches them off; to scan, choose a project and press Start in the app.** | A short press of the trigger switched them on to aim, but the trigger cannot start a scan yet: no project was scanned in since the app started, or that project is gone. | Choose a project and press **Start scan**. |
+| **The lasers and dots are on: the next press of the trigger switches them off; to scan, calibrate the scanner in Setup first.** | A short press of the trigger switched them on to aim, but the scanner is not calibrated, so no scan can start. | Calibrate the scanner in Setup. See [setup.md](setup.md). |
+| **The lasers and dots are off now: to scan, choose a project and press Start in the app.** | The trigger switched the lasers and dots off because it cannot start a scan: no project was scanned in since the app started, or that project is gone. | Choose a project and press **Start scan**. |
+| **Trigger pressed: choose a project and press Start in the app to begin scanning.** | The trigger cannot start a scan: no project was scanned in since the app started, or that project is gone. | Choose a project and press **Start scan**. |
+| **The lasers and dots switched off by themselves after 2 minutes without a scan.** | The trigger switched them on and nothing happened for 2 minutes. | Press the trigger again to switch them on. |
 | **Press Esc again to stop** | You pressed Esc once while scanning. | Press Esc again within a second to stop, or carry on. |
 | **Tracking weak** / **Tracking lost** | See [Tracking](#tracking). | See [If tracking is weak](#if-tracking-is-weak) and [If tracking is lost](#if-tracking-is-lost). |
 | **Return to the dashed scanner: tracking resumes on its own.** | Tracking is lost. | Go back slowly to the dashed scanner. |

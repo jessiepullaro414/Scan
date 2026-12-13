@@ -595,6 +595,7 @@ class SetupManager:
             if st.devices.busy:
                 busy = str(st.devices.busy).strip().rstrip(".…")
                 raise ApiError(409, f"The scanner is busy: {busy[:1].lower() + busy[1:]}.", "Wait until it has finished.")
+            st.end_aim()  # the trigger's aim light goes off before the self-test, even while it waits in the queue
             source = st.devices.source
         target = "sim" if source == "sim" else "device"
 

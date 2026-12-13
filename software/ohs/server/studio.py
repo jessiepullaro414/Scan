@@ -38,10 +38,16 @@ session, calibration, setup store, job and hub locks are only ever taken inside 
 own, never the other way round; callbacks from device threads (``on_connected``,
 ``on_launch_check``) only take the setup store's lock.
 
-Trigger (Pico button): a short press pauses or resumes a running scan, or starts a new scan in
-the project of the last scan when idle; a long press (>= 1 s) stops the scan. During a
-calibration a short press captures a view (IMU: starts / stops the recording) and a long press
-solves.
+Trigger (Pico button): a short press pauses or resumes a running scan; a long press (>= 1 s) stops
+the scan. During a calibration a short press captures a view (IMU: starts / stops the recording)
+and a long press solves. Idle, with a control board (the "aim light", owner 2026-12-13): a short
+press with every emitter at 0 lights them at the scan levels (nothing else; they switch off by
+themselves after :data:`AIM_TIMEOUT_S`); a short press with any emitter lit starts a new scan in the
+project of the last scan, or switches them off when no scan can start; a long press switches them
+off. A calibration or the self-test switches the aim light off as it starts (:meth:`Studio.end_aim`).
+Without a control board (replay, simulator, camera alone), or with a scan profile of all 0, an idle
+short press starts the scan at once, as before. While the self-test or anything else has the device
+busy the aim light stays off; while the start-up check after connecting runs, a press does nothing.
 """
 from __future__ import annotations
 
@@ -79,6 +85,9 @@ log = logging.getLogger(__name__)
 
 MODES = ("markerless", "markers")
 STATUS_HZ = 10.0
+#: the lasers and dots that a trigger press lit to aim the scanner switch off by themselves after this long (seconds)
+#: without another press; levels set on the Device page are never timed out
+AIM_TIMEOUT_S = 120.0
 
 #: the settings check's problems with the line lasers (``ohs.app.config``), in words (UX_PLAN U9)
 _LASER_WORDS = (
@@ -201,6 +210,8 @@ class Studio:
         self._threads: list[threading.Thread] = []
         self._started = False
         self._shut = False
+        self._clock = time.monotonic  # the aim light's clock (tests give their own)
+        self._aim: tuple[Any, float] | None = None  # lit by the trigger to aim: (the device connection, switch-off time)
 
     # ------------------------------------------------------------------ lifecycle
     def startup(self) -> None:
@@ -231,6 +242,7 @@ class Studio:
             return
         self._shut = True
         log.info("shutting down")
+        self._aim = None  # the device's shutdown switches them off
         with self._lock:
             if self.session is not None and self.session.active:
                 safe_call("stopping the scan", lambda: self._stop_scan_locked("the app is closing"))
@@ -348,6 +360,7 @@ class Studio:
 
     def _event_loop(self) -> None:
         while not self._stop.is_set():
+            safe_call("checking the aim light", self._aim_check)
             try:
                 ev, kind, msg = self._events.get(timeout=0.2)
             except queue.Empty:
@@ -369,6 +382,7 @@ class Studio:
 
     def _handle_lost(self, kind: str, message: str) -> None:
         with self._lock:
+            self._aim = None
             stopped = None
             if self.session is not None and self.session.active:
                 stopped = safe_call("stopping the scan", lambda: self._stop_scan_locked(message))
@@ -399,25 +413,140 @@ class Studio:
             self.calibration.on_trigger(kind)
             return
         s = self.session
-        if kind == "long":
-            if s is not None and s.active:
-                self.stop_scan()
-            return
         if s is not None and s.active:
-            if s.state == "paused":
+            if kind == "long":
+                self.stop_scan()
+            elif s.state == "paused":
                 self.resume_scan()
             elif s.state == "scanning":
                 self.pause_scan()
             return
+        if self.devices.has_pico and self._launch_check_running():
+            return  # no aim light while the start-up check takes its pictures (as while the device is busy)
+        if self._aim_allowed() and any(self._aim_levels()):
+            self._idle_press(kind)
+            return
+        if kind == "long":
+            return
+        self._trigger_start()
+
+    def _last_project_or_none(self) -> str | None:
         if self.last_project is not None:
             try:
                 self.projects.get(self.last_project)
             except ApiError:
                 self.last_project = None
-        if self.last_project is None:
+        return self.last_project
+
+    def _trigger_start(self) -> bool:
+        """Start a scan in the last-used project (an idle trigger press); False, with a hint, when there is none."""
+        if self._last_project_or_none() is None:
             self.notify("info", "Trigger pressed: choose a project and press Start in the app to begin scanning.")
-            return
+            return False
         self.start_scan(self.last_project)
+        return True
+
+    # ------------------------------------------------------------------ the aim light (an idle trigger press)
+    def _aim_levels(self) -> tuple[float, float, float]:
+        """The levels a scan starts with: the scan profile of the default mode."""
+        return tuple(float(v) for v in self.cfg.emitters.scan_levels(MODES[0], live=True))  # type: ignore[return-value]
+
+    def _launch_check_running(self) -> bool:
+        return (self.devices.launch_check() or {}).get("state") == "running"
+
+    def _aim_allowed(self) -> bool:
+        """A connected scanner with its control board that nothing else has: no scan, calibration or self-test, the
+        device not busy and its start-up check done."""
+        s = self.session
+        return bool(self.devices.has_pico and not self.devices.busy and not (s is not None and s.active)
+                    and not self.calibration.active and not self.jobs.active("selftest")
+                    and not self._launch_check_running())
+
+    def _lit(self) -> bool:
+        return any(v > 0 for v in (self.devices.emitter_levels() or {}).values())
+
+    def _aim_off(self) -> bool:
+        """Lasers and dots off for an idle trigger press, decided under the lock: not while a scan, a calibration, the
+        self-test or other work has the device (its levels are its own). True when they were switched off."""
+        with self._lock:
+            self._aim = None
+            if not self._aim_allowed():
+                return False
+            self.devices.emitters_off()
+            return True
+
+    def end_aim(self) -> None:
+        """A calibration or the self-test takes the scanner (its start calls this under ``_lock``, before it sets its
+        own levels): the lasers and dots that the trigger lit to aim go off first."""
+        with self._lock:
+            aim, self._aim = self._aim, None
+            if aim is not None and self.devices._conn is aim[0] and self._lit():
+                self.devices.emitters_off()
+
+    def _idle_press(self, kind: str) -> None:
+        """An idle trigger press with a control board: long = off; short = the aim light when all is off, else the
+        scan in the last-used project, or off (and why) when it cannot start."""
+        if kind == "long":
+            self._aim_off()
+            return
+        if not self._lit():
+            self._aim_on()
+            return
+        self._aim = None
+        if self._last_project_or_none() is None:
+            if self._aim_off():
+                self.notify("info", "The lasers and dots are off now: to scan, choose a project and press Start in the "
+                                    "app.")
+            else:
+                self.notify("info", "Trigger pressed: choose a project and press Start in the app to begin scanning.")
+            return
+        try:
+            self.start_scan(self.last_project)
+        except BaseException:
+            safe_call("switching the lasers and dots off", self._aim_off)
+            raise
+
+    def _aim_on(self) -> None:
+        """The lasers and dots to the levels a scan starts with (the scan profile of the default mode; each laser's
+        share applied by the control board, as for a scan), without changing what the next scan uses."""
+        levels = self._aim_levels()
+        with self._lock:
+            if not self._aim_allowed() or not self.devices.emitters_to(levels):  # (emitters_to says why it failed)
+                return
+            self._aim = (self.devices._conn, self._clock() + AIM_TIMEOUT_S)
+        pid = self._last_project_or_none()
+        project = safe_call("reading the project", lambda: self.projects.get(pid)) if pid is not None else None
+        calibrated = self.devices.calib is not None
+        if project is not None and calibrated:
+            self.notify("info", f"The lasers and dots are on: press the trigger again to start scanning in "
+                                f"“{project.get('name')}”, or hold it for 1 s to switch them off.")
+        elif calibrated:
+            self.notify("info", "The lasers and dots are on: the next press of the trigger switches them off; to scan, "
+                                "choose a project and press Start in the app.")
+        else:
+            self.notify("info", "The lasers and dots are on: the next press of the trigger switches them off; to scan, "
+                                "calibrate the scanner in Setup first.")
+
+    def _aim_check(self) -> None:
+        """Every pass of the events thread: the aim state ends when something else has the scanner (a scan, a
+        calibration, the self-test, another connection), and the aim light goes off after AIM_TIMEOUT_S."""
+        aim = self._aim
+        if aim is None:
+            return
+        if not self._aim_allowed() or self.devices._conn is not aim[0]:
+            self._aim = None
+            return
+        if self._clock() < aim[1]:
+            return
+        with self._lock:
+            if self._aim is not aim:
+                return
+            self._aim = None
+            if not self._aim_allowed() or self.devices._conn is not aim[0] or not self._lit():
+                return
+            self.devices.emitters_off()
+        self.notify("info", f"The lasers and dots switched off by themselves after {AIM_TIMEOUT_S / 60:g} minutes "
+                            "without a scan.")
 
     # ------------------------------------------------------------------ device operations
     def connect(self, source: str, recording: str | None = None, loop: bool | None = None) -> tuple[int, dict]:
@@ -433,6 +562,7 @@ class Studio:
 
     def disconnect(self) -> dict:
         with self._lock:
+            self._aim = None
             if self.session is not None and self.session.active:
                 self._stop_scan_locked("the scanner was disconnected")
             if self.calibration.active:
@@ -450,9 +580,11 @@ class Studio:
     def set_emitters(self, levels: dict) -> dict:
         """Set emitter levels now; during a scan they are also kept for the rest of it, and while
         paused they are only stored (the emitters stay off until Resume)."""
-        s = self.session
-        state = s.state if s is not None else "idle"
-        self.devices.set_emitters(levels, scanning=state in ("scanning", "paused"), apply=state != "paused")
+        with self._lock:
+            self._aim = None  # levels set by hand are never timed out: cleared before they go out
+            s = self.session
+            state = s.state if s is not None else "idle"
+            self.devices.set_emitters(levels, scanning=state in ("scanning", "paused"), apply=state != "paused")
         return self.devices.state()
 
     # ------------------------------------------------------------------ scanning
@@ -544,6 +676,7 @@ class Studio:
                 safe_call("removing the failed scan", lambda: self.projects.remove_scan(project_id, scan["id"]))
                 raise
             self.session = session
+            self._aim = None  # the scan has the lasers and dots now: no late switch-off
             self.last_project = project_id
             dev.attach(session)
             notes = []

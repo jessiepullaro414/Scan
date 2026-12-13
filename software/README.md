@@ -465,7 +465,9 @@ The two line lasers are **Class 3R**, and so is the dot laser of the laser + DOE
   Beware of specular reflections from chrome, glass and mirrors.
 * Use the **kill toggle** on the back cover whenever you are not scanning. Optional 650 nm safety
   glasses (OD 2+) are listed in [PARTS.md](../PARTS.md).
-* The software switches the emitters on only while scanning or recording, during the laser
+* The software switches the emitters on only while scanning or recording, when you set them on
+  the Device page or press the trigger to aim in the app (the trigger's light switches off by
+  itself after 2 minutes, and when a calibration or the self-test starts), during the laser
   calibration and check, for 1 s each in the self-test, and when you press `1`/`2`/`3`/`SPACE`
   in the preview. It switches them off at the end, on errors, on Ctrl-C and when the window
   closes. The firmware also switches them off 1.5 s after the PC stops talking to it.

@@ -176,12 +176,13 @@ def test_trigger_short_and_long_presses(tmp_path, sim_rec):
     st, _ = _studio(tmp_path, sim_rec, pico=sp)
     try:
         st.connect("camera")
+        _wait(lambda: (st.devices.launch_check() or {}).get("state") != "running", what="the start-up check")
         pid = st.projects.create("Trigger")["id"]
-        sp.press(0.08)  # no project used yet: only a hint
-        time.sleep(0.4)
+        sp.press(0.08)  # all off: the lasers and dots light to aim (X3), no scan
+        _wait(lambda: _last_emit(sp) == "EMIT 100 100 100", what="the aim light")
         assert st.session is None
         st.last_project = pid
-        sp.press(0.08)  # short: start in the last project
+        sp.press(0.08)  # short, lit: start in the last project
         _wait(lambda: st.session is not None and st.session.state == "scanning", what="trigger start")
         _wait(lambda: st.session.n_recorded > 5, what="frames")
         sp.press(0.08)  # short: pause

@@ -1194,6 +1194,7 @@ class CalibrationManager:
             if source == "camera" and kind in ("lasers", "check") and not dev.has_pico:
                 warn = ("No control board (Pico or ESP32): the line lasers cannot be switched on by the app. Switch them on "
                         "another way, or connect the control board and start again. Class 3R lasers: never look into the beams.")
+            st.end_aim()  # the trigger's aim light goes off before this step sets its own levels
             if source == "sim":
                 dev.set_sim_scene(f"calib_{kind}")
             s = None

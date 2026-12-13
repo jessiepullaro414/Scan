@@ -321,7 +321,7 @@ Remember that a camera calibration and the lasers and motion sensor calibrated a
 
 The last page says **Your scanner is ready**, or **Almost there** with **Some steps are still open**. It lists what is set up.
 
-**Scan your first object** creates a project called "My first scan" and opens the Scan page with a short guide. A mug or a coffee can is a good first object: point the scanner at it from about 250 mm, press the trigger (or Start), and move slowly all the way around. Continue in [scanning.md](scanning.md).
+**Scan your first object** creates a project called "My first scan" and opens the Scan page with a short guide. A mug or a coffee can is a good first object: point the scanner at it from about 250 mm (a short press of the trigger switches the lasers and dots on to aim), press **Start scan**, and move slowly all the way around. Continue in [scanning.md](scanning.md).
 
 ## The calibration status after connecting
 

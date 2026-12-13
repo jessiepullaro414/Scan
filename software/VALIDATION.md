@@ -9453,6 +9453,34 @@ its request; a job with progress and Cancel is not built.
 (5 before and after). The exe built from the same commit: 527 MB, starts in 2 s; its alignment, wall and hole
 checks give the same readings as Python.
 
+## The trigger lights the lasers first (FEATURE_PLAN X3, 2026-12-13)
+
+With no scan running, a short trigger press now lights the lasers and dots so the scanner can be aimed; the next
+press starts the scan (or switches them off and says why), a long press switches them off, and after 2 minutes
+they go off by themselves. Tested against the simulated control board and a fake camera, 17 tests in
+`tests/test_server_trigger_aim.py`, each new behaviour seen failing first: every `EMIT` the board receives is
+checked, the clock is the test's own (nothing sleeps for the 2 minutes). Covered: the scan started by the second
+press has the levels of a scan started with the button and the next scan's levels are untouched; a paused scan
+resumes and never lights; the switch-off never reaches a running or paused scan, levels set by hand, or another
+connection; disconnect, a lost control board and closing the app end it; the four-laser build sends the same
+per-laser command as a scan start; no control board or an all-0 profile: the old behaviour.
+
+An independent review found one serious fault, shown with a probe: lit by the trigger, the lasers stayed on
+through a cameras or motion-sensor calibration started afterwards (those steps set no levels of their own) and
+were never timed out. Mended: a calibration step and the self-test, also while it waits in the queue, switch the
+aim light off as they start, before their own levels (with a real `calibration.start`, the board gets `EMIT 0 0 0`
+for cameras and motion sensor, and `EMIT 0 0 0` then `EMIT 100 100 0` for the lasers step). Also mended: a
+switch-off that could land on a calibration's own levels, the 2-minute switch-off against levels just set by
+hand, a press during the start-up check, and a sentence that did not say the lasers had gone off.
+
+**Not done:** not tried on the real scanner or control board. The four-laser test compares the command with a
+scan start's, not the channel values with the brightness shares. The two races are tested by calling the handler
+at the wrong moment, not by a real timing race.
+
+Checked from a frozen copy on this PC: the trigger, device, setup, calibration and word tests (8 files), 204
+passed on the graphics-card path and 204 on the processor path, ruff clean, the guide check clean, no driver
+timeout (5 before and after).
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with
