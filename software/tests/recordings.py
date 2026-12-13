@@ -117,6 +117,10 @@ def _make(entry: Path, blob: str, fill: Callable[[Path], None]) -> None:
     fill(tmp)
     (tmp / "args.json").write_text(blob, encoding="utf-8")
     (tmp / "ok").write_text("", encoding="utf-8")
+    if entry.exists() and not (entry / "ok").is_file():
+        # an entry without ``ok`` is not whole: a cleanup of the temp folder deleted its files and left its
+        # folders (seen 2026-12-13: every recording then came out without frames.csv), or a run was killed
+        shutil.rmtree(entry, ignore_errors=True)
     try:
         tmp.replace(entry)
     except OSError:  # another run wrote it meanwhile

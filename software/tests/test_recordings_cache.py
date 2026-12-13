@@ -156,3 +156,28 @@ def test_results_and_other_recordings_are_cached_too(tmp_path, cache):
     assert _write_folder.calls == 2
     names = sorted(p.name for p in (cache / f"v{recordings.renderer_version()}").iterdir())
     assert sum(n.startswith("_views-") for n in names) == 2 and sum(n.startswith("_write_folder-") for n in names) == 2
+
+
+def test_an_entry_emptied_by_a_temp_cleanup_is_made_again(tmp_path, cache):
+    """A cleanup of the temp folder can delete an entry's files and leave its folders (seen 2026-12-13): the entry
+    has no ``ok`` then, and must be made again, not copied as it is (a recording without frames.csv)."""
+    _views.calls = _write_folder.calls = 0
+    first = recordings.cached_recording(tmp_path / "a", _write_folder, text="x", n=2)
+    want = files(first)
+    (entry,) = [p for p in (tmp_path / "cache").rglob("rec") if p.is_dir()]
+    for f in sorted(entry.parent.rglob("*"), reverse=True):  # what the cleanup leaves: the folders, no file
+        if f.is_file():
+            f.unlink()
+    again = recordings.cached_recording(tmp_path / "b", _write_folder, text="x", n=2)
+    assert files(again) == want
+    assert (entry.parent / "ok").is_file()  # and the entry is whole again
+    third = recordings.cached_recording(tmp_path / "c", _write_folder, text="x", n=2)
+    assert files(third) == want and recordings.cache_stats["hits"] == 1
+
+    # the same for a cached result
+    v1 = recordings.cached_result(_views, n=3, seed=1)
+    (pkl,) = list((tmp_path / "cache").rglob("result.pkl"))
+    for f in list(pkl.parent.iterdir()):
+        f.unlink()
+    v2 = recordings.cached_result(_views, n=3, seed=1)
+    assert repr(v2) == repr(v1) and (pkl.parent / "ok").is_file()
