@@ -113,6 +113,7 @@ IMU (LSM6DSOX): VIN ── 3V3 (pin 36)  GND ── GND  SDA ── GP4 (pin 6) 
   - VBUS → toggle → LED **+**; LED **−** → 8.2 Ω 3 W resistor → IRLB8721 drain; source → GND.
   - Gate → GP6 directly, plus a 10 kΩ pull-down from gate to GND.
   - The Pico's USB port then supplies ≈0.45 A in total.
+  - On the first real build this projector was too dim. A 3.9 Ω 5 W resistor and a faster lens make it brighter: see [Brighter LED projector](docs/BUILD.md#brighter-led-projector).
 - Solder the transistor circuits on a small perfboard scrap, or dead-bug them with heat-shrink, and tuck it inside the grip. The 8.2 Ω resistor gets warm (~1 W), so give it air.
 - Wires from the head to the grip run through the slot under the camera: camera USB, 1× +5 V, 3× laser returns, 4× IMU.
 - A 6 mm slit joins that slot to the head's back edge. With the back cover off, the wires slide out to the back one at a time, so the head can be swapped for a reprinted one without desoldering anything. The back cover has no bottom-centre screw because the slit runs there. `cable_slit = 0` in `scanner.scad` closes it again.

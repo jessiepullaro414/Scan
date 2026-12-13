@@ -72,6 +72,18 @@ Both options plug into the same Pico channel (GP6), and the software works with 
 
 Print the mask with `ohs printables` at 100 % on a 1200 dpi laser printer. You get 48 copies per sheet, so cut out the cleanest one.
 
+#### Brighter LED projector (recommended)
+
+On the first real build (2026-12) the projector with the parts above was too dim. These two swaps make it brighter, by an estimated 3 to 4 times together. Neither has been tried on hardware yet. Steps: [docs/BUILD.md](docs/BUILD.md#brighter-led-projector).
+
+| Part | Qty | Replaces | Buy here | Gain (estimate) |
+|---|---|---|---|---|
+| **3.9 Ω 5 W** resistor (LED current ≈ 600 mA) | 1 | the 8.2 Ω 3 W resistor | [Amazon search](https://www.amazon.com/s?k=3.9+ohm+5W+resistor) | about 1.7× |
+| Faster M12 lens, **4 mm F1.5** for 1/2.7" sensors, with a 650 nm IR-cut filter or none | 1 | the 3.6 mm lens | [Amazon B0H426LXK5](https://www.amazon.com/F1-5-Lens-Light-Surveillance-Accessory/dp/B0H426LXK5) | about 2× |
+
+- With the 3.9 Ω resistor the scanner draws about 0.7 A from the Pico's USB cable. That is more than a USB 2.0 port is rated for (0.5 A): use a USB 3 port (0.9 A) or a powered hub.
+- The lens listing's F-number and size are the seller's claims. The pattern gets about 10 % narrower (4 mm instead of 3.6 mm), and its corners may be darker.
+
 ## Optional
 
 | Part | Link | Status |

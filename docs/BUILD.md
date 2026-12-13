@@ -393,6 +393,28 @@ calibration check after the scanner has been through a hot day in the car.
 
 ---
 
+## Brighter LED projector
+
+On the first real build the projector was too dim with the standard parts. In order of effort:
+
+1. **Camera settings first, no parts.** Run `ohs preview` in a dim room and press **+** to lengthen
+   the exposure until the dots show clearly. Keep the value with `camera.exposure` in the config.
+   A longer exposure blurs fast hand movement, so move the scanner slowly.
+2. **Leave the diffusion film in.** Without it only the middle of the pattern is lit.
+3. **More current.** Replace the 8.2 Ω resistor with **3.9 Ω 5 W**. The LED then gets about 600 mA
+   of its 700 mA rating (about 1.7 times the light). The resistor gives off about 1.4 W, so stand
+   it clear of the plastic, and the heatsink must be on the LED. The scanner now draws about
+   0.7 A: plug the Pico into a USB 3 port or a powered hub.
+4. **A faster lens.** Swap the 3.6 mm lens for a **4 mm F1.5** M12 lens
+   ([PARTS.md](../PARTS.md#brighter-led-projector-recommended)), about twice the light. Refocus as
+   in step 14. If it cannot reach focus in the 10 mm holder, use another height from the holder
+   kit and set `holder_h` to match.
+
+Steps 3 and 4 are estimates and have not been tried on hardware. Pulsing the LED harder does not
+help: the LED is on continuously during a scan. A dot laser (option A) is much brighter still.
+
+---
+
 ## Variants
 
 | You have | What changes | Where it is described |
