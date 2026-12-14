@@ -234,10 +234,16 @@ The laser calibration finds where each laser line lies, so its points can be mea
 
 With the 4-laser build (see [settings.md](settings.md#line-lasers)) every view needs all four lines on the margin. Two lasers draw lines in the same direction: the app counts them during capture and tells them apart after this calibration. The side panel may say that two lines run into each other at a certain distance; if one goes missing there, hold the board a little nearer or farther.
 
+The app sets the laser brightness by itself during this step. When the lines are overexposed (wide bright bands), it dims the lasers, and it brightens them again if they get too faint, never above their usual level. A notice says so once, for example **Laser brightness set to 12 % for this step so the lines are not overexposed.** The brightness it sets holds for the rest of this step, and nothing is saved. If the control board switches the lasers off by itself, or you change their levels during the step, the app stops setting the brightness for the rest of the step. (To keep the lasers at their usual level, set `[emitters] auto_level = false` in the configuration file.)
+
 If no view is taken, the app may name the cause instead of the margin:
 
 - **2 vertical laser lines are in view, but the app is set up for 1**: your scanner has more lasers than the setting says. If it has four line lasers, set **Line lasers** to **Four** in [Settings](settings.md#line-lasers), then start this step again.
-- **The vertical laser line is too wide to measure: too bright or out of focus**: the app needs a thin line. Cancel this step, lower the laser's **Brightness** in [Settings](settings.md#line-lasers) (it cannot change during a calibration), then start the step again. If the line stays wide, focus the laser: turn its focus ring until its line on a wall 25 cm away is thinnest (build guide, step 14).
+- **The vertical laser line is too wide to measure: out of focus**: the line stays wide even at the lowest brightness, or it is wide without being overexposed. Focus the laser: turn its focus ring until its line on a wall 25 cm away is thinnest (build guide, step 14).
+- **The laser lines are too faint against the paper: there is too much light on the board**: the lasers are at their full level and the paper is nearly white in the picture, so the lines cannot stand out. Dim the room lights or shade the board.
+- With `auto_level = false`, a wide line is **too wide to measure: too bright or out of focus**. Cancel this step, lower the laser's **Brightness** in [Settings](settings.md#line-lasers) (4-laser build; it cannot change during a calibration), then start the step again. If the line stays wide, focus the laser as above.
+
+A view can also be taken with the warning **More laser lines are in view than the app is set up for**: your scanner lights four lines but **Line lasers** is set to **Two**. If it has four line lasers, set **Line lasers** to **Four** in [Settings](settings.md#line-lasers) and take the views again.
 
 ## Step 6: Motion sensor (IMU)
 

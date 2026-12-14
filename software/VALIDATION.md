@@ -9565,6 +9565,51 @@ advised more room light; on the real scanner more light made the lines fainter a
 
 Checked from a frozen copy on this PC: the guide, calibration, laser and word tests (5 files), 174 passed on the graphics-card path and 174 on the processor path, ruff clean, the guide check clean, no driver timeout (5 before and after). Not yet tried on the real scanner with the new sentences.
 
+## The laser step sets the laser brightness itself (FEATURE_PLAN X4b, 2026-12-13)
+
+On the owner's scanner no brightness the owner tried let the laser step take a view: in a dim room at 100 % the
+camera's automatic exposure ran long and the lines were saturated bands of 20 to 24 px on the white paper; with the
+room lights on at 75 % the paper sat near white and the lines were faint and broken on it.
+
+Now, in the lasers and check steps with a control board (`emitters.auto_level`, on), the session measures each
+family of lines on the frames the guide already looks at (the closer look of X4, at most 3 times a second): the
+saturated plateau across the line, the line's peak above the page, the page's own level. Only when it is not fine
+it acts: plateau wider than the extractor takes (7 px) -> level x0.6; a family that misses the margin with no line
+30 DN above the page -> level x1.5, never above the step's profile level, floor 2 %, whole percent. A bracket stops
+hunting (an up step stays below the lowest level that was too bright; within 8 % it holds). It waits 0.5 s after a
+change, never changes during a capture or while the lasers take turns, and a frame still lit at the old level is not
+captured. Nothing is saved; cancel and solve switch the emitters off as before. One notice on the first change. At
+the ceiling with the paper at 230 DN or more it says there is too much light on the board. Each view records the
+level it was lit at (`laser_level`).
+
+**Reviews (two, independent, before anything ran on the real scanner).** The first proved that the controller would
+relight lasers the control board had switched off by itself (dark frames read as "too faint"): now it acts only
+while the board's own levels are the ones the session sent, and after a stop by the board or a change by hand it
+sends nothing more for the rest of the step. It also found a check-then-send race against the solve's switch-off, a
+manual capture racing a level change, an unanswered EMIT leaving the levels unsure (now: no capture, one re-send
+after 5 s, doubling to 30 s, no notice), a missing exception guard, and two misleading sentences; all mended with
+tests. The second proved a deadlock in the lock the first fix added (`solve()` took the session's lock, then the
+Studio's; cancel and a lost device took them the other way round: the app would freeze with the lasers on); the
+order is now Studio's lock first everywhere, with a test that runs Finish against cancel and against a lost device.
+The same reviewer then read the corrected code and judged it safe to run on the real scanner.
+
+Measured on the simulated 1280x800 view (detect, controller and reason; median): a good view 28.7 ms before, 29.4 ms
+after; a failing view 50 to 63 ms before, 29 ms after (the closer look is throttled now). In the session test the
+levels go 100 -> 60 -> 36 -> 22 -> 13 % and settle; the real overexposed picture of the owner's scanner reads "too
+bright". Tests: `tests/test_calib_auto_level.py` (15) and `tests/test_calib_auto_level_review.py` (19).
+
+Also in this piece: with fewer than four lasers set up, a view captured with more lines of one direction in view
+than set up carries a warning (it is not refused); the too-wide sentence says "out of focus" once the brightness is
+at its floor; `devices.emitters_to` has a `quiet` keyword (default: as before).
+
+**Not done, not verified:** not yet tried on the real scanner (the camera's own automatic exposure may react to a
+level change; the 0.5 s wait should absorb it, untested). A line that is merely off the margin also reads as
+faint: the level then climbs back toward the profile level, bounded by it. Scanning has the same exposure problem
+and is not touched. An entry of the tests' recording cache emptied by a temp cleanup is made again
+(`tests/recordings.py`, found during this work).
+
+Checked from a frozen copy on this PC: the brightness, guide, calibration, laser, word, config, device, trigger and cache tests (11 files), 265 passed on the graphics-card path and 265 on the processor path, ruff clean, the guide check clean, the app's own tests and type check clean, no driver timeout (5 before and after).
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

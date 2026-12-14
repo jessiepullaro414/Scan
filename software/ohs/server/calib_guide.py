@@ -58,12 +58,27 @@ before the margin sentences: more lines of a family in view than configured (sai
 than four lasers set up, whose fix is Settings > Line lasers > Four), then lines too wide to measure
 (wider than the extractor's widest measurable profile, 16 px at 1280 px width: too bright, the
 usual cause with the camera's automatic exposure, or out of focus). A line that crosses no black
-square, or is wider than a square, is not seen: then only the old sentence is said.
+square, or is wider than a square, is not seen: then only the old sentence is said. The closer
+look runs at most about 3 times a second (:data:`CLOSER_LOOK_S`); the frames in between reuse
+its answer, which is dropped when a frame is good or the board is lost.
+
+**The laser brightness** (lasers / check with a control board; config ``emitters.auto_level``).
+The closer look also measures, per family (``Detection.exposure``): the widest saturated plateau
+across a line (on the black squares, and on the blank page along each line found), the faintest
+line's peak above the page there, and the page's brightness around the board.
+:func:`exposure_verdicts` calls a family ``bright`` when a plateau is wider than the extractor
+takes (:data:`PLATEAU_PX`), ``faint`` when a line misses the margin and none stands
+:data:`FAINT_DN` above the page. :class:`LevelController` steps the family's level down or up,
+only then (the session sends it, in ``ohs.server.calibration``). While it does
+(``Detection.auto_level``), a saturated line is not said until the level is at its floor, a wide
+line it cannot fix is said to be out of focus (the hint: focus it), and a faint line at the
+profile's level on a page brighter than :data:`PAPER_FULL_DN` is said to be too much light.
 """
 from __future__ import annotations
 
 import logging
 import math
+import time
 from dataclasses import dataclass, field
 from typing import Any, Sequence
 
@@ -111,6 +126,20 @@ FOCUS_HINT = "turn its focus ring until its line on a wall 25 cm away is thinnes
 BRIGHTNESS_STEPS = ("cancel this step, lower it in Settings > Line lasers > Brightness, then start this step again "
                     "(the brightness cannot change during a calibration).")
 TOO_WIDE_HINT = f"Lower the lasers' brightness: {BRIGHTNESS_STEPS} If a line stays wide, focus its laser: {FOCUS_HINT}"
+# the laser step sets the laser brightness by itself (module docstring, "The laser brightness")
+CLOSER_LOOK_S = 0.33  # the closer look runs at most about 3 times a second; its last answer is reused in between
+SAT_DN = 240.0  # a pixel this bright is saturated (the real camera's lines clip at about 245-252 DN)
+PLATEAU_PX = 7.0  # px at 1280 px width: the widest saturated plateau the extractor takes (LaserParams.ridge_sigma)
+FAINT_DN = 30.0  # a line less than this above the paper is faint (the extractor needs 20 DN, min_contrast)
+PAPER_FULL_DN = 230.0  # paper this bright leaves a laser line no room above it
+LEVEL_FLOOR = 2.0  # percent
+LEVEL_DOWN = 0.6  # a saturated line: the level times this
+LEVEL_UP = 1.5  # a faint line: the level times this (never past the profile's level, nor where it was too bright)
+LEVEL_SETTLE_S = 0.5  # no new change until this long after the last one
+LEVEL_STILL = 1.08  # the levels where a line was too bright and too faint this close: the level stays
+TOO_MUCH_LIGHT = "the laser lines are too faint against the paper: there is too much light on the board"
+TOO_MUCH_LIGHT_HINT = "Dim the room lights or shade the board."
+FOCUS_ONLY_HINT = f"Focus the laser: {FOCUS_HINT}"
 
 
 def finish_label(kind: str) -> str:
@@ -176,6 +205,10 @@ class Detection:
     # the closer look, only when a line misses the margin (None: not looked, or nothing found)
     crowded: dict | None = None  # {family: lines in view} where more than the configured lasers
     too_wide: dict | None = None  # {family: (lines, width in px at 1280 px width)} lines too wide to measure
+    # {"index": frame, "paper": DN or None, family: {"plateau_px": px at 1280, "contrast": DN or None}}
+    exposure: dict | None = None
+    # set by the session while it sets the laser brightness: {family: {"level", "floor", "ceiling"}}
+    auto_level: dict | None = None
 
     @property
     def common(self) -> int:
@@ -246,6 +279,7 @@ class BoardDetector:
             # LaserParams.ridge_sigma)
             self._wide_px = 2.0 * (int(self._lp.window) - 1)
             self._black = _black_squares(spec)
+            self._look: tuple | None = None  # (monotonic time, crowded, too_wide, exposure) of the last closer look
             try:
                 self._layout = charuco_page_layout(spec, paper)
             except ValueError as e:  # the board does not fit the paper: count on the board margin instead
@@ -320,11 +354,20 @@ class BoardDetector:
                         d.line_points[m] = n
                         d.lines_found[fam] = [n]
                 if line_problems(d):  # only then: a good view costs nothing more
-                    try:
-                        self._look_closer(d, left, lines, K)
-                    except Exception:  # words only: the old sentence is still right
-                        log.exception("the closer look at the laser lines failed")
+                    now = time.monotonic()
+                    look = self._look
+                    if look is not None and now - look[0] < CLOSER_LOOK_S:  # its last answer, at most ~3 looks a second
+                        d.crowded, d.too_wide, d.exposure = look[1], look[2], look[3]
+                    else:
+                        try:
+                            self._look_closer(d, left, lines, K)
+                        except Exception:  # words only: the old sentence is still right
+                            log.exception("the closer look at the laser lines failed")
+                        self._look = (now, d.crowded, d.too_wide, d.exposure)
+                else:
+                    self._look = None
             else:
+                self._look = None
                 for members in self._fams.values():
                     if len(members) > 1 and not self._sheets.get(_family(members[0])):
                         for m in members:
@@ -382,14 +425,120 @@ class BoardDetector:
         Hi = np.linalg.inv(Hb)
         crowded: dict[str, int] = {}
         wide: dict[str, tuple[int, float]] = {}
+        lines_of: dict[str, list] = {}
         for fam, members in self._fams.items():
-            found = self._lit_lines(img, Hi, ink[0], lit_level, fam == "vertical")
+            found = lines_of[fam] = self._lit_lines(img, Hi, ink[0], lit_level, fam == "vertical")
             if len(found) > len(members) and len(self.names) < 4:  # only the fix "set Four" is said
                 crowded[fam] = len(found)
-            too = [wd for wd in found if wd > self._wide_px]
+            too = [ln["width"] for ln in found if ln["width"] > self._wide_px]
             if too:
                 wide[fam] = (len(too), float(np.median(too)) * 1280.0 / w)
-        d.crowded, d.too_wide = crowded or None, wide or None
+        d.crowded, d.too_wide = crowded or None, wide or None  # first: a fault below cannot lose them
+        try:
+            exposure: dict[str, Any] = {"index": int(d.index), "paper": self._paper_level(img, Hb)}
+            for fam, found in lines_of.items():
+                exposure[fam] = self._exposure(img, Hi, found, fam == "vertical")
+            d.exposure = exposure
+        except Exception:  # no measurement: the session leaves the brightness as it is
+            log.exception("measuring the laser lines' exposure failed")
+
+    def forget(self) -> None:
+        """Drop the last closer look's answer (the laser brightness changed)."""
+        self._look = None
+
+    def crowded_lines(self, d: Detection) -> dict | None:
+        """``{family: lines in view}`` where a captured view shows more lines of a family than set up
+        (with fewer than four lasers set up); one closer look at that frame (no cached answer)."""
+        if self.kind not in ("lasers", "check") or len(self.names) >= 4 or d.T_cb is None:
+            return None
+        if d.exposure is not None:  # looked at already
+            return d.crowded
+        img = np.asarray(d.left)
+        if img.ndim != 2 or img.dtype != np.uint8:
+            return None
+        R, t = d.T_cb[:3, :3], d.T_cb[:3, 3]
+        Hb = np.asarray(self._rect.K, np.float64) @ np.column_stack([R[:, 0], R[:, 1], t])
+        ink = self._ink_level(img, Hb)
+        if ink is None:
+            return None
+        lit_level = ink[0] + max(LIT_MIN_DN, 6.0 * ink[1])
+        Hi = np.linalg.inv(Hb)
+        out = {}
+        for fam, members in self._fams.items():
+            n = len(self._lit_lines(img, Hi, ink[0], lit_level, fam == "vertical"))
+            if n > len(members):
+                out[fam] = n
+        return out or None
+
+    def _paper_level(self, img: np.ndarray, Hb: np.ndarray) -> float | None:
+        """The median picture value on the blank page around the board (7 mm out), or None."""
+        h, w = img.shape
+        bw, bh = (float(v) for v in self.spec.size_mm)
+        off = 7.0
+        s = np.linspace(0.0, 1.0, 24)
+        xy = np.concatenate([np.column_stack([s * bw, np.full_like(s, -off)]),
+                             np.column_stack([s * bw, np.full_like(s, bh + off)]),
+                             np.column_stack([np.full_like(s, -off), s * bh]),
+                             np.column_stack([np.full_like(s, bw + off), s * bh])])
+        if self._layout is not None:
+            x0, x1, y0, y1 = self._layout.paper_bounds_mm
+            xy = xy[(xy[:, 0] > x0 + 2) & (xy[:, 0] < x1 - 2) & (xy[:, 1] > y0 + 2) & (xy[:, 1] < y1 - 2)]
+        uv = _homog(Hb, xy)
+        ok = np.isfinite(uv).all(axis=1)
+        ok[ok] = (uv[ok, 0] >= 0) & (uv[ok, 0] <= w - 1) & (uv[ok, 1] >= 0) & (uv[ok, 1] <= h - 1)
+        if ok.sum() < 6:
+            return None
+        return float(np.median(img[np.rint(uv[ok, 1]).astype(int), np.rint(uv[ok, 0]).astype(int)]))
+
+    def _exposure(self, img: np.ndarray, Hi: np.ndarray, found: list[dict], vertical: bool) -> dict:
+        """One family's ``{"plateau_px", "contrast"}``: its widest saturated plateau across a line
+        (px at 1280 px width; on the black squares and on the blank page along each line found),
+        and its faintest line's peak above the page there (DN, None when not measured)."""
+        pic = img if vertical else img.T
+        hh, ww = pic.shape
+        scale = float(img.shape[1]) / 1280.0
+        plateau, contrast = 0.0, []
+        bw, bh = (float(v) for v in self.spec.size_mm)
+        if self._layout is not None:
+            x0, x1, y0, y1 = self._layout.paper_bounds_mm
+            x0, x1, y0, y1 = x0 + 3.0, x1 - 3.0, y0 + 3.0, y1 - 3.0
+        else:
+            x0, x1, y0, y1 = -10.0, bw + 10.0, -10.0, bh + 10.0
+        W = int(math.ceil(self._wide_px)) + 3
+        k = np.arange(-W, W + 1)
+        for ln in found:
+            plateau = max(plateau, ln["plateau"])
+            t = np.arange(0, hh, max(1, int(round(4 * scale))), dtype=np.float64)
+            c = ln["a"] * t + ln["b"]
+            uv = np.column_stack([c, t]) if vertical else np.column_stack([t, c])
+            xy = _homog(Hi, uv)
+            ok = np.isfinite(xy).all(axis=1) & (c - W >= 0) & (c + W <= ww - 1)
+            p = xy[ok]
+            on_board = (p[:, 0] > -3.0) & (p[:, 0] < bw + 3.0) & (p[:, 1] > -3.0) & (p[:, 1] < bh + 3.0)
+            ok[ok] = (p[:, 0] > x0) & (p[:, 0] < x1) & (p[:, 1] > y0) & (p[:, 1] < y1) & ~on_board
+            if ok.sum() < 3:
+                continue
+            prof = pic[t[ok].astype(int)[:, None], np.rint(c[ok]).astype(int)[:, None] + k[None, :]].astype(np.float64)
+            bg = np.median(np.concatenate([prof[:, :3], prof[:, -3:]], axis=1), axis=1)
+            mid = prof[:, W // 2: 2 * W + 1 - W // 2]
+            contrast.append(float(np.median(mid.max(axis=1) - bg)))
+            runs = []
+            for row, b in zip(prof, bg):
+                if b >= SAT_DN - 20.0:  # a page this bright has no plateau of its own to tell
+                    continue
+                j = int(np.argmax(row))
+                if row[j] < SAT_DN:
+                    runs.append(0)
+                    continue
+                lo, hi = j, j
+                while lo > 0 and row[lo - 1] >= SAT_DN:
+                    lo -= 1
+                while hi < len(row) - 1 and row[hi + 1] >= SAT_DN:
+                    hi += 1
+                runs.append(hi - lo + 1)
+            if runs:
+                plateau = max(plateau, float(np.median(runs)) / math.sqrt(1.0 + ln["a"] ** 2) / scale)
+        return {"plateau_px": round(plateau, 1), "contrast": round(min(contrast), 1) if contrast else None}
 
     def _ink_level(self, img: np.ndarray, Hb: np.ndarray) -> tuple[float, float] | None:
         """``(median, robust std)`` of the picture on the black squares in view, or None (too few)."""
@@ -407,8 +556,10 @@ class BoardDetector:
         return med, 1.4826 * float(np.median(np.abs(v - med)))
 
     def _lit_lines(self, img: np.ndarray, Hi: np.ndarray, ink: float, lit_level: float,
-                   vertical: bool) -> list[float]:
-        """The laser lines of one family that cross the black squares: their widths (px across the line).
+                   vertical: bool) -> list[dict]:
+        """The laser lines of one family that cross the black squares: per line ``{"width"}`` (px
+        across the line), ``{"plateau"}`` (its saturated pixels across the line, px at 1280 px width)
+        and ``c = a t + b`` (``"a"``, ``"b"``: its place, t along the rows of the picture searched).
 
         Only the black ink is looked at: a laser line lights it, while white squares, markers and
         the white margin are never there, so a picture without a laser gives nothing. Every few
@@ -465,7 +616,7 @@ class BoardDetector:
                 cs_.append(s_[k])
                 ce_.append(s_[k + 1])
                 sq_.append(sq[r_[k], s_[k]])
-        t_l, c_l, w_l, sq_l = [], [], [], []
+        t_l, c_l, w_l, sq_l, p_l = [], [], [], [], []
         for r, a, b, q in zip(tt_, cs_, ce_, sq_):
             s = P[r, a:b]
             free = np.ones(len(s), bool)  # not part of a run found already, nor next to one
@@ -488,6 +639,7 @@ class BoardDetector:
                 c_l.append(a + 0.5 * (lo + hi))
                 w_l.append(hi - lo + 1)
                 sq_l.append(q)
+                p_l.append(int((s[lo:hi + 1] >= SAT_DN).sum()))
                 # a second line must stand apart: dark (below the ink-to-lit middle) between the two
                 dark = s < 0.5 * (ink + lit_level)
                 lo2, hi2 = lo, hi
@@ -502,7 +654,8 @@ class BoardDetector:
         c = np.asarray(c_l, np.float64)
         width = np.asarray(w_l, np.float64)
         squares = np.asarray(sq_l, np.int64)
-        out: list[float] = []
+        sat = np.asarray(p_l, np.float64)
+        out: list[dict] = []
         left = np.ones(len(t), bool)
         tol = 3.0 * max(scale, 0.5)
         for _ in range(6):  # a few lines at most; the one with the most runs first
@@ -523,9 +676,14 @@ class BoardDetector:
             if best is None or len(best[1]) < 6 or len(set(squares[best[1]].tolist())) < LIT_SQUARES:
                 break
             a, inl = best
-            a = float(np.polyfit(t[inl], c[inl], 1)[0]) if np.ptp(t[inl]) > 0 else a
+            if np.ptp(t[inl]) > 0:
+                a, b = (float(v) for v in np.polyfit(t[inl], c[inl], 1))
+            else:
+                b = float(np.median(c[inl] - a * t[inl]))
             left[inl] = False
-            out.append(float(np.median(width[inl])) / math.sqrt(1.0 + a * a))
+            across = 1.0 / math.sqrt(1.0 + a * a)
+            out.append({"width": float(np.median(width[inl])) * across, "a": a, "b": b + c0,
+                        "plateau": float(np.median(sat[inl])) * across / scale})  # px at 1280 px width
         return out
 
     def _margin_mask(self, uv: np.ndarray, T: np.ndarray, K: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -740,15 +898,147 @@ def _wide_subject(fam: str, n: int, members: list[str]) -> str:
 
 
 def _cause_problems(d: Detection, names: tuple) -> list[str]:
-    """The causes the closer look found (``crowded``, then ``too_wide``), in plain words."""
+    """The causes the closer look found (``crowded``, then ``too_wide``, then too much light), in
+    plain words. While the session sets the laser brightness (``d.auto_level``), a saturated line
+    is not said until the brightness is at its lowest, a wide line it cannot fix is said to be out
+    of focus, and too much light is said at the profile's level (module docstring)."""
     fams = families(names)
     out = [f"{n} {fam} laser lines are in view, but the app is set up for {len(fams.get(fam, []))}"
            for fam, n in (d.crowded or {}).items()]
+    auto = d.auto_level
+    verdicts = exposure_verdicts(d) if auto is not None else {}
     for fam, (n, px) in (d.too_wide or {}).items():
-        out.append(f"{_wide_subject(fam, int(n), fams.get(fam, [fam]))} {'are' if n > 1 else 'is'} too wide to measure: "
-                   f"too bright or out of focus (about {max(5, int(5 * round(float(px) / 5.0)))} px; the app needs a "
-                   "thin line)")
+        subject = f"{_wide_subject(fam, int(n), fams.get(fam, [fam]))} {'are' if n > 1 else 'is'} too wide to measure"
+        size = f"(about {max(5, int(5 * round(float(px) / 5.0)))} px; the app needs a thin line)"
+        if auto is None:
+            out.append(f"{subject}: too bright or out of focus {size}")
+        elif verdicts.get(fam) != "bright" or (auto.get(fam) or {}).get("floor"):
+            out.append(f"{subject}: out of focus {size}")
+    if auto is not None and _too_much_light(d, verdicts):
+        out.append(TOO_MUCH_LIGHT)
     return out
+
+
+def _family_misses(d: Detection) -> dict[str, bool]:
+    """Per family: does a line of it miss the margin (as :func:`line_problems` counts)?"""
+    names = tuple(d.names or STANDARD_LINES)
+    pts = d.line_points or {}
+    out = {}
+    for fam, members in families(names).items():
+        if len(members) == 1 or all(pts.get(m) is not None for m in members):
+            out[fam] = any((int(pts[m]) if pts.get(m) is not None else int((d.margin or {}).get(fam, 0))) < LINE_MIN_POINTS
+                           for m in members)
+        else:
+            out[fam] = sum(c >= LINE_MIN_POINTS for c in (d.lines_found or {}).get(fam, [])) < len(members)
+    return out
+
+
+def exposure_verdicts(d: Detection | None) -> dict[str, str]:
+    """Per family: ``"bright"`` (a saturated plateau wider than the extractor takes), ``"faint"``
+    (a line misses the margin and none of the family's lines stands :data:`FAINT_DN` above the page
+    there) or ``"fine"``. Only frames the closer look measured say anything (``d.exposure``): a
+    good view, a frame without the board or without the lasers set up is all "fine"."""
+    names = tuple((d.names if d is not None else None) or STANDARD_LINES)
+    out = dict.fromkeys(families(names), "fine")
+    e = d.exposure if d is not None else None
+    if not e or d.T_cb is None:
+        return out
+    misses = _family_misses(d)
+    for fam in out:
+        m = e.get(fam) or {}
+        if float(m.get("plateau_px") or 0.0) > PLATEAU_PX:
+            out[fam] = "bright"
+        elif misses.get(fam) and fam not in (d.crowded or {}) and (m.get("contrast") is None or m["contrast"] < FAINT_DN):
+            out[fam] = "faint"
+    return out
+
+
+def _too_much_light(d: Detection, verdicts: dict) -> bool:
+    paper = (d.exposure or {}).get("paper")
+    if paper is None or paper < PAPER_FULL_DN:
+        return False
+    return any(v == "faint" and (d.auto_level.get(fam) or {}).get("ceiling") and fam not in (d.too_wide or {})
+               for fam, v in verdicts.items())
+
+
+class LevelController:
+    """The two laser families' levels during a laser step (module docstring, "The laser brightness").
+
+    ``update(verdicts, t)`` (:func:`exposure_verdicts`, frame time) changes a family's level only when
+    it is not fine: a saturated line goes down (times :data:`LEVEL_DOWN`, not below the floor), a
+    faint one up (times :data:`LEVEL_UP`, never past its ceiling, the profile's level). Each family
+    remembers the lowest level where it was too bright and the highest where it was too faint, and
+    a step up stays below the first (the geometric middle); when the two are within
+    :data:`LEVEL_STILL` the level stays, so noise cannot make it hunt. A family too bright at a level
+    where it was too faint before (or the other way round) forgets that bound: the scene changed.
+    Nothing changes within :data:`LEVEL_SETTLE_S` of the last change, while ``frozen`` (a view is
+    being captured), and without the board (``board=False``) a level only goes down."""
+
+    def __init__(self, ceiling: dict, start: dict | None = None, floor: float = LEVEL_FLOOR) -> None:
+        self.ceiling = {f: float(v) for f, v in ceiling.items()}
+        self.floor = {f: min(float(floor), c) for f, c in self.ceiling.items()}
+        start = start or {}
+        self.levels = {f: min(c, max(self.floor[f], float(start.get(f, c)))) for f, c in self.ceiling.items()}
+        self._start = dict(self.levels)
+        self._hi = dict.fromkeys(self.ceiling, math.inf)  # the lowest level seen too bright
+        self._lo = dict.fromkeys(self.ceiling, 0.0)  # the highest level seen too faint
+        self._t: float | None = None
+        self.direction: str | None = None  # the first change: "down" or "up"
+
+    @property
+    def changed(self) -> bool:
+        return any(abs(self.levels[f] - self._start[f]) > 1e-9 for f in self.levels)
+
+    def at_floor(self, fam: str) -> bool:
+        return self.levels[fam] <= self.floor[fam] + 1e-9
+
+    def at_ceiling(self, fam: str) -> bool:
+        return self.levels[fam] >= self.ceiling[fam] - 1e-9
+
+    def state(self) -> dict:
+        """``{family: {"level", "floor", "ceiling"}}`` (``Detection.auto_level``)."""
+        return {f: {"level": round(v, 1), "floor": self.at_floor(f), "ceiling": self.at_ceiling(f)}
+                for f, v in self.levels.items()}
+
+    def update(self, verdicts: dict, t: float, board: bool = True, frozen: bool = False) -> dict | None:
+        """The new levels when one changed, else None."""
+        if frozen or (self._t is not None and t - self._t < LEVEL_SETTLE_S):
+            return None
+        new = dict(self.levels)
+        for fam, v in verdicts.items():
+            if fam not in new:
+                continue
+            lv, lo, hi = new[fam], self._lo[fam], self._hi[fam]
+            # whole percent: the control board takes no finer levels (ohs.devices.pico.set_emitters)
+            if v == "bright":
+                hi = self._hi[fam] = min(hi, lv)
+                if lo >= lv * (1.0 - 1e-9):
+                    lo = self._lo[fam] = 0.0
+                x = lv * LEVEL_DOWN if lo <= 0.0 else (lo if lv / lo < LEVEL_STILL else math.sqrt(lo * lv))
+                x = min(float(math.floor(x + 0.5)), math.ceil(lv) - 1.0)  # down at least a whole percent
+                new[fam] = min(lv, max(self.floor[fam], x))
+            elif v == "faint" and board:
+                lo = self._lo[fam] = max(lo, lv)
+                if hi <= lv * (1.0 + 1e-9):
+                    hi = self._hi[fam] = math.inf
+                x = lv * LEVEL_UP
+                if hi < math.inf:
+                    x = lv if hi / lv < LEVEL_STILL else min(x, math.sqrt(lv * hi))
+                x = float(math.floor(x + 0.5))
+                if x >= hi:  # never back to where it was too bright
+                    x = math.ceil(hi) - 1.0
+                new[fam] = min(self.ceiling[fam], max(lv, x))
+        if all(abs(new[f] - self.levels[f]) <= 1e-9 for f in new):
+            return None
+        if self.direction is None:
+            self.direction = "down" if any(new[f] < self.levels[f] for f in new) else "up"
+        self.levels = new
+        self._t = float(t)
+        return dict(new)
+
+    def set(self, levels: dict) -> None:
+        """Back to ``levels`` (the control board did not take the new ones)."""
+        self.levels = {f: float(levels.get(f, v)) for f, v in self.levels.items()}
 
 
 def usable_reason(d: Detection | None) -> str | None:
@@ -948,8 +1238,14 @@ def _line_hint(d: Detection) -> dict | None:
     pts = d.line_points or {}
     if d.crowded:
         return _hint(TOO_MANY_HINT)
+    auto = d.auto_level
+    verdicts = exposure_verdicts(d) if auto is not None else {}
     for fam, (n, _px) in (d.too_wide or {}).items():
         members = families(names).get(fam, [fam])
+        if auto is not None:  # the brightness is the session's: only the focus is left to do
+            if verdicts.get(fam) == "bright" and not (auto.get(fam) or {}).get("floor"):
+                continue
+            return _hint(f"Focus {'each' if n > 1 else 'the'} laser: {FOCUS_HINT}")
         if n > 1:
             who = f"the {fam} lasers"
         elif len(members) == 1:
@@ -958,6 +1254,8 @@ def _line_hint(d: Detection) -> dict | None:
             who = f"the {fam} laser with the wide line"
         return _hint(f"Lower the brightness of {who}: {BRIGHTNESS_STEPS} If the line{'s stay' if n > 1 else ' stays'} "
                      f"wide, focus {'each' if n > 1 else 'the'} laser: {FOCUS_HINT}")
+    if auto is not None and _too_much_light(d, verdicts):
+        return _hint(TOO_MUCH_LIGHT_HINT)
     for fam, members in families(names).items():
         where = _MARGIN_WHERE[fam]
         if len(members) == 1 or all(pts.get(m) is not None for m in members):

@@ -145,6 +145,8 @@ class AppConfig:
 class EmitterConfig:
     markers_dot_level: float = 25.0
     profiles: dict[str, tuple[float, float, float]] = field(default_factory=lambda: dict(DEFAULT_PROFILES))
+    # the laser / check calibration step dims the lasers when the lines are overexposed (ohs.server.calibration)
+    auto_level: bool = True
 
     def levels(self, profile: str) -> tuple[float, float, float]:
         """Levels of a profile, or :class:`ConfigError` naming the known profiles."""
@@ -593,6 +595,12 @@ _KEY_DOCS = {
         "Advanced: heartbeat period while an emitter is on (the firmware switches emitters off\n"
         "1.5 s after the last host line), clock re-sync period, TIME round trips per sync,\n"
         "reply timeout and the clock-drift prior."
+    ),
+    "emitters.auto_level": (
+        "true: during the app's laser calibration and calibration check, the app lowers the line\n"
+        "lasers' brightness while the lines are overexposed (too wide to measure), and raises it again\n"
+        "when they get too faint, never above the step's profile level (lasers / check). Only for that\n"
+        "step: nothing is saved. false: the lasers stay at the profile level."
     ),
     "emitters.markers_dot_level": (
         "Dot projector level during LIVE marker-mode scans. AprilTags are not detected at the\n"

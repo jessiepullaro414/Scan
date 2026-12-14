@@ -117,7 +117,9 @@ _REASON_HINTS = (
     ("both cameras", "Hold the whole board in front of both cameras, 200–500 mm away."),
     ("not found", "Show the whole board to the camera and avoid reflections on it."),
     ("in view, but the app is set up for", guide.TOO_MANY_HINT),
+    ("too wide to measure: out of focus", guide.FOCUS_ONLY_HINT),
     ("too wide to measure", guide.TOO_WIDE_HINT),
+    ("too faint against the paper", guide.TOO_MUCH_LIGHT_HINT),
     ("margin", "Move or turn the board so the line crosses the blank paper around the pattern."),
     ("no camera image", "Wait a moment for the camera, then try again."),
 )
@@ -146,6 +148,31 @@ def _busy_words(busy: Any) -> str:
 
 def _reason_hint(reason: str) -> str:
     return next((h for k, h in _REASON_HINTS if k in reason), "Move the board to a new place and try again.")
+
+
+_NOW = object()  # _store: the session's laser level now
+LEVEL_RETRY_S = 5.0  # an unanswered brightness EMIT is sent again after this long (frame time) ...
+LEVEL_RETRY_MAX_S = 30.0  # ... doubling up to this while it stays unanswered
+
+
+def _same_levels(a: Any, b: Any) -> bool:
+    """Are two (vertical, horizontal) levels the same, as the control board takes them (whole percent)?"""
+    return a is not None and b is not None and all(abs(float(x) - float(y)) <= 0.5 + 1e-6 for x, y in zip(a, b))
+
+
+def _level_notice(levels: dict, direction: str | None) -> str:
+    """The one notice of a laser step whose brightness the session set (module docstring)."""
+    def pct(v: float) -> str:
+        return f"{v:.1f} %".replace(".0 %", " %") if v < 10 else f"{v:.0f} %"
+
+    vals = [float(v) for v in levels.values()]
+    if len(set(round(v, 1) for v in vals)) == 1:
+        what = pct(vals[0])
+    else:
+        what = " and ".join(f"{pct(float(v))} ({fam} lines)" for fam, v in levels.items())
+    if direction == "up":
+        return f"Laser brightness raised to {what} for this step."
+    return f"Laser brightness set to {what} for this step so the lines are not overexposed."
 
 
 def guidance(kind: str, names: Any = None) -> str:
@@ -296,12 +323,19 @@ class _View:
     lines_found: dict | None = None  # per family: margin points per line found, largest first
     line_sep: dict | None = None  # per family with two lasers: the gap between its lines on the board (mm)
     lit: list = field(default_factory=list)  # one laser at a time: (frame index, t_host, file, laser) per laser
+    laser_level: dict | None = None  # the levels the session set (module docstring, "The laser brightness")
 
     def rows(self) -> list[tuple[int, float, str]]:
         """This view's frames in the snapshot recording: its own, then its one-laser frames."""
         return [(self.index, self.t_host, self.file)] + [(i, th, f) for i, th, f, _ in self.lit]
 
     def to_dict(self, stereo: bool) -> dict:
+        out = self._dict(stereo)
+        if self.laser_level is not None:
+            out["laser_level"] = dict(self.laser_level)
+        return out
+
+    def _dict(self, stereo: bool) -> dict:
         return {"index": self.index, "t": round(self.t, 3), "auto": self.auto, "corners_left": int(len(self.ids_l)),
                 "corners_right": int(len(self.ids_r)) if stereo and self.ids_r is not None else None,
                 "distance_mm": _r(self.distance_mm), "tilt_deg": _r(self.tilt_deg),
@@ -322,7 +356,9 @@ class CalibrationSession:
                  restart: Callable[[], None] | None = None, notify: Callable[[str, str], None] | None = None,
                  on_change: Callable[[], None] | None = None, sim: bool = False, lines: Any = None,
                  light: Callable[[Any], None] | None = None, settle_frames: int = 3,
-                 on_view: Callable[[int | None, str], None] | None = None, budget: dict | None = None) -> None:
+                 on_view: Callable[[int | None, str], None] | None = None, budget: dict | None = None,
+                 set_levels: Callable[[dict], bool] | None = None, ceiling: dict | None = None,
+                 board_levels: Callable[[], dict | None] | None = None) -> None:
         if kind not in KINDS:
             raise ValueError(f"unknown calibration kind {kind!r}")
         from ohs.app.live import LatestSlot
@@ -397,6 +433,38 @@ class CalibrationSession:
         # told what became of each processed frame: (index, "taken" | "refused" | "wait"), and (None,
         # "ended") at stop; only the tests' simulated operator listens (SimBoardCamera's view_hold_s)
         self._on_view = on_view
+        # the laser brightness (module docstring): set_levels({family: percent}) sends the family levels
+        self._set_levels = set_levels if kind in ("lasers", "check") and ceiling else None
+        self._level_ctl = guide.LevelController(ceiling) if self._set_levels is not None else None
+        self._level_after = -1  # the frames up to this index were lit at an older level
+        self._level_told = False
+        self._det: guide.BoardDetector | None = None
+        # "check capturing and no burst, then send" is one step: the manager switches the emitters off
+        # holding this lock too, so the off always comes last; a manual capture reads its level under it.
+        # LOCK ORDER: Studio._lock -> _emit_lock -> _cap_lock -> _lock. Nothing takes them the other way
+        # round, and nothing joins the frame thread (stop()) while holding _emit_lock.
+        self._emit_lock = threading.RLock()
+        self._board_levels = board_levels  # the control board's own levels (Devices.emitter_levels)
+        self._level_expect: tuple[float, float] | None = (
+            (float(ceiling.get("vertical", 0.0)), float(ceiling.get("horizontal", 0.0))) if self._level_ctl else None)
+        self._level_armed = False  # the board was seen at the expected levels while capturing
+        self._level_done = False  # the board's levels changed behind the session: it sends nothing more
+        self._level_unsure: dict | None = None  # an EMIT went unanswered: {"old", "t_retry", "wait"}
+
+    @property
+    def laser_level(self) -> dict | None:
+        """The family levels the session set (percent), None when it does not set them (any more)."""
+        ctl = self._level_ctl
+        if ctl is None or self._level_done:
+            return None
+        return {f: round(v, 1) for f, v in ctl.levels.items()}
+
+    def emitter_levels(self, base: tuple[float, float, float]) -> tuple[float, float, float]:
+        """The emitter levels for this session: the profile's ``base``, with the session's family levels."""
+        lv = self.laser_level
+        if lv is None:
+            return base
+        return float(lv.get("vertical", base[0])), float(lv.get("horizontal", base[1])), float(base[2])
 
     @property
     def one_at_a_time(self) -> bool:
@@ -509,6 +577,7 @@ class CalibrationSession:
             self._start_error = e
             self._ready.set()
             return
+        self._det = det
         self._ready.set()
         while not self._stop.is_set():
             if self._imu_finish.is_set():
@@ -561,6 +630,12 @@ class CalibrationSession:
                 self._imu_seen += 1
                 self._imu_board += int(d.T_cb is not None)
         lo, hi = TARGET_VIEWS[self.kind]
+        if self._level_ctl is not None:
+            try:
+                self._auto_level(d, state)
+            except Exception:  # never stops the live frames or the captures
+                d.auto_level = None
+                log.exception("setting the laser brightness failed")
         unusable = guide.usable_reason(d)
         reason = None
         capture = False
@@ -579,6 +654,8 @@ class CalibrationSession:
                 reason = "Hold still"
             elif not cooled:
                 reason = "Hold still"
+            elif int(frame.index) <= self._level_after or self._level_unsure is not None:
+                reason = "Hold still"  # still lit at the old laser brightness, or not sure at which
             capture = auto and reason is None and frame.index != self._last_capture_frame
             if auto and (reason == "Hold still" or (reason is None and not capture)):
                 outcome = "wait"
@@ -620,12 +697,114 @@ class CalibrationSession:
             self._t_preview = now
             self._preview.submit((d.left, d.right if self.stereo else None))
 
+    # ------------------------------------------------------------------ the laser brightness
+    def _auto_level(self, d: guide.Detection, state: str) -> None:
+        """Step the family levels when the frame shows a saturated or faint line (module docstring,
+        "The laser brightness"); only while capturing (never during a burst: :meth:`_after` returns
+        before), on a measurement of a frame lit at the current levels. Tells ``d`` the levels."""
+        ctl = self._level_ctl
+        d.auto_level = None  # the first task's sentences unless the session can set the brightness now
+        if self._level_done:
+            return
+        if state != "capturing":  # the manager has the emitters (solve, result): look at the board again after
+            self._level_armed = False
+            return
+        board = self._board()
+        want = self._level_expect
+        unsure = self._level_unsure
+        if unsure is not None:  # an EMIT went unanswered: the board has the old levels or the new ones
+            if board is None or not (_same_levels(board, want) or _same_levels(board, unsure["old"])):
+                self._finish_levels(board)
+            elif _same_levels(board, want):  # it took them after all
+                self._level_unsure = None
+            elif float(d.t) >= unsure["t_retry"]:  # sent once more, after a back-off
+                ok = self._send_levels(accept=(want, unsure["old"]))
+                if ok:
+                    self._level_unsure = None
+                    with self._lock:
+                        self._level_after = self._seen_index + self._settle
+                    if self._det is not None:
+                        self._det.forget()
+                elif ok is False:
+                    unsure["wait"] = min(2.0 * unsure["wait"], LEVEL_RETRY_MAX_S)
+                    unsure["t_retry"] = float(d.t) + unsure["wait"]
+            return
+        if board is None or not _same_levels(board, want):
+            if self._level_armed:  # switched off by the board itself, or set by someone else
+                self._finish_levels(board)
+            return  # else the step's own EMIT is not through yet
+        self._level_armed = True
+        e = d.exposure
+        ok = None
+        if e is not None and int(e.get("index", -1)) > self._level_after:
+            with self._emit_lock:
+                if not self._capturing() or self._burst is not None:
+                    d.auto_level = ctl.state()
+                    return
+                board = self._board()  # again: the board may have stopped while the lock was waited for
+                if board is None or not _same_levels(board, want):
+                    self._finish_levels(board)
+                    return
+                new = ctl.update(guide.exposure_verdicts(d), float(d.t), board=d.T_cb is not None)
+                if new is not None:
+                    ok = self._send_levels(locked=True)
+                    lv = self.laser_level
+                    self._level_expect = (float(lv["vertical"]), float(lv["horizontal"]))
+                    with self._lock:
+                        self._level_after = self._seen_index + self._settle
+                    if not ok:  # unanswered (the board may have applied it): unsure, not taken back
+                        self._level_unsure = {"old": want, "t_retry": float(d.t) + LEVEL_RETRY_S, "wait": LEVEL_RETRY_S}
+            if ok is not None:
+                if self._det is not None:
+                    self._det.forget()
+                log.info("laser brightness for the %s step: %s%s", self.kind, self.laser_level,
+                         "" if ok else " (not confirmed by the control board)")
+                if ok and not self._level_told:
+                    self._level_told = True
+                    self._notify("info", _level_notice(self.laser_level, ctl.direction))
+        if self._level_unsure is None:
+            d.auto_level = ctl.state()
+
+    def _board(self) -> tuple[float, float] | None:
+        """The control board's own (vertical, horizontal) levels; the expected ones without a way to ask."""
+        if self._board_levels is None:
+            return self._level_expect
+        lv = self._board_levels()
+        if not lv:
+            return None
+        return float(lv.get("vertical", 0.0)), float(lv.get("horizontal", 0.0))
+
+    def _send_levels(self, locked: bool = False, accept: tuple = ()) -> bool | None:
+        """Send the controller's levels: True / False (failed or unanswered), None when not allowed
+        now (not capturing, a burst, or the board's levels, read again under the lock, are none of
+        ``accept``). ``locked``: :attr:`_emit_lock` is held already."""
+        if not locked:
+            with self._emit_lock:
+                return self._send_levels(locked=True, accept=accept)
+        if not self._capturing() or self._burst is not None:
+            return None
+        if accept and not any(_same_levels(self._board(), a) for a in accept):
+            return None  # the next frame finishes the controller
+        try:
+            return bool(self._set_levels(self.laser_level))
+        except Exception as ex:
+            log.warning("the laser brightness could not be set: %s", ex)
+            return False
+
+    def _finish_levels(self, board: Any) -> None:
+        """The board's levels changed behind the session (its own stop, or set by hand): nothing more
+        is sent this session, and the relight paths use the profile's levels as before."""
+        self._level_done = True
+        self._level_unsure = None
+        log.warning("the control board's laser levels are %s, not the %s the laser step set: the step leaves the "
+                    "brightness alone from now on", board, self._level_expect)
+
     # ------------------------------------------------------------------ one laser at a time
     def _begin_burst(self, frame: Any, d: guide.Detection, auto: bool) -> dict:
         """Start lighting the lasers one at a time for a view of ``frame`` (module docstring)."""
         burst = {"frame": frame, "d": d, "auto": auto, "names": list(self.lines), "i": 0, "got": [],
                  "after": 0, "done": threading.Event(), "result": None}
-        with self._lock:
+        with self._emit_lock, self._lock:  # no brightness change from here until the burst ends
             if self._burst is not None:
                 raise ApiError(409, "Not captured: the lasers are still taking turns for the last view",
                                "wait a moment, then capture")
@@ -724,7 +903,7 @@ class CalibrationSession:
         imu = None
         if self.kind == "imu":
             imu = self._imu_live()
-        return {
+        msg = {
             "type": "calib", "t": round(time.time(), 3), "kind": self.kind, "state": self.state,
             "image_size": [int(v) for v in d.image_size], "fps": round(self.rate.value(), 2),
             "left": {"corners": _flat(d.corners_l)} if len(d.ids_l) else None,
@@ -739,6 +918,9 @@ class CalibrationSession:
             "diversity": guide.diversity(self.kind, views) if self.kind != "imu" else None,
             "views": len(views), "target_views": [lo, hi], "imu": imu, "frame_t": round(d.t, 4),
         }
+        if self._level_ctl is not None:  # additive: only while the session sets the laser brightness
+            msg["laser_level"] = self.laser_level
+        return msg
 
     def _imu_live(self) -> dict:
         with self._lock:
@@ -794,9 +976,16 @@ class CalibrationSession:
             out.append(f"Board at {d.distance_mm:.0f} mm (aim for {lo:.0f}–{hi:.0f} mm)")
         if self.stereo and d.ids_r is not None and min(len(d.ids_l), len(d.ids_r)) < 0.5 * self.spec.n_corners:
             out.append("Part of the board is outside one of the pictures")
+        det = self._det
+        if det is not None and self.kind in ("lasers", "check") and len(self.lines) < 4:
+            crowded = safe_call("looking for more laser lines", lambda: det.crowded_lines(d))
+            if crowded:
+                out.append("More laser lines are in view than the app is set up for: if your scanner has four line "
+                           "lasers, set Settings > Line lasers to Four and take the views again.")
         return out
 
-    def _store(self, frame: Any, d: guide.Detection, auto: bool, lit: list | None = None) -> _View:
+    def _store(self, frame: Any, d: guide.Detection, auto: bool, lit: list | None = None,
+               laser_level: Any = _NOW) -> _View:
         with self._cap_lock:  # begin_solve takes it too: no view slips into a solve
             if self.state != "capturing":
                 raise ApiError(409, f"Not captured: the calibration is {_state_words(self.state)}.",
@@ -826,12 +1015,16 @@ class CalibrationSession:
                          None if d.center_uv is None else np.array(d.center_uv), lines, self._view_warnings(d),
                          line_points=dict(d.line_points) if d.line_points is not None else None,
                          lines_found={k: list(v) for k, v in d.lines_found.items()} if d.lines_found is not None else None,
-                         line_sep=dict(d.line_sep) if d.line_sep else None, lit=lit_rows)
+                         line_sep=dict(d.line_sep) if d.line_sep else None, lit=lit_rows,
+                         laser_level=self.laser_level if laser_level is _NOW else laser_level)
             with self._lock:
                 rows = [r for v in (*self.views, view) for r in v.rows()]
                 lit_meta = {str(i): {"laser": laser, "view": v.index} for v in (*self.views, view) for i, _, _, laser in v.lit}
+                level_meta = {str(v.index): v.laser_level for v in (*self.views, view) if v.laser_level is not None}
             if lit_meta or "lit" in snap.meta:
                 snap.meta["lit"] = lit_meta
+            if level_meta or "laser_level" in snap.meta:  # per view: the family levels it was lit at
+                snap.meta["laser_level"] = level_meta
             snap.write_index(rows)  # on disk first: whoever sees the view in the session finds it in the recording
             with self._lock:
                 self.views.append(view)
@@ -855,18 +1048,22 @@ class CalibrationSession:
         reason = guide.usable_reason(d)
         if reason is not None:
             raise ApiError(409, f"Not captured: {reason}", _reason_hint(reason))
-        if self._light is not None:
-            burst = self._begin_burst(latest[0], d, auto=False)
-            if not burst["done"].wait(BURST_TIMEOUT_S):
-                self._end_burst(burst, ApiError(409, "Not captured: the camera sent no pictures while the lasers took "
-                                                     "turns.", "Check the camera, then capture again."))
-            if isinstance(burst["result"], ApiError):
-                raise burst["result"]
-            self._steady_reset = True
-            return burst["result"]
-        view = self._store(latest[0], d, auto=False)
+        with self._emit_lock:  # the frame's index and the level it was lit at, read together
+            if int(latest[0].index) <= self._level_after or self._level_unsure is not None:
+                raise ApiError(409, "Not captured: the laser brightness was just changed.",
+                               "Hold the board still for a moment, then capture again.")
+            if self._light is None:
+                view = self._store(latest[0], d, auto=False, laser_level=self.laser_level)
+                self._steady_reset = True
+                return view
+            burst = self._begin_burst(latest[0], d, auto=False)  # no level change until it ends
+        if not burst["done"].wait(BURST_TIMEOUT_S):
+            self._end_burst(burst, ApiError(409, "Not captured: the camera sent no pictures while the lasers took "
+                                                 "turns.", "Check the camera, then capture again."))
+        if isinstance(burst["result"], ApiError):
+            raise burst["result"]
         self._steady_reset = True
-        return view
+        return burst["result"]
 
     def delete_view(self, index: int) -> None:
         with self._cap_lock:
@@ -882,9 +1079,12 @@ class CalibrationSession:
                 self._thumbs.pop(view.index, None)
                 rows = [r for v in self.views for r in v.rows()]
                 lit_meta = {str(i): {"laser": laser, "view": v.index} for v in self.views for i, _, _, laser in v.lit}
+                level_meta = {str(v.index): v.laser_level for v in self.views if v.laser_level is not None}
             if self._snap is not None:
                 if "lit" in self._snap.meta:
                     self._snap.meta["lit"] = lit_meta
+                if "laser_level" in self._snap.meta:
+                    self._snap.meta["laser_level"] = level_meta
                 self._snap.write_index(rows)
                 for _, _, f in view.rows():
                     self._snap.remove(f)
@@ -1120,9 +1320,29 @@ class CalibrationManager:
     def _emitters_on(self, s: CalibrationSession) -> None:
         dev = self.st.devices
         if dev.source == "camera" and dev.has_pico and any(self._levels(s.kind)):
-            dev.emitters_to(self._levels(s.kind))
+            dev.emitters_to(s.emitter_levels(self._levels(s.kind)))  # the session's own laser levels, if it set them
 
-    def _one_at_a_time(self, kind: str, source: str, cam: Any, lines: tuple[str, ...]) -> tuple[Any, str | None]:
+    def _auto_level(self, kind: str, source: str) -> tuple[Any, dict | None, Any]:
+        """``(set_levels, ceiling, board_levels)`` when the session sets the laser brightness itself
+        (module docstring), else ``(None, None, None)``: the lasers / check step on the camera with a
+        control board, config ``emitters.auto_level`` on. The ceiling is the profile's level per
+        family; ``board_levels`` the control board's own levels (``Devices.emitter_levels``)."""
+        em = self.st.cfg.emitters
+        dev = self.st.devices
+        if kind not in ("lasers", "check") or source != "camera" or not dev.has_pico or not getattr(em, "auto_level", True):
+            return None, None, None
+        base = self._levels(kind)
+        if not (base[0] > 0 or base[1] > 0):
+            return None, None, None
+
+        def set_levels(levels: dict) -> bool:  # quiet: a failure here makes the levels unsure, no notice
+            return dev.emitters_to((float(levels.get("vertical", base[0])), float(levels.get("horizontal", base[1])),
+                                    float(base[2])), quiet=True)
+
+        return set_levels, {"vertical": float(base[0]), "horizontal": float(base[1])}, dev.emitter_levels
+
+    def _one_at_a_time(self, kind: str, source: str, cam: Any, lines: tuple[str, ...],
+                       current: Callable[[], tuple] | None = None) -> tuple[Any, str | None]:
         """``(light, why_not)``: the function that lights only some lasers, when the laser step can
         light them one at a time (module docstring), else None and, when the build asks for it but
         the device cannot, why."""
@@ -1143,7 +1363,7 @@ class CalibrationManager:
 
         def light(names: Any) -> None:
             only = None if names is None else tuple(lasers.channel_of(n) for n in names)
-            if not dev.emitters_to(levels, only=only):
+            if not dev.emitters_to(current() if current is not None else levels, only=only):
                 raise RuntimeError("the control board did not take the new levels")
 
         return light, None
@@ -1220,7 +1440,14 @@ class CalibrationManager:
                         "pico": dev.pico_hello() or None, "emitters": list(self._levels(kind)) if source == "camera" else None}
                 if kind in ("lasers", "check"):
                     meta["lasers"] = list(lines)
-                light, why_not = self._one_at_a_time(kind, source, cam, tuple(lines))
+                set_levels, ceiling, board_levels = self._auto_level(kind, source)
+                box: dict = {}  # the session, once made: one laser at a time lights at its levels
+                current = None
+                if set_levels is not None:
+                    def current() -> tuple:
+                        base = self._levels(kind)
+                        return box["s"].emitter_levels(base) if "s" in box else base
+                light, why_not = self._one_at_a_time(kind, source, cam, tuple(lines), current)
                 if why_not:
                     warn = why_not
                 if light is not None:
@@ -1237,7 +1464,9 @@ class CalibrationManager:
                     light=light, settle_frames=BURST_SETTLE_FRAMES["sim" if source == "sim" else "camera"],
                     on_view=safe_call("looking for a simulated operator",
                                       getattr(dev, "view_listener", lambda: None)),
-                    budget=recorder_budget(st.cfg))
+                    budget=recorder_budget(st.cfg), set_levels=set_levels, ceiling=ceiling,
+                    board_levels=board_levels)
+                box["s"] = s
                 s.start()
                 self._emitters_on(s)
                 dev.attach(s)
@@ -1262,7 +1491,8 @@ class CalibrationManager:
         st = self.st
         st.devices.detach()
         s.stop()
-        safe_call("switching the emitters off", st.devices.emitters_off)
+        with s._emit_lock:  # a brightness level being sent lands first: the off comes last
+            safe_call("switching the emitters off", st.devices.emitters_off)
         job = self._job
         if job is not None and job.active:
             safe_call("cancelling the calibration job", lambda: st.jobs.cancel(job.id))
@@ -1387,12 +1617,22 @@ class CalibrationManager:
     # ------------------------------------------------------------------ solve
     def solve(self) -> Any:
         st = self.st
+        # lock order Studio._lock -> _emit_lock (CalibrationSession.__init__): a brightness level being sent
+        # lands first, then leaving capturing and the off come last; the Studio's lock only briefly
         with st._lock:
             s = self._active_or_409()
             if self._job is not None and self._job.active:
                 raise ApiError(409, "The calibration is already being worked out.", "Wait for it to finish.")
-            snap = s.begin_solve()
-        safe_call("switching the emitters off", st.devices.emitters_off)
+            s._emit_lock.acquire()
+            try:
+                snap = s.begin_solve()
+            except BaseException:
+                s._emit_lock.release()
+                raise
+        try:
+            safe_call("switching the emitters off", st.devices.emitters_off)
+        finally:
+            s._emit_lock.release()
         kind = s.kind
 
         def run(ctx: Any) -> dict:

@@ -1543,6 +1543,23 @@ calibrated. that way I can use it as a test to ensure its working before the sof
 - **Left for X4b:** the app sets the laser brightness itself during the step; a warning on a view taken with more
   lines in view than set up; the closer look at most a few times a second.
 
+### [x] X4b. The laser step sets the laser brightness itself (M)
+*Asked for 2026-12-13 by the owner ("Yes, build that"), after no hand-set brightness let the step take a view.*
+- **Why:** with the camera's automatic exposure the right laser level depends on the room light: 100 % in a dim
+  room overexposes the lines on white paper, 75 % with the lights on leaves them too faint. The app controls the
+  laser power, so it can find the level itself.
+- **What (done 2026-12-13, `ohs/server/calibration.py`, `calib_guide.py`):** in the lasers and check steps, with a
+  control board, a controller lowers a family's level while its lines are overexposed and raises it when they are
+  too faint, never above the profile level, never during a capture, nothing saved. It acts only while the board's
+  own levels are the ones it sent; after the board switches off by itself or a change by hand it stops for the
+  step. New reason at the ceiling: too much light on the board. Each view records its level.
+- **Setting:** `[emitters] auto_level` (on). Off: the lasers stay at the profile level, as before.
+- **Reviews:** two independent reviews before any real run: a relight after the board's own stop, then a deadlock
+  in the fix's lock; both proved with stand-ins and mended with tests. See VALIDATION.md.
+- **Guide:** setup.md (Step 5), troubleshooting.md; the Settings page labels the key.
+- **Left:** to be tried on the real scanner; the same exposure problem while scanning; the app losing the control
+  board when the PC is busy (seen 2026-12-13 under test load) and not reconnecting by itself.
+
 ## What this plan leaves out
 
 - Anything the roadmap marks as waiting for the real scanner, apart from the tasks marked

@@ -28,6 +28,7 @@ const SPECIAL: Record<string, string> = {
   voxel_mm: "Mesh detail",
   thin_walls: "Thin walls and edges",
   markers_dot_level: "Dots in markers mode",
+  auto_level: "Laser brightness set by the laser step",
   squares_x: "Squares across",
   squares_y: "Squares down",
   imu_rate_hz: "Motion sensor (IMU) rate",

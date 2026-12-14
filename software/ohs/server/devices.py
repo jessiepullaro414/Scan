@@ -926,9 +926,10 @@ class DeviceManager:
         self._emitters_off()
         self._on_change()
 
-    def emitters_to(self, levels: tuple[float, float, float], only=None) -> bool:
+    def emitters_to(self, levels: tuple[float, float, float], only=None, quiet: bool = False) -> bool:
         """Emitters to ``levels`` (a calibration profile); ``only``: the laser channels to light
-        (``ohs.devices.pico.LASER_CHANNELS``), the others off. False (no error) without a Pico."""
+        (``ohs.devices.pico.LASER_CHANNELS``), the others off. False (no error) without a Pico.
+        ``quiet``: a failure is logged only, no notice (the laser step's own brightness changes)."""
         c = self._conn
         if c is None or c.pico is None or not getattr(c.pico, "connected", False):
             return False
@@ -940,7 +941,8 @@ class DeviceManager:
             return True
         except Exception as e:
             log.warning("the emitters could not be switched on: %s", e)
-            self._notify("warn", _LASERS_NOT_ON)
+            if not quiet:
+                self._notify("warn", _LASERS_NOT_ON)
             return False
         finally:
             self._on_change()
