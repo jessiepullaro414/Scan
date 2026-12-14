@@ -40,6 +40,14 @@ for at most its own timeout), ``write(bytes)`` and ``close()``; ``in_waiting`` a
 ``reset_input_buffer()`` are used when present. Without a transport, :meth:`Pico.open` opens a
 pyserial port (``params.port`` or :func:`find_pico_port`) and closes it again in :meth:`Pico.close`.
 An injected transport is never closed by ``Pico``: the caller owns it.
+The reader calls ``read()`` only for the bytes ``in_waiting`` reports (pyserial's waiting ``read()`` is
+several ctypes calls, each giving up the interpreter lock, which busy threads then hold for whole Windows
+timer ticks); otherwise it looks again at once while a reply is due, else after about 2 ms or when the
+next line goes out. A transport without ``in_waiting`` gets ``read(1)``.
+While ``Pico`` holds a pyserial port of its own open, the process runs with a 1 ms Windows timer
+(``timeBeginPeriod``, asked to be kept while the window is hidden) and a switch interval of at most 1 ms
+(counted over open boards, undone on close, a failed open or a lost link), and the port is asked for a
+64 KiB receive queue (the send queue stays 4 KiB).
 
 A channel per laser
 -------------------
@@ -76,9 +84,11 @@ also returns ``temperature`` events. The firmware already sends unwrapped
 from __future__ import annotations
 
 import collections
+import ctypes
 import logging
 import math
 import queue
+import sys
 import threading
 import time
 from typing import Any, Callable, NamedTuple
@@ -109,6 +119,128 @@ _STAT_KEYS = ("lines", "imu", "imu_gaps", "imu_dropped", "imu_unscaled", "events
 
 class PicoError(RuntimeError):
     """The firmware answered a command with an ``E ...`` error line."""
+
+
+_IDLE_POLL_S = 0.002  # the reader's look at ``in_waiting`` while nothing has come
+_REPLY_POLL_S = 0.02  # for this long after a command, while its reply is due, the reader looks without pause
+_RX_QUEUE_BYTES = 65536  # the receive queue asked of a real port (the Windows driver's default is 4 KiB)
+_TX_QUEUE_BYTES = 4096  # the send queue stays at the driver's usual size
+_PROCESS_POWER_THROTTLING = 4  # PROCESS_INFORMATION_CLASS ProcessPowerThrottling
+_IGNORE_TIMER_RESOLUTION = 0x4  # PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION
+
+
+class _PowerThrottlingState(ctypes.Structure):
+    """PROCESS_POWER_THROTTLING_STATE: three ULONGs."""
+
+    _fields_ = [("Version", ctypes.c_uint32), ("ControlMask", ctypes.c_uint32), ("StateMask", ctypes.c_uint32)]
+
+
+class _FineTiming:
+    """A 1 ms Windows timer and a switch interval of at most 1 ms while real boards are open.
+
+    With busy threads, each re-take of the interpreter lock after a ctypes call (pyserial) waits whole
+    timer ticks (15.6 ms by default). Counted: the first :meth:`begin` sets both, the last :meth:`end`
+    undoes them. Never raises; a failure is logged at debug and ignored.
+
+    Windows 11 may ignore a process's timer request while its window is minimised or covered, so
+    :meth:`begin` also asks (``SetProcessInformation``, ``ProcessPowerThrottling``) that it be kept,
+    and the last :meth:`end` hands that choice back to the system."""
+
+    def __init__(self, winmm: Any | None = None, kernel32: Any | None = None) -> None:
+        self._winmm = winmm
+        self._kernel32 = kernel32
+        self._lock = threading.Lock()
+        self._count = 0
+        self._period_set = False
+        self._throttling_set = False
+        self._saved_interval: float | None = None
+        self._our_interval: float | None = None
+
+    def _get_winmm(self) -> Any | None:
+        if self._winmm is None and sys.platform == "win32":
+            self._winmm = ctypes.windll.winmm
+        return self._winmm
+
+    def _get_kernel32(self) -> Any | None:
+        if self._kernel32 is None and sys.platform == "win32":
+            k = ctypes.WinDLL("kernel32", use_last_error=True)  # an own copy: its argtypes are ours alone
+            k.GetCurrentProcess.argtypes = []
+            k.GetCurrentProcess.restype = ctypes.c_void_p  # HANDLE, pointer-sized
+            k.SetProcessInformation.argtypes = [ctypes.c_void_p, ctypes.c_int,
+                                                ctypes.POINTER(_PowerThrottlingState), ctypes.c_uint32]
+            k.SetProcessInformation.restype = ctypes.c_int  # BOOL
+            self._kernel32 = k
+        return self._kernel32
+
+    def _set_throttling(self, control_mask: int) -> bool:
+        """``SetProcessInformation(ProcessPowerThrottling)`` with this control mask (state mask 0)."""
+        k = self._get_kernel32()
+        if k is None:
+            return False
+        state = _PowerThrottlingState(1, control_mask, 0)
+        return bool(k.SetProcessInformation(k.GetCurrentProcess(), _PROCESS_POWER_THROTTLING, ctypes.byref(state),
+                                            ctypes.sizeof(state)))
+
+    def begin(self) -> None:
+        with self._lock:
+            self._count += 1
+            if self._count != 1:
+                return
+            winmm = None
+            try:
+                winmm = self._get_winmm()
+                if winmm is not None:
+                    result = winmm.timeBeginPeriod(1)
+                    self._period_set = result == 0  # TIMERR_NOERROR; a refusal must not be ended later
+                    if not self._period_set:
+                        log.debug("timeBeginPeriod(1) refused (%s)", result)
+            except Exception as e:
+                log.debug("could not set a 1 ms timer: %s", e)
+            if winmm is not None:
+                try:
+                    self._throttling_set = self._set_throttling(_IGNORE_TIMER_RESOLUTION)
+                    if not self._throttling_set:
+                        log.debug("Windows did not take the request to keep the timer while hidden")
+                except Exception as e:
+                    log.debug("could not ask Windows to keep the timer while hidden: %s", e)
+            try:
+                keep = sys.getswitchinterval()
+                if keep > 0.001:
+                    sys.setswitchinterval(0.001)
+                    self._saved_interval, self._our_interval = keep, sys.getswitchinterval()
+            except Exception as e:
+                log.debug("could not shorten the switch interval: %s", e)
+
+    def end(self) -> None:
+        with self._lock:
+            if self._count <= 0:
+                return
+            self._count -= 1
+            if self._count:
+                return
+            if self._period_set:
+                self._period_set = False
+                try:
+                    self._winmm.timeEndPeriod(1)
+                except Exception as e:
+                    log.debug("could not end the 1 ms timer: %s", e)
+            if self._throttling_set:
+                self._throttling_set = False
+                try:
+                    self._set_throttling(0)  # back to the system's choice
+                except Exception as e:
+                    log.debug("could not hand the timer choice back to Windows: %s", e)
+            saved, ours = self._saved_interval, self._our_interval
+            self._saved_interval = self._our_interval = None
+            if saved is not None:
+                try:
+                    if sys.getswitchinterval() == ours:  # nobody else changed it meanwhile
+                        sys.setswitchinterval(saved)
+                except Exception as e:
+                    log.debug("could not put the switch interval back: %s", e)
+
+
+_FINE_TIMING = _FineTiming()
 
 
 # --------------------------------------------------------------------------- clock model
@@ -253,11 +385,13 @@ class Pico:
         self._alt: AltSchedule | None = None
         self._t_tx = 0.0  # perf_counter() of the last line written
         self._stop = threading.Event()
+        self._kick = threading.Event()  # set when a line goes out (and on stop): the idle reader looks again
         self._reader: threading.Thread | None = None
         self._maint: threading.Thread | None = None
         self._opened = False
         self._connected = False
         self._error: BaseException | None = None
+        self._fine: _FineTiming | None = None  # the finer timing this client holds (own port only)
         self._warned_unsynced = False
         self._stop_reason: str | None = None  # why the firmware last switched the emitters off by itself
         self._imu_stopped = False  # the firmware stopped the IMU stream after a failed read
@@ -282,6 +416,16 @@ class Pico:
             self._transport = serial.Serial(port, self.params.baud, timeout=0.05, write_timeout=1.0)
             self._owns_transport = True
             self._port_name = port
+            self._fine = _FINE_TIMING
+            self._fine.begin()
+            set_size = getattr(self._transport, "set_buffer_size", None)
+            if callable(set_size):
+                try:
+                    # tx_size too: pyserial 3.5 would make the send queue as large, and commands would
+                    # pile up behind a stalled board instead of the write timing out
+                    set_size(rx_size=_RX_QUEUE_BYTES, tx_size=_TX_QUEUE_BYTES)
+                except Exception as e:  # a driver may refuse
+                    log.debug("the serial driver refused a %d-byte receive queue: %s", _RX_QUEUE_BYTES, e)
         reset = getattr(self._transport, "reset_input_buffer", None)
         if callable(reset):
             try:
@@ -349,6 +493,7 @@ class Pico:
 
     def _shutdown(self) -> None:
         self._stop.set()
+        self._kick.set()
         self._replies.put(None)  # wake a waiting command
         for th in (self._maint, self._reader):
             if th is not None and th is not threading.current_thread():
@@ -364,6 +509,13 @@ class Pico:
         with self._state_lock:
             self._connected = False
         self._opened = False
+        self._end_fine_timing()
+
+    def _end_fine_timing(self) -> None:
+        with self._state_lock:
+            fine, self._fine = self._fine, None
+        if fine is not None:
+            fine.end()
 
     def _on_disconnect(self, exc: BaseException) -> None:
         with self._state_lock:
@@ -373,7 +525,9 @@ class Pico:
             self._error = exc
         log.error("Pico connection lost (%s): %s", self._port_name, exc)
         self._stop.set()
+        self._kick.set()
         self._replies.put(None)
+        self._end_fine_timing()
 
     def _handshake(self) -> dict:
         last: Exception | None = None
@@ -729,6 +883,8 @@ class Pico:
             except Exception as e:  # serial.SerialException is an OSError
                 self._on_disconnect(e)
                 raise ConnectionError(f"Pico write failed: {e}") from e
+            finally:
+                self._kick.set()
         return t
 
     def _request(self, cmd: str, expect: str, timeout: float | None = None,
@@ -786,13 +942,20 @@ class Pico:
         buf = b""
         while not self._stop.is_set():
             try:
-                n = getattr(tr, "in_waiting", 0) or 1
-                data = tr.read(n)
+                waiting = getattr(tr, "in_waiting", None)
+                if waiting is None:  # no in_waiting: one byte, blocking in the transport, as always
+                    data = tr.read(1)
+                elif waiting:  # only what is there: a read that never has to wait
+                    data = tr.read(waiting)
+                else:
+                    data = b""
             except Exception as e:
                 if not self._stop.is_set():
                     self._on_disconnect(e)
                 return
             if not data:
+                if waiting is not None:
+                    self._idle_wait()
                 continue
             t_rx = time.perf_counter()
             buf += data
@@ -810,6 +973,17 @@ class Pico:
                     self._dispatch(line, t_rx)
                 except Exception:
                     log.exception("failed to handle Pico line %r", line)
+
+    def _idle_wait(self) -> None:
+        """Nothing waiting: while a reply is due (a command sent less than ``_REPLY_POLL_S`` ago and not
+        yet answered), look again at once, so that its reception time stays exact (the clock sync pairs
+        it with the send time); otherwise wait about 2 ms, or until the next line goes out."""
+        if (self._pending is not None and self._replies.empty()
+                and time.perf_counter() - self._t_tx < _REPLY_POLL_S):
+            time.sleep(0)  # gives the other threads their turn
+            return
+        self._kick.wait(_IDLE_POLL_S)
+        self._kick.clear()
 
     def _dispatch(self, line: str, t_rx: float) -> None:
         self._stats["lines"] += 1

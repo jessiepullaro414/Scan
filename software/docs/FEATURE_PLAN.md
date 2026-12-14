@@ -1560,6 +1560,15 @@ calibrated. that way I can use it as a test to ensure its working before the sof
 - **Left:** to be tried on the real scanner; the same exposure problem while scanning; the app losing the control
   board when the PC is busy (seen 2026-12-13 under test load) and not reconnecting by itself.
 
+### [x] X4c. The control board link holds when the app is busy (S)
+*Found 2026-12-13 on the owner's scanner: the laser step lost the board twice with no USB disconnect.*
+- **Why:** in a busy app process the thread that reads the board waits whole Windows timer ticks for every
+  call into the serial library; replies come half a second late, the link stalls and the app gives the board up.
+- **What (done 2026-12-13, `ohs/devices/pico.py`):** a 1 ms Windows timer and a 1 ms switch interval while a real
+  board is open; the reader takes only bytes that are waiting; a 64 KiB receive queue. Measured on the real board
+  with four busy threads: reply 553 ms before, about 50 ms after, no timeout. See VALIDATION.md.
+- **Left:** the app reconnecting by itself after a lost board, and no laser step without one.
+
 ## What this plan leaves out
 
 - Anything the roadmap marks as waiting for the real scanner, apart from the tasks marked

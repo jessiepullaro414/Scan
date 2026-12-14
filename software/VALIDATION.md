@@ -9610,6 +9610,51 @@ and is not touched. An entry of the tests' recording cache emptied by a temp cle
 
 Checked from a frozen copy on this PC: the brightness, guide, calibration, laser, word, config, device, trigger and cache tests (11 files), 265 passed on the graphics-card path and 265 on the processor path, ruff clean, the guide check clean, the app's own tests and type check clean, no driver timeout (5 before and after).
 
+## The control board link holds when the app is busy (FEATURE_PLAN X4c, 2026-12-13)
+
+On the owner's scanner the app lost the control board in the laser step twice (17:39 and 19:07) with no USB
+disconnect: several "no reply to 'EMIT ...' within 0.50 s", clock re-syncs timing out, then "Pico connection lost
+(COM3): Write timeout", 49 s after the step began the second time, with no other program loading the PC. With no
+program talking to it the board's test light then answers the trigger, which is what the owner saw.
+
+**Cause, measured on the real board** (firmware 1.4.0, lasers off, the app's own `Pico` class outside Studio, the
+motion-sensor stream on, one EMIT every 0.55 s, 25 to 40 s a run; `link_test.py` in the work folder): pyserial's
+Windows `read()` and `write()` are several ctypes calls each, and every one gives the interpreter lock away. With
+busy threads in the process each re-take waits whole Windows timer ticks (15.6 ms), so the reader thread falls
+behind the board's 20 kB/s stream, replies come late, the driver's 4 KiB receive queue fills, the board blocks on
+sending and stops reading, and the host's write times out.
+
+| Process | Reply to EMIT, median | max | Timeouts |
+|---|---|---|---|
+| idle, before | 7.5 ms | 10.8 ms | 0 of 73 |
+| 4 busy Python threads, before | 553 ms | 993 ms | EMIT 2 of 36, clock sync too |
+| the same, switch interval 1 ms only | 582 ms | 1265 ms | EMIT 1 of 33, clock sync too |
+| the same, 1 ms timer only | 219 ms | 681 ms | clock sync |
+| the same, 1 ms timer and 1 ms switch interval (trial) | 49 ms | 153 ms | none |
+| 4 busy Python threads, **after the change** | 54 ms | 119 ms | none (54 of 54; clock sync 5 of 5) |
+| idle, after the change | 7.0 ms | 12.5 ms | none (55 of 55) |
+
+Seen once in the trials (switch interval 0.2 ms): the reader died with pyserial's `ReadFile failed (... 'The
+operation completed successfully.')`: pyserial asks `GetLastError()` in a separate call after a read that is
+still pending, and taking the interpreter lock back in between can change it. A read of bytes that are already
+waiting returns at once and never reaches that check.
+
+**The change** (`ohs/devices/pico.py`): while `Pico` holds a serial port it opened itself, the process runs with
+a 1 ms Windows timer (also asked to be kept while the window is covered or minimised) and a switch interval of
+at most 1 ms, counted over open boards and undone on close, on a failed open and on a lost link; the reader reads
+only the bytes that are waiting, looks again at once while a reply is due (20 ms at most a command) and otherwise
+after 2 ms or when the next line goes out; the port is asked for a 64 KiB receive queue (send queue unchanged,
+4 KiB). The protocol, the timeouts, the heartbeat and the firmware are unchanged. An independent review before the
+first run on the real board found it safe and four small points (the send queue, the timer call's return value,
+the covered window, a test that did not prove its claim), mended.
+
+**Cost.** Four threads fighting over the interpreter lock did 6.6 % less work in 8 s with the finer timing on (pure Python, the worst case) and 3.2 % less with OpenCV and numpy work mixed in; it is on only while a board is connected. Not measured on Make mesh.
+
+**Not done, not verified:** the owner's laser step itself has not been repeated yet with this change. The app
+still does not reconnect by itself after a lost board, and still lets a laser step start without one. The
+firmware delivers about 370 of the 416 motion-sensor samples a second on this board, as before (not part of this
+change). Checked from a frozen copy: the board, live, device, trigger and brightness tests (8 files), 144 passed on the processor path; on the graphics-card path 143 passed and one failed while another session's tests loaded the PC (`test_alternating_start_nudge_period_and_stop` looks at the last line the stand-in board received, and a heartbeat line had arrived after the command: the test's own race, there before), and the two board files then passed twice in a row there (43 each); ruff clean, no driver timeout (5 before and after).
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with
