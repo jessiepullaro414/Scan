@@ -10026,6 +10026,44 @@ are the only difference).
 
 **Checks.** From a frozen copy of the change: 18 tracker and pipeline test files, 303 passed and 3 skipped on the card, 280 passed and 26 skipped on the processor path (the skips are the card-only tests and the digest test, which is the processor path's); ruff clean on the changed files; the driver-timeout count 5 before and after every run on the card. The independent reviewer read the change three times; the third reading: the invariant holds, safe to commit.
 
+**A correction, the same day: the pipeline lost what the tracker held.** The counts above (211 of 385, 53 of
+366) were measured on the tracker alone. Through the whole pipeline the commit of 14:35 (1028600) tracked **1 of
+385** frames of 220726 on the card: the detail-probe mend above asked the raw-depth tracker for a pose on the full
+border before handing a scan over, and without dots it never has one (the filtered depth shows too little to
+register at all, `model_not_visible`; the raw depth registers on the small border). The scan stayed on the
+filtered depth and was lost from its second frame. Found by the builder of X4i on the processor path and confirmed
+on the card with a trace. Two faults of mine made it possible: the real recordings were not run through the
+pipeline again after the probe mend, and my pipeline runner (`half_run.py`) imported the project folder's code
+instead of the frozen copy's (it now puts the frozen copy first and prints where `ohs` came from).
+
+The decision now (`ohs.app.pipeline._hands_over`), per frame of the probe and of the start window:
+
+| Filtered depth | Raw-depth tracker | Hand-over | Before the small border |
+|---|---|---|---|
+| holds on the full border | any | by the strength rule only | the same |
+| lost | holds on the full border | yes | the same |
+| lost | holds on the small border only | **yes** (a scan without dots) | both lost |
+| small border only | holds on the full border | yes (hard-speck) | the same (it was lost) |
+| small border only | small border only, or lost | no | both lost |
+
+Through the whole pipeline on the card, live size, every 2nd frame (the frozen copy, `ohs` printed as coming from
+it): 220726 **211 of 385**, 220744 **53 of 366**; both say "the filtered depth can't hold the pose at frame 1".
+The scorecard again (app chain, core set, on the card): 30 scene rows, every one identical. Tests from the frozen
+copy: 9 pipeline and tracker files, 120 passed and 3 skipped on the card, 109 passed and 14 skipped on the
+processor path; `tests/test_app_pipeline_sparse_probe.py` now 8 tests (the two new ones seen failing on 1028600).
+
+**The owner's first scan with it (2026-12-14, 14:54, Studio from the frozen copy, dot projector without
+effect, automatic exposure).** 122.9 s, 7,139 frames; live at half size tracking dropped about a dozen times for
+1 to 15 frames and came back each time; Make mesh at full size, every 2nd frame: **3,537 of 3,570 tracked (99 %)**,
+33 lost `few_inliers`, raw depth from frame 1; 18 loops closed (the end of the scan moved 4.9 mm, 1.27 deg); mesh
+747,605 vertices at 1 mm; 163,456 laser points from 2,459 frames. The same step the night before, on the dark
+recordings: 1 frame. What the scan's health check found: the motion sensor 0.041 deg a frame off the cameras
+(limit 0.015, "recalibration required"); the laser planes -0.41, +0.46, -0.57 and -0.15 mm off the surface (limit
+0.1); the cameras' rows 0.22 px (limit 0.15). Also: a path jump of 34 mm, 234 frames skipped by the camera, 121
+frames waiting to be written at one point, 37 laser crossings (too few for the curve adjustment), and Make mesh
+took 1,617 s for the 123 s scan (879 s tracking, 670 s the fuse at the straightened poses). The owner: "much
+better then i expected ... a fantastic start".
+
 **A measurement of mine that is void.** A per-frame count on the scorecard's recordings with the builder's script
 showed every recording lost from its second frame: that script does not run the scorecard's pipeline, and it was
 changed while the run was going. Not used for anything; the scorecard itself is the judge.

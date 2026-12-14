@@ -1622,6 +1622,13 @@ dot projector").*
   220726 tracks 211 of 385 frames (1 before), 220744 53 of 366; the 2 mm border is used only while the model is
   fragmented and the full border cannot register, and the tracker counts those poses. The re-seed is built and
   off. A limit by the model's age was tried first and was wrong (exactly 21 frames tracked).
+- **Corrected the same day:** through the pipeline the first commit still lost the scan at its second frame
+  (the detail probe would not hand a scan to the raw-depth tracker on its small border); mended
+  (`_hands_over`), and the owner's first scan with it tracked 3,537 of 3,570 frames in Make mesh. The lesson for
+  this series: a count on the tracker alone is not a count on the scan; run the real recordings through the
+  pipeline from the frozen copy after every change, the last one included.
+- **Seen on that scan, for later:** Make mesh took 27 minutes for a 2-minute scan; the path-jump warning names a
+  frame number past the recording's count (7693 of 7139: the camera's own numbering after skipped frames?).
 - **Left:** the long loss and the missing depth (X4i); the pipeline and the live session handling a re-seed;
   the report and the app showing the share of poses on the small border, the count carried over when the
   raw-depth tracker takes a scan over (X4i).

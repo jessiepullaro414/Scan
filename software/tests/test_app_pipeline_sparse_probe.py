@@ -1,11 +1,13 @@
-"""The detail probe decides as it did before the tracker's small border (FEATURE_PLAN X4g).
+"""The detail probe and the tracker's small border (FEATURE_PLAN X4g): as before wherever the full border decided.
 
 At the start of a scan the pipeline tracks each frame twice: on the filtered depth, and by a second tracker on the
 raw depth where the filter dropped it (``ohs.app.pipeline``, "Detailed parts"). A frame the filtered depth cannot
 hold, while the second tracker holds it, hands the scan to the second tracker. Since X4g the tracker registers a
 frame again on a small border when the full border failed (``info["sparse_model"]``). For the probe's decision such a
-frame counts as lost, as it was before: otherwise a detailed part with dots, whose frame the small border rescues,
-would stay on the filtered depth (the scorecard's hard-speck: 2 mm worse at its worst pose, 2026-12-14).
+frame of the filtered depth counts as lost, as it was before: otherwise a detailed part with dots, whose frame the
+small border rescues, would stay on the filtered depth (the scorecard's hard-speck: 2 mm worse at its worst pose,
+2026-12-14). And a frame the filtered depth lost altogether goes to the raw-depth tracker when that one has it,
+on whichever border: a scan without the dot pattern lives on that (``ohs.app.pipeline._hands_over``).
 """
 from __future__ import annotations
 
@@ -101,12 +103,31 @@ def test_a_weak_frame_on_the_small_border_is_no_sign_of_a_detailed_part(monkeypa
     assert not switched and not main_closed and out[2].ok
 
 
-def test_the_raw_depth_tracker_takes_over_only_with_a_pose_on_the_full_border(monkeypatch):
-    """The filtered depth lost frame 2 and the raw-depth tracker holds it only on its small border: no hand-over
-    (before the small border both were lost and the scan stayed on the filtered depth)."""
+def test_a_scan_without_dots_goes_to_the_raw_depth_tracker_on_its_small_border(monkeypatch):
+    """The filtered depth lost frame 2 altogether and the raw-depth tracker holds it on its small border (the
+    owner's scanner without the dot pattern: the filtered depth shows too little to register, the raw depth
+    registers on the small border): the scan goes to the raw-depth tracker. Without this such a scan is lost from
+    its second frame through the pipeline though the tracker itself holds it (the card, 2026-12-14: 1 of 385)."""
     switched, at, out, main_closed, probe = _probe_frames(monkeypatch, [FIRST, STRONG, LOST, STRONG],
                                                          [FIRST, STRONG, SMALL, STRONG])
-    assert not switched and not main_closed and not out[2].ok
+    assert switched and at == 2 and main_closed
+    assert out[-1].ok and out[-1].info["input"] == "alt" and probe.detail_mode
+
+
+def test_both_only_on_the_small_border_stay_on_the_filtered_depth(monkeypatch):
+    """Both trackers hold frame 2 only on the small border (both lost before): no hand-over, the frame keeps the
+    filtered depth's pose."""
+    switched, at, out, main_closed, probe = _probe_frames(monkeypatch, [FIRST, STRONG, SMALL, STRONG],
+                                                         [FIRST, STRONG, SMALL, STRONG])
+    assert not switched and not main_closed and out[2].ok
+
+
+def test_the_window_rule_hands_a_scan_without_dots_over_too(monkeypatch):
+    """The window rule over the scan's start: the filtered depth lost a frame the raw-depth tracker holds on its
+    small border: detail mode."""
+    switched, rep = _window(monkeypatch, [FIRST, STRONG, LOST, STRONG, STRONG],
+                            [FIRST, STRONG, SMALL, STRONG, STRONG])
+    assert switched and rep["detail_mode"] is True
 
 
 def _window(monkeypatch, main_script, probe_script):

@@ -289,12 +289,28 @@ CPU_RAYCAST_WEIGHT_THRESHOLD = 8.0
 
 
 def _holds(res: TrackResult | None) -> bool:
-    """Whether a frame's registration held on the tracking model's full border: what the detail probe asks of both
-    of its trackers. A frame registered only on the tracker's small border (``info["sparse_model"]``;
-    ``ohs.track.markerless``, "A sparse first model") counts as lost here, as it was before that rule, so the probe
-    decides as it always did: a detailed part is handed to the raw-depth tracker though the small border rescued
-    its frame, and a pose on the small border alone is no reason to hand a scan over (FEATURE_PLAN X4g)."""
+    """Whether a frame's registration held on the tracking model's full border. A frame registered only on the
+    tracker's small border (``info["sparse_model"]``; ``ohs.track.markerless``, "A sparse first model") was a lost
+    frame before that rule (FEATURE_PLAN X4g)."""
     return bool(res is not None and res.ok and not res.info.get("sparse_model"))
+
+
+def _hands_over(res: TrackResult | None, res_p: TrackResult | None) -> bool:
+    """The detail probe's question for one frame: does the raw-depth tracker (``res_p``) hold a frame the filtered
+    depth (``res``) cannot? As before the tracker's small border wherever the full border decided:
+
+    - the filtered depth lost the frame and the raw-depth tracker has it: yes. With the small border that includes
+      a scan without the dot pattern, where the filtered depth shows too little to register at all and the raw
+      depth registers on the small border (the owner's recordings of 2026-12-13: without this the scan is lost
+      from its second frame);
+    - the filtered depth has the frame only on the small border (lost before) and the raw-depth tracker has it on
+      the full border: yes, as before (the scorecard's hard-speck: 2 mm worse at its worst pose otherwise);
+    - both only on the small border, or the raw-depth tracker without the frame: no (both lost before)."""
+    if res_p is None or not res_p.ok:
+        return False
+    if res is None or not res.ok:
+        return True
+    return not _holds(res) and _holds(res_p)
 
 
 def effective_scale(image_width: int) -> float:
@@ -1233,7 +1249,7 @@ class FramePipeline:
         self._probe_res = res_p
         self._probe_left -= 1
         weak = not res.info.get("first_frame") and (
-            (not _holds(res) and _holds(res_p))
+            _hands_over(res, res_p)
             or (_holds(res) and res.info.get("trans_strength", 1.0) < DETAIL_PROBE_STRENGTH))
         if weak:
             log.info("the filtered depth can't hold the pose at frame %d (a detailed part): this scan tracks "
@@ -1265,7 +1281,7 @@ class FramePipeline:
             self._probe_res = self._probe.track(alt, None, t, R_prior)
             self._probe_left = max(self._probe_left - 1, 0)
             # the pose shown; which tracker goes on is decided at the end
-            if not _holds(res) and _holds(self._probe_res):
+            if _hands_over(res, self._probe_res):
                 res = self._probe_res
         elif self._probe_left > 0:
             res = self._probe_track(d_track, depth, t, R_prior, alt)
@@ -1301,7 +1317,7 @@ class FramePipeline:
             main = [e.of(self.tracker) for e in held[1:]]
             prb = [e.of(self._probe) for e in held[1:]]
             ts = [float(r.info.get("trans_strength", 0.0)) for r in main if _holds(r)]
-            lost = any(not _holds(r) and _holds(q) for r, q in zip(main, prb))
+            lost = any(_hands_over(r, q) for r, q in zip(main, prb))
             weak = lost or (bool(ts) and float(np.median(ts)) < DETAIL_PROBE_STRENGTH)
             rep.update(median_strength=float(np.median(ts)) if ts else None, detail_mode=bool(weak))
             if weak:
