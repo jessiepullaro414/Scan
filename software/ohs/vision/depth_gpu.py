@@ -30,7 +30,9 @@ Pipeline (all on the GPU; only the images go up and the depth comes down)
    ``p1`` / ``p2``. Costs are computed on the fly from the census images, never stored. Each path
    line is a team of ``ND / 16`` work-items that hold 16 disparities each (16-bit vector math);
    neighbours and the minimum are exchanged in local memory, one barrier per step, and the next
-   step's inputs are prefetched. The vertical kernel stores the top-down path costs (8 bit), adds
+   step's inputs are prefetched. A work-group holds several such lines (``GpuTuning.lines_v`` /
+   ``lines_h``; fewer where a wide range would exceed the GPU's work-group limit, see
+   :func:`group_lines`: the same result). The vertical kernel stores the top-down path costs (8 bit), adds
    the bottom-up ones and keeps the sum relative to its per-pixel minimum (8 bit, saturated; the
    minimum is stored apart, so the reconstruction is exact wherever the result is decided). The
    horizontal kernel does the same along rows and then picks the disparity.
@@ -931,9 +933,26 @@ class GpuTuning:
     support_fraction: float = 0.2  # share of textured pixels the window needs (0: no support test)
     p1: int = 10  # SGM penalty for a 1 px disparity change (census costs are 0..124)
     p2: int = 100  # SGM penalty for a larger jump; cost + p2 must stay <= 255 (8-bit path costs)
-    lines_v: int = 16  # columns per work-group in the vertical aggregation
-    lines_h: int = 2  # rows per work-group in the horizontal aggregation
+    lines_v: int = 16  # columns per work-group in the vertical aggregation (fewer where the GPU needs it: group_lines)
+    lines_h: int = 2  # rows per work-group in the horizontal aggregation (fewer where the GPU needs it: group_lines)
     dpt: int = 16  # disparities per work-item (8 or 16; the disparity count must be a multiple)
+
+
+def group_lines(team: int, lines: int, limit: int) -> int:
+    """Path lines per work-group of an aggregation kernel: ``lines`` (the :class:`GpuTuning` value)
+    where ``lines`` teams of ``team`` work-items fit in ``limit`` work-items, else as many as fit.
+
+    Each line (a column of ``sgm_vertical``, a row of ``sgm_horizontal``) is computed by its own team
+    from its own data; the lines of a group only share the loads of the right census and the
+    barriers, so the count changes the speed, not the result. A wide disparity range (the owner's
+    calibration: 304 disparities at 1280x800, teams of 19) would otherwise exceed a 256-work-item GPU.
+    """
+    team, lines, limit = int(team), int(lines), int(limit)
+    if team < 1 or lines < 1:
+        raise ValueError("need at least one work-item per line and one line per group")
+    if team > limit:
+        raise RuntimeError(f"the GPU allows {limit} work-items per group, one path line of the matcher needs {team}")
+    return min(lines, limit // team)
 
 
 def gpu_unsupported(params: DepthParams) -> str | None:
@@ -997,6 +1016,7 @@ class GpuStereoMatcher:
         self._win = cv2.getGaussianKernel(int(2 * math.ceil(2.5 * s) + 1), s).astype(np.float32).ravel()
         self._g5 = cv2.getGaussianKernel(5, 1.0).astype(np.float32).ravel()
         self._shape: tuple[int, int] | None = None
+        self._lines = (int(t.lines_v), int(t.lines_h))  # path lines per work-group (vertical, horizontal): _setup
         self._k: dict[str, Any] = {}
         self._b: dict[str, Any] = {}
         self._calls: list[tuple] = []
@@ -1023,7 +1043,7 @@ class GpuStereoMatcher:
         lr = int(p.disp12_max_diff) if int(p.disp12_max_diff) > 0 else -1
         opts = {
             "W": w, "H": h, "ND": self.num_disparities, "DMIN": self.min_disparity, "DPT": t.dpt,
-            "NV": t.lines_v, "NHR": t.lines_h, "CRX": t.census_rx, "CRY": t.census_ry, "CT": ct,
+            "NV": self._lines[0], "NHR": self._lines[1], "CRX": t.census_rx, "CRY": t.census_ry, "CT": ct,
             "CBLUR": int(bool(t.census_blur)), "TB": int(t.support_bits), "SW": sw, "SNEED": need,
             "P1": t.p1, "P2": t.p2, "CMAX": self._cmax, "UNIQ": min(max(int(p.uniqueness_ratio), 0), 99), "LRMAX": lr,
             "INVALID": (self.min_disparity - 1) * 16, "RING": self.num_disparities + 16,
@@ -1036,16 +1056,20 @@ class GpuStereoMatcher:
             out.append("-cl-fp32-correctly-rounded-divide-sqrt")
         return out
 
+    def _kernel_limit(self, name: str) -> int:
+        """The work-items per group kernel ``name`` of the built program allows on this device."""
+        return int(self._k[name].get_work_group_info(self.cl.kernel_work_group_info.WORK_GROUP_SIZE, self.dev.device))
+
     def _check_limits(self) -> None:
         t, d = self.tuning, self.dev.device
         ts = self.num_disparities // t.dpt
-        need = max(ts * t.lines_v, ts * t.lines_h, 256)
+        nv, nh = self._lines
+        need = max(ts * nv, ts * nh, 256)
         if need > int(d.max_work_group_size):
             raise RuntimeError(f"the GPU allows {d.max_work_group_size} work-items per group, the matcher needs {need}")
         for name in ("sgm_vertical", "sgm_horizontal", "lk_prep", "lk_window", "census"):
-            k = self._k[name]
-            lim = int(k.get_work_group_info(self.cl.kernel_work_group_info.WORK_GROUP_SIZE, d))
-            want = {"sgm_vertical": ts * t.lines_v, "sgm_horizontal": ts * t.lines_h}.get(name, 256)
+            lim = self._kernel_limit(name)
+            want = {"sgm_vertical": ts * nv, "sgm_horizontal": ts * nh}.get(name, 256)
             if want > lim:
                 raise RuntimeError(f"kernel {name} allows {lim} work-items per group on this GPU, it needs {want}")
 
@@ -1054,11 +1078,28 @@ class GpuStereoMatcher:
             raise ValueError(f"images of {w}x{h} are too small for the GPU matcher "
                              f"(at least {GPU_MIN_SIZE}x{GPU_MIN_SIZE})")
         cl, t, p = self.cl, self.tuning, self.params
-        prg = self.dev.program(_SOURCE, self._options(w, h))
         names = ("census", "support", "sgm_vertical", "sgm_horizontal", "lr_median", "median3", "spk_rows", "spk_merge",
                  "spk_count", "spk_apply", "lk_prep", "lk_grad", "lk_window", "finish", "hole_row", "sigma_z")
-        self._k = {n: cl.Kernel(prg, n) for n in names}
-        self._k["lk_window_e2"] = cl.Kernel(prg, "lk_window")  # a second binding: the squared residual
+        # Path lines per work-group: the tuning's, or as many as fit the device's work-group limit (a wide
+        # disparity range); then as many as each aggregation kernel of the built program allows, if that is
+        # fewer (its registers), with one rebuild. Fewer lines change no result (group_lines).
+        ts = self.num_disparities // t.dpt
+        dev_limit = int(self.dev.device.max_work_group_size)
+        lim_v = lim_h = dev_limit
+        for attempt in range(2):
+            self._lines = (group_lines(ts, t.lines_v, lim_v), group_lines(ts, t.lines_h, lim_h))
+            prg = self.dev.program(_SOURCE, self._options(w, h))
+            self._k = {n: cl.Kernel(prg, n) for n in names}
+            self._k["lk_window_e2"] = cl.Kernel(prg, "lk_window")  # a second binding: the squared residual
+            kv, kh = self._kernel_limit("sgm_vertical"), self._kernel_limit("sgm_horizontal")
+            nv, nh = self._lines
+            if attempt > 0 or (ts * nv <= kv and ts * nh <= kh) or min(kv, kh) < ts:
+                break  # fits (or cannot: _check_limits says why)
+            lim_v, lim_h = min(lim_v, kv), min(lim_h, kh)
+        if self._lines != (int(t.lines_v), int(t.lines_h)):
+            log.debug("GPU matcher: %d disparities (%d work-items a line), %d columns / %d rows per work-group "
+                      "instead of %d / %d (the GPU allows %d work-items per group); the same depth",
+                      self.num_disparities, ts, self._lines[0], self._lines[1], t.lines_v, t.lines_h, dev_limit)
         self._check_limits()
         ctx, mf = self.dev.ctx, cl.mem_flags
         n = w * h
@@ -1084,7 +1125,7 @@ class GpuStereoMatcher:
             self._lk_images = True
         self._b = b
         k = self._k
-        ts = nd // t.dpt
+        nv, nh = self._lines
         r16 = lambda v: int(math.ceil(v / 16)) * 16  # noqa: E731
         g2d, l2d = (r16(w), r16(h)), (16, 16)
         g3d, l3d = (r16(w), r16(h), 2), (16, 16, 1)
@@ -1095,9 +1136,9 @@ class GpuStereoMatcher:
         calls = [
             ("census", k["census"], g3d, l3d, (b["il"], b["ir"], b["cl"], b["cr"], b["d2"], b["ssize"], b["tex"])),
             ("support", k["support"], g2d, l2d, (b["tex"], b["sup"])),
-            ("sgm_vertical", k["sgm_vertical"], (ts, int(math.ceil(w / t.lines_v)) * t.lines_v), (ts, t.lines_v),
+            ("sgm_vertical", k["sgm_vertical"], (ts, int(math.ceil(w / nv)) * nv), (ts, nv),
              (b["cl"], b["cr"], b["scratch"], b["sv"], b["svmin"])),
-            ("sgm_horizontal", k["sgm_horizontal"], (ts, int(math.ceil(h / t.lines_h)) * t.lines_h), (ts, t.lines_h),
+            ("sgm_horizontal", k["sgm_horizontal"], (ts, int(math.ceil(h / nh)) * nh), (ts, nh),
              (b["cl"], b["cr"], b["sv"], b["svmin"], b["scratch"], b["raw"], b["d2"])),
             ("lr_median", k["lr_median"], g2d, l2d, (b["raw"], b["d2"], b["sup"], b["disp16"])),
         ]

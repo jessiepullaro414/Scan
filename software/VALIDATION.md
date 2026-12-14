@@ -9745,6 +9745,54 @@ on the other lasers (X4f). The screen still shows "Not captured: Not captured:" 
 panel adds the words again; needs a UI build). The camera's exposure is still set by hand (X4d). The second motion
 sensor run came out Poor (0.72 degrees) and replaced a Usable one (0.49).
 
+## The graphics-card depth matcher takes the real calibration (2026-12-14)
+
+**What was wrong.** With the owner's calibration (rectified focal length 1095 px, baseline 59.8 mm) the depth
+range of 150 to 450 mm needs 304 disparities at 1280x800. The matcher's vertical pass ran 16 image columns per
+work-group with one work-item per 16 disparities: 19 x 16 = 304 work-items, and the Radeon 680M allows 256. The
+matcher refused and every frame went to the processor: 925 frames in 501 s (0.54 s a frame). The scorecard rigs
+need 208 or 112 disparities and never met the limit.
+
+**The change** (`ohs/vision/depth_gpu.py`). The number of lines per work-group is now chosen from the device's
+limit (`group_lines`: `min(lines, limit // team)`, and once more from the built kernel's own limit): 13 columns
+(247 work-items) and 2 rows on the 680M for the owner's rig; 16 and 2 as before wherever they fit, so nothing
+changes on the scorecard rigs. The lines of a group do not depend on each other, so the result is the same bit
+for bit (tested with 1, 5, 13 and 16 lines per group at both sizes).
+
+**Before the first run on the card** the kernel change was read by an independent reviewer (no fault found;
+the team size of 19 takes a scalar reduction that had never run on a GPU), then run smallest first, each run
+timed and the driver-timeout count taken before and after (5 throughout):
+
+| Run | Lines (v, h) | Frame | Slowest kernels |
+|---|---|---|---|
+| 304 disparities, 320x200 | 13, 2 | 57 ms | horizontal 33 ms, vertical 19 ms |
+| the same, 1 line per group | 1, 1 | 15 ms | vertical 7 ms, horizontal 3 ms |
+| 304 disparities, 640x400 | 13, 2 | 29 ms | horizontal 14 ms, vertical 9 ms |
+| 304 disparities from 136, 1280x800 (the owner's shape) | 13, 2 | 121 ms | vertical 47 ms, horizontal 44 ms |
+
+Each gave the exact disparity of its flat test plane. (One line per group was faster than 13 at 320x200: noted,
+not followed up; the default stays the largest that fits.)
+
+**On a real recording** (`scan-20261213-220726`, frames 0 to 239, every second one): 120 frames in 22.4 s, no
+fall-back warning, against 0.54 s a frame on the processor the evening before. Tracking in that run still held
+one frame of 120 (`model_not_visible`): that is the tracking model's ray cast, not the matcher, see the next
+entries.
+
+**Accuracy at the owner's range.** `test_owner_rig_runs_on_the_gpu_and_matches_the_cpu` first failed its
+absolute bound (GPU median error 0.113 px against 0.1) on a plane from 220 to 380 mm. Measured on the processor
+matcher, the error of both matchers grows with the plane's disparity slope: 0.104 px at slope 0.065 (the planes
+test's rig), 0.136 px at slope 0.098 (that first scene: the GPU's 0.113 px is the better of the two), 0.104 px
+at slope 0.062 with the owner's rig. The test's plane now runs from 220 to 300 mm (the slope the 0.1 px bound
+was set at); no bound was changed.
+
+**Checks.** From a frozen copy of the index: `tests/test_vision_depth_gpu_groups.py`,
+`tests/test_vision_depth_gpu.py`, `tests/test_vision_depth.py`: 52 passed on the graphics card, 29 passed and
+23 skipped on the processor, ruff clean, no driver timeout (5 before, 5 after).
+
+**Left open.** With a depth type of 8 and a team larger than 8 the 16-wide minimum would read too few partial
+results (reviewer's note; the default depth type is 16 and nothing uses 8). The matcher checks the group-size
+limit, not the local-memory total (about 11 KB of 64 KB here).
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with
