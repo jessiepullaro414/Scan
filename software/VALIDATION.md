@@ -9655,6 +9655,96 @@ still does not reconnect by itself after a lost board, and still lets a laser st
 firmware delivers about 370 of the 416 motion-sensor samples a second on this board, as before (not part of this
 change). Checked from a frozen copy: the board, live, device, trigger and brightness tests (8 files), 144 passed on the processor path; on the graphics-card path 143 passed and one failed while another session's tests loaded the PC (`test_alternating_start_nudge_period_and_stop` looks at the last line the stand-in board received, and a heartbeat line had arrived after the command: the test's own race, there before), and the two board files then passed twice in a row there (43 each); ruff clean, no driver timeout (5 before and after).
 
+## The laser step on the real scanner: what stopped it, measured (2026-12-13 evening)
+
+**The board dropped again with the link fix in** (19:59, 37 s into the step): two EMIT replies missing and a write
+that failed within about 50 ms. Every loss of the day (17:39, 19:07, 19:59) came with the lasers dimmed; the long
+sessions at full power lost nothing.
+
+**Dimmed lasers disturb the board's USB link on this build.** Measured outside Studio, in an idle process with no
+camera, the app's own `Pico` class, the motion-sensor stream on, one EMIT every 0.55 s:
+
+| Lasers | EMIT replies missed |
+|---|---|
+| off | 0 of 22 |
+| 100 % | 0 of 65 (two runs) |
+| 50 % | 2 of 46 |
+| 10 % | 2 of 46, and one clock sync without a reply |
+
+Dimming is 10 kHz switching (firmware `PWM_FREQ_HZ`); at 100 % nothing switches. The cause on the board is not
+found. Until it is, anything that dims an emitter can lose replies: brightness shares below 100 %,
+`markers_dot_level` (25 %), and X4b's laser dimming, which is therefore the wrong tool.
+
+**The camera's exposure is the right control.** Lasers at 100 %, room lights on, board at 174 mm, the left
+picture run through the laser step's own detector:
+
+| Exposure | Paper level (of 255) | Margin points, horizontal lines (15 needed a line) | Board corners |
+|---|---|---|---|
+| automatic | 215 to 228 | 0 | 31 |
+| -5 | 115 | 80 | 22 |
+| -6 | 95 | 120 | 24 |
+| -7 | 69 | 133 | 21 |
+| -8 and shorter | - | - | not found |
+
+Under automatic exposure the white paper sits near the top of the range and a line on it clips. The automatic
+exposure came back with `CAP_PROP_AUTO_EXPOSURE` 0.75. **But the short exposure must not stay on for scanning:**
+with `camera.exposure = -6` left in the settings the owner's first scans were nearly black (median 20 of 255) and
+tracked 1 of 925 frames; the line was taken out again at 22:07. Until the app sets the exposure itself for the
+laser and check steps (X4d), those steps need the line put in by hand.
+
+**The lasers are wired to other channels than their names say.** With exposure -6 the guide found all four lines
+and still took no view: 18 automatic and 23 manual captures all ended at the first laser. The log line added for
+it showed why: with channel `v` lit alone every frame had 0 margin points in the vertical family and about 130 in
+the horizontal one. On this build channels v (GP2) and h (GP3) draw horizontal lines, v2 (GP0) and h2 (GP1)
+vertical ones. With every laser lit nothing had ever depended on it.
+
+## The laser step takes views from a hand-held scanner, whatever channel a laser is on (FEATURE_PLAN X4e, 2026-12-13)
+
+The laser solve uses each one-laser frame on its own (its own board pose, its own line), the camera has a global
+shutter and both sensors expose together: what can hurt a view is blur inside one exposure, not drift between the
+frames. The step asked for 2 px over the whole burst and 1 px for half a second, which no hand holds
+("I am human and I cannot hold the scanner perfectly still", "you need to help me in software").
+
+Now, in the lasers step only (stereo, check and IMU keep their rule exactly):
+- **steady is a speed limit**: 24 px in 0.25 s at 1280 px wide (96 px a second: 1.5 px of blur in a 15.6 ms
+  exposure, which smears corners and line alike), every pair of frames in the window, floor 1.5 px. A first
+  version at 4 px in 0.25 s was no easier to meet than the old rule on the real scanner; the owner's hand measured
+  12 to 70 px a second while trying to hold still;
+- **the lasers take turns through the dark**: every laser off, wait for a frame with the board and no line on the
+  margin, light one channel, keep the first frame with the board, no more than the speed limit against the frame
+  before and exactly one family with 15 or more margin points. That family is what the frame shows, and names it
+  (the family's configured names in channel order). No settle frames: once a frame is dark, no later frame can
+  show an earlier laser, whatever the camera's lag. Each phase waits up to 0.6 s, a burst 6.5 s, also when no
+  frame arrives or detection fails;
+- drift against the judged frame may be 60 px; the channel-to-family table is fixed by the session's first
+  stored view, and a view that reads a channel as the other direction is refused;
+- **every refusal says why** on screen and in the log with its numbers (drift, speed, margin points per frame);
+  lines that do not fit the settings are refused saying what each laser drew; the wiring is told once;
+- every relight goes through the emitter lock, so the lasers cannot come on while the step is solving;
+- the solver names the two planes of a family by geometry, as the all-lasers path does, and the report follows;
+- **the check step says what it found** ("The left and right pictures no longer line up (0.48 px apart in height;
+  under 0.3 px is wanted): calibrate the cameras again (step 4), then the lasers.") instead of the generic sentence
+  the owner got, whose real reason the words filter had withheld.
+
+**On the owner's scanner (21:45 to 21:59):** 15 views in about three minutes with the scanner in the hand, about
+1.4 s and 13 to 14 frames a view; refusals only while still arriving (drift 43 to 220 px). First solve Poor (one
+line 1.07 mm), second Good and saved; after a new camera calibration (Good: 0.38 px, heights 0.17 px, scale error
+0.01 %) the lasers again: Good, medians 0.10, 0.06, 0.06 and 0.10 mm. The board link held throughout (full power,
+no dimming). The saved names are in geometric order.
+
+In the simulator, still views and views swaying 4 px at 0.5 Hz both give 7 of 8 views and planes within 0.011
+degrees and 0.22 mm at most; before the change the swaying run took no view. Tests:
+`tests/test_calib_laser_handheld.py` (49), `tests/test_calib_check_words.py` (9),
+`tests/test_calib_laser_planes_naming.py` (5). Three independent reviews before real runs (safe each time; a
+blur gap, a tremor gap, two lock races and a lasers-dark case found and closed). Checked from a frozen copy of the index: 279 passed, 6 skipped on the graphics card and the same on the processor (twelve test files), ruff clean, guide check 0 problems, no driver timeout (5 before, 5 after).
+
+**Not done, not verified:** blur is not simulated; the 24 px and 1.5 px numbers rest on one evening with one hand.
+The "no line" test of the dark phase looks at the margin only. Brightness shares, the family levels of
+`set_emitters`, the self-test and X4b's level control still address channels by name, so on this build they act
+on the other lasers (X4f). The screen still shows "Not captured: Not captured:" on a refused manual capture (the
+panel adds the words again; needs a UI build). The camera's exposure is still set by hand (X4d). The second motion
+sensor run came out Poor (0.72 degrees) and replaced a Usable one (0.49).
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

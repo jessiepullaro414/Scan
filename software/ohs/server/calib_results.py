@@ -499,6 +499,55 @@ def check_failed_parts(report: dict, sim: bool = False) -> list[str]:
     return out
 
 
+#: the limits ``ohs.calib.stereo.rectification_check`` applies (numbers there, no constant; a test keeps
+#: these the same): mean left/right height mismatch (px) and board scale error (%)
+RECT_DV_PX = 0.3
+RECT_SCALE_PCT = 0.5
+
+
+def _check_findings(st: dict, la: dict, imu: dict, dv: float | None, scale: float | None) -> list[str]:
+    """What a failed check found, a plain sentence per finding with its number and what to do:
+    the cameras first, then each laser, then the motion sensor (BRIEF6 8). Each limit quoted is the
+    one the check applies."""
+    from ohs.app import calib_flow
+    from ohs.calib import laser_planes
+
+    out = []
+    if st.get("ok") is False:
+        if dv is None:
+            out.append("The board was not found in both the left and the right picture: hold the whole board in view "
+                       "of both cameras, then run the check again.")
+        elif dv >= RECT_DV_PX:
+            out.append(f"The left and right pictures no longer line up ({dv:.2f} px apart in height; under "
+                       f"{RECT_DV_PX:g} px is wanted): calibrate the cameras again (step 4), then the lasers.")
+        elif scale is not None and abs(scale) >= RECT_SCALE_PCT:
+            # scale_error_pct = (measured / printed - 1) x 100: positive, the cameras measure the board too large
+            out.append(f"The cameras measure the board {abs(scale):.2f} % too {'large' if scale > 0 else 'small'} "
+                       f"(within {RECT_SCALE_PCT:g} % is wanted): check that the board was printed at 100 % (the "
+                       "100 mm bar), then calibrate the cameras again (step 4).")
+        else:
+            out.append("The cameras did not pass the check: calibrate the cameras again (step 4), then the lasers.")
+    if isinstance(la.get("lasers"), dict):
+        for n, e in la["lasers"].items():
+            if not isinstance(e, dict) or e.get("ok") is not False:
+                continue
+            med = _num(e.get("median_abs_mm"))
+            if med is None or not e.get("n_points", 1):
+                out.append(f"The {_label(n)} laser line was not seen on the board: hold the board so every laser line "
+                           "crosses the white margin, then run the check again.")
+            else:
+                out.append(f"The {_label(n)} laser line lies {med:.2f} mm from where the calibration puts it (under "
+                           f"{laser_planes.CHECK_OK_MEDIAN_MM:g} mm is wanted): the laser may have moved; calibrate the "
+                           "lasers again (step 5).")
+    if imu.get("ok") is False:
+        med = _num(imu.get("median_residual_deg"))
+        out.append("The motion sensor and the board's turning disagree"
+                   + (f" by {med:.2f}° per frame (under {calib_flow.IMU_CHECK_OK_DEG:g}° is wanted)" if med is not None
+                      else "")
+                   + ": calibrate the motion sensor again (step 6).")
+    return out
+
+
 def _check(report: dict, truth: tuple | None, sim: bool = False) -> dict:
     st = report.get("stereo") or {}
     la = report.get("lasers") or {}
@@ -569,7 +618,10 @@ def _check(report: dict, truth: tuple | None, sim: bool = False) -> dict:
     else:
         grade = "poor"
         headline = "The calibration needs attention"
-        verdict = plain_error(report.get("verdict") or "the check failed") + "."
+        # the engine's verdicts are written for the log (and withheld by the user-words filter): each
+        # finding in its own plain sentence, from the check's numbers
+        found = _check_findings(st, la, imu, dv, scale)
+        verdict = " ".join(found) if found else plain_error(report.get("verdict") or "the check failed") + "."
     r = _result("check", grade, headline, verdict, metrics, adv, [], truth)
     r["can_save"] = False
     return r

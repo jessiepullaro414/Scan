@@ -38,7 +38,10 @@ calibration lights one laser at a time for every view, and each observation says
 (``LaserBoardObservation.lit``). A family whose observations are lit that way is fitted without the
 separation above: each laser on the family's points of the observations that lit it, as a single
 laser is. Observations that lit another laser do not count for a laser; observations with ``lit``
-None (all lasers on) count as before.
+None (all lasers on) count as before. When every plane of the family is fitted they are then
+named by where each sheet starts, as above, so that a build whose channels are not in that order
+gets the names of an all-lasers-on calibration (the report's ``families[family]["renamed"]``
+gives ``{channel name: plane name}`` and each renamed laser's entry ``lit_as``).
 
 Where the two lines of a family meet on the board the extraction drops them, and where they lie
 on top of each other over a whole view (the board near the depth at which the sheets meet, square
@@ -83,7 +86,7 @@ from __future__ import annotations
 import logging
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -476,13 +479,17 @@ def fit_laser_planes(
                     # a laser of the family under another name: the family's pixels are its line
                     per_obs = [(i, family_points(observations[i], K, fam, region)) for i in use]
                 group[name] = _fit_one(name, per_obs, observations, ransac_thresh_mm)
+            renamed: dict[str, str] = {}
             if lit_each:
                 _refuse_coinciding(fam, group)
+                group, renamed = _name_by_geometry(fam, fam_names, group)
             if fam in LINE_NAMES:
                 report["families"][fam] = {"names": list(fam_names),
                                            "planes_found": int(sum(pl is not None for pl, _ in group.values()))}
                 if lit_each:
                     report["families"][fam]["one_at_a_time"] = True
+                if renamed:
+                    report["families"][fam]["renamed"] = renamed
         else:
             group = _fit_family(fam, fam_names, observations, K, region, ransac_thresh_mm, report)
         for name, (plane, entry) in group.items():
@@ -536,6 +543,32 @@ def _refuse_coinciding(fam: str, group: dict[str, tuple[LaserPlane | None, dict]
                                            "one laser showed another, so neither plane can be trusted. Hold the board "
                                            "still while the lasers take turns and calibrate again."))
             group[name] = (None, entry)
+
+
+def _name_by_geometry(fam: str, names: Sequence[str], group: dict[str, tuple[LaserPlane | None, dict]]
+                      ) -> tuple[dict[str, tuple[LaserPlane | None, dict]], dict[str, str]]:
+    """One laser at a time: the family's planes named by where each sheet starts, as
+    :func:`_fit_family` names them, so that a build whose channels are not in that order gets the
+    names of an all-lasers-on calibration. Returns the group and ``{channel name: plane name}`` of
+    the planes that changed name; each moved entry's ``lit_as`` says whose frames it was fitted on.
+    With a plane of the family missing nothing is renamed: which name a lone plane should have
+    cannot be told."""
+    if fam not in LINE_NAMES or any(group[n][0] is None for n in names):
+        return group, {}
+    order = sorted(names, key=lambda n: plane_intercept(group[n][0], fam), reverse=(fam == "vertical"))
+    renamed = {lit: name for lit, name in zip(order, names) if lit != name}
+    if not renamed:
+        return group, {}
+    out: dict[str, tuple[LaserPlane | None, dict]] = {}
+    for lit, name in zip(order, names):
+        plane, entry = group[lit]
+        if lit != name:
+            plane = replace(plane, name=name)
+            entry = {**entry, "lit_as": lit}
+            log.warning("laser %r: its channel lit the sheet that is the %r one by geometry; the plane is named %r "
+                        "(the channels are not in the order of [lasers] lines)", lit, name, name)
+        out[name] = (plane, entry)
+    return out, renamed
 
 
 def _fit_family(fam: str, names: Sequence[str], observations: Sequence[LaserBoardObservation], K: np.ndarray,

@@ -28,11 +28,33 @@ upper target view count. A manual capture needs only a usable view and a frame n
 
 **One laser at a time** (lasers, when every laser has its own channel: ``[lasers] own_channels``
 with a family of two, and a Pico with firmware 1.2.0, or the simulator): a capture first keeps the
-frame with every laser on (the view the guide judged), then lights each configured laser alone,
-waits :data:`BURST_SETTLE_FRAMES` frames after each switch (the camera's frames already under way
-still show the old lasers) and keeps the next frame, then lights them all again. The board must not
-move meanwhile (corners within :data:`BURST_MOVE_PX`): else nothing is captured and the guide says
-"Hold still". The view's one-laser frames go into the snapshot recording with indices from
+frame with every laser on (the view the guide judged), then walks the configured lasers' channels
+in the board's channel order (v, h, v2, h2). Before each channel every laser is switched off until
+a frame (with a board pose) shows no laser line on the margin: the camera then shows the new state, so no
+later frame can be from before the switch, whatever its lag and whichever family each channel draws.
+Then the channel is lit alone, and the first frame with a board pose, no blur and exactly one family with at least ``LINE_MIN_POINTS`` margin points (the other
+fewer) is kept, waiting up to :data:`BURST_WAIT_S` per phase. No settle frames are needed (a frame
+from before a switch shows the previous state, and is waited for); :data:`BURST_SETTLE_FRAMES` is no
+longer used by the burst. **A frame is named by what it
+shows**, not by the channel: within a family, the configured names of that family in their order
+go to the channels that draw it in channel order (on a build wired as named, every channel keeps
+its name). When a family draws more lines than the settings have lasers of it, the view is refused
+with what each channel drew; when a channel draws another family than its name, the stored view
+logs the table (channel -> line seen -> name given; once, and again only when it changes) and the
+session tells it once. Which family each channel draws is the session's, from its first stored view:
+a later view where a channel's line reads as the other family is refused (while the session has
+views). Channel order is the board's (v, h, v2, h2), each name on the channel
+``LasersConfig.channel_of`` gives it. Then it lights them
+all again. The laser solve uses each one-laser frame on its own, so a hand-held scanner may drift
+meanwhile, up to :data:`BURST_MOVE_PX` (corners against the judged frame, scaled with the picture
+width); beyond that nothing is captured. A frame is also waited for when the board moved faster
+than the lasers step's speed rule since the previous frame (``calib_guide.speed_ok``: blur). When a
+laser's wait runs out, or the burst its :data:`BURST_DEADLINE_S` (also when no frame comes: the
+processing thread checks it while it waits), the 409 says what was wrong last
+(no board, too fast, the line off the margin, or the pictures came too slowly, also for frames from
+before the switch). Every refused burst is logged (INFO, with its numbers per frame looked at), and
+a refused automatic one is told with ``notify`` (at most every :data:`BURST_NOTICE_S`); every
+stored view is logged too. The view's one-laser frames go into the snapshot recording with indices from
 :data:`BURST_INDEX0` on, and ``meta["lit"]`` says which laser each shows and which view it belongs
 to; the laser solve then uses only those (``ohs.app.calib_flow``). A manual capture waits for its
 frames (at most :data:`BURST_TIMEOUT_S`).
@@ -160,6 +182,110 @@ def _same_levels(a: Any, b: Any) -> bool:
     return a is not None and b is not None and all(abs(float(x) - float(y)) <= 0.5 + 1e-6 for x, y in zip(a, b))
 
 
+def _lit_points(d: Any, name: str) -> int:
+    """Margin points of laser ``name`` in a frame where it is the only one lit: its family's count (the
+    per-laser counts of a family of two need the calibrated planes); 0 without a board pose."""
+    if getattr(d, "T_cb", None) is None or not d.margin:
+        return 0
+    return int(d.margin.get(guide._family(name), 0))
+
+
+def _channel_order(names: Any) -> list[str]:
+    """The configured lasers (their channels) in the board's channel order (v, h, v2, h2), the same in
+    every view and session: a laser's name only picks its channel here (``LasersConfig.channel_of``, the
+    rule the control board is driven by), what it draws is seen."""
+    from ohs.app.config import LasersConfig
+    from ohs.devices.pico import LASER_CHANNELS
+
+    names = list(names)
+    of = LasersConfig(lines=names).channel_of
+
+    def rank(n: str) -> int:
+        ch = of(n)
+        return LASER_CHANNELS.index(ch) if ch in LASER_CHANNELS else len(LASER_CHANNELS)
+
+    return sorted(names, key=rank)
+
+
+def _family_points(d: Any) -> dict[str, int]:
+    """Margin points per family in a frame (0 without a board pose)."""
+    if getattr(d, "T_cb", None) is None or not d.margin:
+        return {"vertical": 0, "horizontal": 0}
+    return {f: int(d.margin.get(f, 0)) for f in ("vertical", "horizontal")}
+
+
+def _given_names(lines: Any, drew: list) -> list[str] | None:
+    """The names given to the channels lit so far, ``drew`` = [(channel, family seen)]: within a family the
+    configured names of that family in their configured order, to its channels in channel order (module
+    docstring). None when a family drew more lines than the configuration has lasers of it."""
+    fams = guide.families(list(lines))
+    used: dict[str, int] = {}
+    out = []
+    for _, fam in drew:
+        k = used.get(fam, 0)
+        names = fams.get(fam, [])
+        if k >= len(names):
+            return None
+        out.append(names[k])
+        used[fam] = k + 1
+    return out
+
+
+def _drew_words(drew: list) -> str:
+    parts = [f"the {guide.line_label(ch)} laser drew a {fam} line" for ch, fam in drew]
+    return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+
+
+def _burst_misfit(lines: Any, drew: list) -> ApiError:
+    """The families the channels drew do not fit the configured lasers."""
+    fams = guide.families(list(lines))
+    have = " and ".join(f"{len(v)} {f}" for f, v in fams.items())
+    return ApiError(409, f"Not captured: the laser lines do not fit the settings ({have}): switched on alone, "
+                         f"{_drew_words(drew)}", "Check Line lasers in Settings and how the lasers are wired, then "
+                                                 "capture again")
+
+
+def _wiring_notice(drew: list) -> str | None:
+    """The session's notice when a channel draws another family than its name says (None: as named)."""
+    odd = [(ch, fam) for ch, fam in drew if guide._family(ch) != fam]
+    if not odd:
+        return None
+    return (f"The lasers are wired in another order than the settings say (switched on alone, {_drew_words(odd)}). "
+            "The laser step allows for it.")
+
+def _burst_moved() -> ApiError:
+    # hand-held: mostly the scanner still arriving at the spot right after "steady" (BRIEF6)
+    return ApiError(409, "Not captured: the scanner or the board moved while the lasers took turns",
+                    "Hold the scanner and the board still until the view is captured")
+
+
+def _burst_turned(name: str, fam: str, before: str) -> ApiError:
+    """A channel's line read as the other family than in the session's views before (module docstring)."""
+    return ApiError(409, f"Not captured: a laser line was read as the other direction this time (the "
+                         f"{guide.line_label(name)} laser drew a {fam} line, a {before} line in the views before)",
+                    "Hold the scanner level and capture again")
+
+
+def _burst_refusal(why: str | None, name: str) -> ApiError:
+    """The 409 of a burst that ran out of frames or time, by what was wrong last (None: nothing, the
+    pictures came too slowly)."""
+    if why == "board":
+        return ApiError(409, "Not captured: the board was not found while the lasers took turns",
+                        "Keep the whole board in view until the view is captured")
+    if why == "fast":
+        return ApiError(409, "Not captured: the scanner or the board moved too fast while the lasers took turns",
+                        "Hold steady for a moment until the view is captured")
+    if why == "line":
+        return ApiError(409, f"Not captured: the laser switched on as {guide.line_label(name)} showed no line on the "
+                             "white margin while it was lit alone", "Keep every line on the paper around the pattern "
+                                                                    "until the view is captured")
+    if why == "stale":
+        return ApiError(409, "Not captured: the pictures still showed the lasers from before each switch while the "
+                             "lasers took turns", "Capture again. If it keeps happening, please report it")
+    return ApiError(409, "Not captured: the pictures came too slowly while the lasers took turns",
+                    "Close programs you do not need, then capture again")
+
+
 def _level_notice(levels: dict, direction: str | None) -> str:
     """The one notice of a laser step whose brightness the session set (module docstring)."""
     def pct(v: float) -> str:
@@ -241,10 +367,23 @@ def _replace(tmp: Path, dst: Path) -> None:
 
 
 BURST_SETTLE_FRAMES = {"camera": 3, "sim": 1}  # frames to let pass after a laser switch before one is kept
-BURST_MOVE_PX = 2.0  # the board may move this much (90th percentile of its corners) while the lasers take turns
+# the board may drift this much (90th percentile of its corners against the judged frame, at 1280 px width, scaled
+# with the picture width) while the lasers take turns: the laser solve uses each one-laser frame on its own, so a
+# hand-held scanner may drift; beyond this the view is not the one the guide judged
+BURST_MOVE_PX = 60.0
+# each laser waits this long (wall time since its switch) for a frame with a board pose, no blur, only its own family
+# on the margin and its line there, whatever the frame rate (at 60 fps six frames were less than the camera's lag)
+BURST_WAIT_S = 0.6
+BURST_NOTICE_S = 5.0  # a refused automatic capture is told at most this often (auto-capture tries again and again)
+_clock = time.monotonic  # the bursts' wall clock (the tests run it with the frames)
+# a burst ends by itself after this (wall time) with its reason, before a manual capture's wait (BURST_TIMEOUT_S)
+# would blame the camera: the worst case, 4 x (3 + 6) frames at 0.3 s a processed frame, is 10.8 s
+BURST_DEADLINE_S = 6.5
+_NOT_YET = 1 << 62  # burst["after"] until the first laser is lit: no frame is kept before that
 BURST_INDEX0 = 100000  # frame indices of the one-laser frames in the snapshot recording start here
 BURST_TIMEOUT_S = 8.0  # a manual capture waits this long for its one-laser frames
-ONE_AT_A_TIME_TEXT = " For each view the lasers light up one at a time: hold the board still until the view is captured."
+ONE_AT_A_TIME_TEXT = (" For each view the lasers light up one at a time: hold the scanner and the board still until the "
+                      "view is captured.")
 
 
 # --------------------------------------------------------------------------- the snapshot recording
@@ -398,7 +537,8 @@ class CalibrationSession:
         self._snap: SnapshotRecording | None = None
         self._next_index = 0
         self._latest: tuple[Any, guide.Detection] | None = None
-        self._steady = guide.SteadyTracker()
+        # the lasers step is steady by speed (a hand-held scanner); the other steps keep their rule
+        self._steady = guide.SpeedSteadyTracker() if kind == "lasers" else guide.SteadyTracker()
         self._steady_reset = False
         self._t0: float | None = None
         self._t_last_capture: float | None = None
@@ -430,6 +570,11 @@ class CalibrationSession:
         self._burst: dict | None = None
         self._seen_index = -1  # the newest frame index the device delivered
         self._next_lit = BURST_INDEX0
+        self._t_burst_notice: float | None = None  # when a refused automatic capture was last told
+        self._wiring_told = False  # the notice that the lasers are wired in another order was given
+        self._wiring_logged: str | None = None  # the channel table last written to the log
+        # channel -> family each channel drew in the first stored view: the same in every view of the session
+        self._wiring: dict[str, str] | None = None
         # told what became of each processed frame: (index, "taken" | "refused" | "wait"), and (None,
         # "ended") at stop; only the tests' simulated operator listens (SimBoardCamera's view_hold_s)
         self._on_view = on_view
@@ -585,6 +730,7 @@ class CalibrationSession:
                 safe_call("stopping the IMU recording", lambda: self.imu_stop(auto=True))
             frame = self._slot.take(timeout=0.05)
             if frame is None:
+                safe_call("ending a burst without frames", self._burst_overdue)
                 continue
             try:
                 d = det.detect(frame)
@@ -594,6 +740,7 @@ class CalibrationSession:
                     log.exception("board detection failed on frame %d", frame.index)
                     self._notify("warn", "The board could not be looked for in one picture. The calibration keeps "
                                          "trying.")
+                safe_call("ending a burst without usable frames", self._burst_overdue)
                 continue
             self._errors = 0
             try:
@@ -802,8 +949,11 @@ class CalibrationSession:
     # ------------------------------------------------------------------ one laser at a time
     def _begin_burst(self, frame: Any, d: guide.Detection, auto: bool) -> dict:
         """Start lighting the lasers one at a time for a view of ``frame`` (module docstring)."""
-        burst = {"frame": frame, "d": d, "auto": auto, "names": list(self.lines), "i": 0, "got": [],
-                 "after": 0, "done": threading.Event(), "result": None}
+        now = _clock()
+        burst = {"frame": frame, "d": d, "auto": auto, "names": _channel_order(self.lines), "i": 0, "got": [],
+                 "after": _NOT_YET, "done": threading.Event(), "result": None, "prev": d, "why": None,
+                 "t0": now, "t_switch": now, "deadline": now + BURST_DEADLINE_S, "looked": 0, "seen": [],
+                 "phase": "dark", "drew": []}
         with self._emit_lock, self._lock:  # no brightness change from here until the burst ends
             if self._burst is not None:
                 raise ApiError(409, "Not captured: the lasers are still taking turns for the last view",
@@ -823,20 +973,55 @@ class CalibrationSession:
             return self.state == "capturing" and not self._stop.is_set()
 
     def _switch(self, burst: dict) -> None:
+        """Every laser off ("dark", before each channel) or the current channel alone ("lit")."""
         name = burst["names"][burst["i"]]
-        if not self._capturing():  # solving or ended meanwhile: the manager has the emitters now
-            self._end_burst(burst, ApiError(409, "Not captured: the calibration moved on", "capture again"))
-            return
-        try:
-            self._light((name,))
-        except Exception as e:
-            log.warning("the %s laser could not be switched on alone: %s", name, e)
-            self._end_burst(burst, ApiError(409, f"Not captured: the {guide.line_label(name)} laser could not be "
-                                                 "switched on alone.", "Check the USB cable of the control board "
-                                                                       "(Pico or ESP32), then capture again."))
-            return
+        dark = burst.get("phase", "lit") == "dark"
+        # under the emit lock: the manager switches the emitters off holding it too (solve, end), so its off
+        # always comes after this switch, never before it (LOCK ORDER in __init__)
+        with self._emit_lock:
+            if not self._capturing():  # solving or ended meanwhile: the manager has the emitters now
+                self._end_burst(burst, ApiError(409, "Not captured: the calibration moved on", "capture again"))
+                return
+            try:
+                self._light(() if dark else (name,))
+            except Exception as e:
+                log.warning("the %s laser could not be switched on alone: %s", name, e)
+                self._end_burst(burst, ApiError(409, f"Not captured: the {guide.line_label(name)} laser could not be "
+                                                     "switched on alone.", "Check the USB cable of the control board "
+                                                                           "(Pico or ESP32), then capture again."))
+                return
+            if not self._capturing():  # left capturing during the light call (a stop): its off comes after this
+                self._end_burst(burst, ApiError(409, "Not captured: the calibration moved on", "capture again"))
+                return
         with self._lock:
-            burst["after"] = self._seen_index + self._settle
+            ended = bool(burst.get("ending"))
+            if not ended:
+                # no settle frames: a frame from before this switch shows the last channel (dark phase: not dark)
+                # or no line (lit phase, after the dark frame), and is waited for either way
+                burst["after"] = self._seen_index
+                burst["t_switch"] = _clock()
+                if not dark:
+                    burst["seen"] = []
+        if ended:  # ended meanwhile (a manual capture's wait): never leave one laser lit alone
+            self._relight()
+
+    def _relight(self) -> None:
+        """Every laser on again while still capturing, checked and lit under the emit lock: a solve or an end
+        leaves capturing and switches the emitters off holding it, so this never comes after that off.
+        ``_emit_lock`` is an RLock: the switch's error paths, which hold it already, take it again."""
+        with self._emit_lock:
+            if self._capturing():
+                safe_call("lighting every laser again", lambda: self._light(None))
+
+    def _burst_overdue(self) -> None:
+        """No frame came (the processing thread's wait ran out): a burst past its deadline ends with its
+        reason and every laser is lit again, frames or not (else the lasers stay off until frames resume)."""
+        with self._lock:
+            burst = self._burst
+        if burst is None or burst["done"].is_set() or _clock() <= burst.get("deadline", float("inf")):
+            return
+        name = burst["names"][min(int(burst["i"]), len(burst["names"]) - 1)]
+        self._end_burst(burst, _burst_refusal(burst.get("why"), name))
 
     def _burst_step(self, burst: dict, frame: Any, d: guide.Detection) -> None:
         if burst["done"].is_set():
@@ -844,19 +1029,76 @@ class CalibrationSession:
         if not self._capturing():
             self._end_burst(burst, ApiError(409, "Not captured: the calibration moved on", "capture again"))
             return
+        name = burst["names"][burst["i"]]
+        prev, burst["prev"] = burst.get("prev"), d  # the speed rule compares consecutive frames, settle frames too
+        now = _clock()
+        if now > burst.get("deadline", float("inf")):
+            self._end_burst(burst, _burst_refusal(burst.get("why"), name))
+            return
         if int(frame.index) <= burst["after"]:
             return
+        burst["looked"] = burst.get("looked", 0) + 1
+        dark = burst.get("phase", "lit") == "dark"
         d0 = burst["d"]
         moved = None
         if d.ids_l is not None and d0.ids_l is not None and len(d.ids_l) and len(d0.ids_l):
             moved = guide._corner_motion(d0.corners_l, d0.ids_l, d.corners_l, d.ids_l)
-        if moved is None or moved > BURST_MOVE_PX:
-            self._end_burst(burst, ApiError(409, "Not captured: the board moved while the lasers took turns",
-                                            "hold the board still until the view is captured"))
+        speed = None  # px a second since the previous frame
+        if prev is not None and prev.ids_l is not None and len(prev.ids_l) >= 4 and len(d.ids_l) >= 4:
+            m = guide._corner_motion(prev.corners_l, prev.ids_l, d.corners_l, d.ids_l)
+            if m is not None:
+                speed = m / max(d.t - prev.t, 1e-3)
+        counts = _family_points(d)
+        burst.setdefault("seen", []).append(("off" if dark else "on", moved, speed, counts["vertical"],
+                                             counts["horizontal"]))
+        if moved is not None and moved > BURST_MOVE_PX * float(d.image_size[0]) / 1280.0:
+            burst["why"] = "drift"
+            self._end_burst(burst, _burst_moved())
             return
-        burst["got"].append((burst["names"][burst["i"]], frame))
+        shown = [f for f, n in counts.items() if n >= guide.LINE_MIN_POINTS]
+        why = None
+        if moved is None or d.T_cb is None:
+            why = "board"
+        elif dark:
+            # every laser off: a frame with no line on the margin proves the camera shows the lasers' new state, so
+            # the next channel's frames cannot be from before its switch (the line just kept was on the margin, and the
+            # board moves little in a frame)
+            if shown:
+                why = "stale"
+            else:
+                burst["phase"] = "lit"
+                self._switch(burst)
+                return
+        elif guide.speed_ok(prev, d) is False:
+            why = "fast"
+        elif len(shown) > 1:
+            why = "stale"  # both families: every laser still lit
+        elif not shown:
+            why = "line"
+        if why is not None:
+            burst["why"] = why
+            if now - burst.get("t_switch", now) >= BURST_WAIT_S - 1e-9:
+                self._end_burst(burst, _burst_refusal(why, name))
+            return
+        # named by what the frame shows: the family of its line, then the next of that family's configured names
+        fam = shown[0]
+        with self._lock:
+            before = (self._wiring or {}).get(name) if self.views else None
+        burst["drew"].append((name, fam))
+        if before is not None and before != fam:
+            # the channel table is the session's (its first stored view): one misread frame must not swap two names
+            burst["why"] = "turned"
+            self._end_burst(burst, _burst_turned(name, fam, before))
+            return
+        given = _given_names(self.lines, burst["drew"])
+        if given is None:
+            burst["why"] = "misfit"
+            self._end_burst(burst, _burst_misfit(self.lines, burst["drew"]))
+            return
+        burst["got"].append((given[-1], frame))
         burst["i"] += 1
         if burst["i"] < len(burst["names"]):
+            burst["phase"] = "dark"
             self._switch(burst)
             return
         self._end_burst(burst, None)
@@ -868,12 +1110,16 @@ class CalibrationSession:
             if burst.get("ending"):
                 return  # ended by another thread
             burst["ending"] = True
-        if self._capturing():
-            safe_call("lighting every laser again", lambda: self._light(None))
+        self._relight()
+        safe_call("logging the lasers' turns", lambda: self._log_burst(burst, error))
         result: Any = error
         if error is None:
             try:
                 result = self._store(burst["frame"], burst["d"], burst["auto"], lit=burst["got"])
+                with self._lock:
+                    if self._wiring is None or len(self.views) <= 1:  # the first view (again, after deleting all)
+                        self._wiring = dict(burst.get("drew") or [])
+                safe_call("telling how the lasers are wired", lambda: self._tell_wiring(burst))
                 if burst["auto"]:
                     self._steady.reset()
                     safe_call("publishing the session", self._on_change)
@@ -890,6 +1136,51 @@ class CalibrationSession:
             if self._burst is burst:
                 self._burst = None
         burst["done"].set()
+
+    def _tell_wiring(self, burst: dict) -> None:
+        """A view stored: when a channel drew another family than its name says, one INFO line with the
+        whole table (channel -> family seen -> name given), once a session and again only when it changes,
+        and, once a session, a notice."""
+        drew = burst.get("drew") or []
+        text = _wiring_notice(drew)
+        if text is None:
+            return
+        given = _given_names(self.lines, drew) or []
+        table = ", ".join(f"{ch} -> {fam} -> {g}" for (ch, fam), g in zip(drew, given))
+        if table != self._wiring_logged:
+            self._wiring_logged = table
+            log.info("laser wiring differs from the names (channel -> line seen -> name given): %s", table)
+        if not self._wiring_told:
+            self._wiring_told = True
+            self._notify("info", text)
+
+    def _log_burst(self, burst: dict, error: ApiError | None) -> None:
+        """One INFO line per burst: a stored view (frames looked at, ms), or a refusal with its laser, reason
+        and numbers per frame looked at for that laser; a refused automatic capture is also told (notify), at
+        most every :data:`BURST_NOTICE_S` (auto-capture tries again and again)."""
+        ms = 1000.0 * (_clock() - burst.get("t0", _clock()))
+        looked = int(burst.get("looked", 0))
+        if error is None:
+            log.info("laser burst view stored: lasers=%s frames=%d over %.0f ms", ",".join(burst["names"]), looked, ms)
+            return
+
+        def num(v: Any, fmt: str) -> str:
+            return "-" if v is None else format(v, fmt)
+
+        i = min(int(burst.get("i", 0)), len(burst["names"]) - 1)
+        seen = "; ".join(f"{ph} drift={num(m, '.1f')} speed={num(v, '.0f')} vertical={nv} horizontal={nh}"
+                         for ph, m, v, nv, nh in burst.get("seen", [])[-12:])
+        log.info("laser burst refused (%s): laser=%s reason=%s frames=%d over %.0f ms; per frame of this laser "
+                 "[lasers off/on, drift px vs the judged frame, speed px/s vs the previous frame, margin points "
+                 "per family]: %s; %s", "auto" if burst.get("auto") else "manual", burst["names"][i],
+                 burst.get("why") or "-", looked, ms, seen or "none", error.detail)
+        if not burst.get("auto") or not self._capturing() or error.status != 409:
+            return
+        now = _clock()
+        if self._t_burst_notice is not None and now - self._t_burst_notice < BURST_NOTICE_S:
+            return
+        self._t_burst_notice = now
+        self._notify("warn", f"{error.detail} {error.hint}" if error.hint else error.detail)
 
     def _live(self, d: guide.Detection, steady: float, ready: bool, reason: str | None, views: list) -> dict:
         lo, hi = TARGET_VIEWS[self.kind]
@@ -1051,7 +1342,7 @@ class CalibrationSession:
         with self._emit_lock:  # the frame's index and the level it was lit at, read together
             if int(latest[0].index) <= self._level_after or self._level_unsure is not None:
                 raise ApiError(409, "Not captured: the laser brightness was just changed.",
-                               "Hold the board still for a moment, then capture again.")
+                               "Hold the scanner and the board still for a moment, then capture again.")
             if self._light is None:
                 view = self._store(latest[0], d, auto=False, laser_level=self.laser_level)
                 self._steady_reset = True

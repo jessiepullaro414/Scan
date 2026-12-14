@@ -32,6 +32,7 @@ Each returns plain JSON-serialisable reports; ``progress(k, n)`` callbacks are o
 """
 from __future__ import annotations
 
+import copy
 import logging
 from dataclasses import replace
 from pathlib import Path
@@ -335,11 +336,19 @@ def lasers_from_recording(
                                                   and any(line_family(m) == line_family(n) for m in missing if is_line_name(m)))]
     if region == "margin" and missing and observations and observations[0].page is not None:
         extra, rep2 = fit_laser_planes(observations, K, names=tuple(refit), ransac_thresh_mm=ransac_thresh_mm, region="both")
-        extra = {n: p for n, p in extra.items() if n in missing}
+        take = set(missing)
+        for fam, frep in (rep2.get("families") or {}).items():
+            if frep.get("renamed"):
+                # one laser at a time: the refit named the family's planes by geometry, the first fit (a plane
+                # short) could not; taking only the missing name could give one sheet two names
+                take |= {n for n in refit if is_line_name(n) and line_family(n) == fam}
+                report["families"][fam] = frep
+        extra = {n: p for n, p in extra.items() if n in take}
         for name, plane in extra.items():
-            log.warning("laser %r: too few margin points (%s); fitted on board + margin instead",
-                        name, report["lasers"][name].get("reason"))
-            rep2["lasers"][name]["fallback_from_margin"] = report["lasers"][name].get("reason")
+            if name in missing:
+                log.warning("laser %r: too few margin points (%s); fitted on board + margin instead",
+                            name, report["lasers"][name].get("reason"))
+                rep2["lasers"][name]["fallback_from_margin"] = report["lasers"][name].get("reason")
             report["lasers"][name] = rep2["lasers"][name]
             planes[name] = plane
             region_used[name] = "both"
@@ -360,9 +369,18 @@ def lasers_from_recording(
         report["residuals"] = res
     if calib.lasers:
         report["change_vs_input"] = {n: _plane_change(calib.lasers[n], planes[n]) for n in planes if n in calib.lasers}
+    # one laser at a time, channels not in geometric order: the planes were named by geometry
+    # (fit_laser_planes), so each one-laser row says the plane's name (its channel's in lit_as)
+    renamed = {ch: n for f in (report.get("families") or {}).values() for ch, n in (f.get("renamed") or {}).items()}
+    for row in per_frame:
+        if row.get("lit") in renamed:
+            row["lit_as"], row["lit"] = row["lit"], renamed[row["lit"]]
     if several:  # per-frame counts per laser of those families, now that their planes are known
         line_names = _line_names(names)
         for row, obs in zip((r for r in per_frame if r["board"]), observations):
+            if obs.lit in renamed:  # counted for the plane its channel lit (the observation itself is left as it is)
+                obs = copy.copy(obs)
+                obs.lit = renamed[obs.lit]
             row["points"] = _point_counts(obs, K, line_names, planes)
     report.update(recording=str(rec_path), frames=len(per_frame), frames_with_board=len(observations),
                   board=spec.describe(), paper=paper, margin_mm=float(margin_mm), per_frame=per_frame)

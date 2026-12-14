@@ -19,7 +19,11 @@ virtual clock behaves like a real camera):
 * **usable**: stereo needs >= 8 corners seen by both cameras; lasers / check need a board pose and
   >= 15 margin points on each laser line;
 * **steady** (:class:`SteadyTracker`): the corners moved less than 1 px (90th percentile of the
-  common corners, both cameras for stereo) between processed frames, for 0.5 s;
+  common corners, both cameras for stereo) between processed frames, for 0.5 s; the lasers step
+  is steady by speed instead (:class:`SpeedSteadyTracker`): the corners moved at most 24 px (at
+  1280 px width) during the last 0.25 s, and no faster than that between any two of those frames
+  (at least 1.5 px allowed, for detection noise), so a hand-held scanner is steady enough (the laser solve
+  uses each frame on its own: only blur inside one exposure hurts);
 * **new** (:func:`novelty`): compared with every captured view, the board centre moved more than
   12 % of the image width, or its distance changed more than 10 %, or its normal turned more
   than 8 deg.
@@ -84,7 +88,7 @@ from typing import Any, Sequence
 
 import numpy as np
 
-__all__ = ["Detection", "BoardDetector", "SteadyTracker", "novelty", "usable_reason", "coverage", "diversity",
+__all__ = ["Detection", "BoardDetector", "SteadyTracker", "SpeedSteadyTracker", "novelty", "usable_reason", "coverage", "diversity",
            "next_hint", "region_of", "finish_label", "line_label", "families", "line_problems", "meet_distance",
            "planes_meet_mm", "meets_in_range", "MIN_COMMON", "LINE_MIN_POINTS", "STEADY_PX", "STEADY_S", "COOLDOWN_S", "DISTANCE_RANGE",
            "DISTANCE_BINS", "TILT_NAMES", "GRID", "STANDARD_LINES"]
@@ -97,6 +101,14 @@ LINE_MIN_POINTS = 15  # lasers / check: margin points per laser line (ohs.app.ca
 MARGIN_CLEARANCE_MM = 5.0  # the laser fit's margin clearance (calib_flow lasers_from_recording margin_mm)
 STEADY_PX = 1.0
 STEADY_S = 0.5
+# the lasers step, steady by speed (SpeedSteadyTracker): at most 24 px (at 1280 px width) in the last 0.25 s, 96 px
+# a second: 1.5 px of blur in a 15.6 ms exposure (blur smears the corners and the line alike, both read at their
+# centres, so a pixel or two of it does not bias the plane)
+LASER_STEADY_PX = 24.0
+LASER_STEADY_S = 0.25
+# ... and between any two frames at most that speed for the time between them, never less than this (above the
+# corners' noise at 60 fps, where two frames are 17 ms apart)
+SPEED_FLOOR_PX = 1.5
 COOLDOWN_S = 1.0
 NEW_SHIFT_FRAC = 0.12
 NEW_DIST_FRAC = 0.10
@@ -1128,6 +1140,65 @@ class SteadyTracker:
                 moved = mr is None or mr >= self.max_px
         if moved or self._since is None:
             self._since = d.t
+        return float(np.clip((d.t - self._since) / self.hold_s, 0.0, 1.0)) if self.hold_s > 0 else 1.0
+
+
+def _speed_limit(d: Detection, dt: float, hold_s: float, max_px: float) -> float:
+    """Pixels the corners may move in ``dt`` s at ``max_px`` per ``hold_s`` (scaled with the width),
+    never less than :data:`SPEED_FLOOR_PX`."""
+    scale = float(d.image_size[0]) / 1280.0
+    if hold_s <= 0:
+        return float("inf")
+    return max(SPEED_FLOOR_PX * scale, max_px * scale * max(0.0, float(dt)) / hold_s)
+
+
+def speed_ok(prev: Detection | None, d: Detection, hold_s: float = LASER_STEADY_S,
+             max_px: float = LASER_STEADY_PX) -> bool | None:
+    """Did the board move slowly enough from ``prev`` to ``d`` (:func:`_speed_limit`, 90th percentile
+    of the common left corners)? None when the two cannot be compared (too few common corners)."""
+    if prev is None or prev.ids_l is None or d.ids_l is None or len(prev.ids_l) < 4 or len(d.ids_l) < 4:
+        return None
+    m = _corner_motion(prev.corners_l, prev.ids_l, d.corners_l, d.ids_l)
+    if m is None:
+        return None
+    return m <= _speed_limit(d, d.t - prev.t, hold_s, max_px)
+
+
+class SpeedSteadyTracker:
+    """Steady by speed (the lasers step; see the module docstring): the left corners moved at most
+    ``max_px`` (90th percentile, at 1280 px width, scaled with the picture width) during the last
+    ``hold_s`` of frame time, and between any two of those frames at most that speed for the time
+    between them (never less than :data:`SPEED_FLOOR_PX`), so a board jumping back and forth is not
+    steady. Each frame is compared with every frame of that window and with the newest one before
+    it, so a slow camera cannot hide a fast board. Same interface as :class:`SteadyTracker`."""
+
+    def __init__(self, hold_s: float = LASER_STEADY_S, max_px: float = LASER_STEADY_PX) -> None:
+        self.hold_s, self.max_px = float(hold_s), float(max_px)
+        self._hist: list[Detection] = []
+        self._since: float | None = None
+
+    def reset(self) -> None:
+        self._hist, self._since = [], None
+
+    def update(self, d: Detection) -> float:
+        """Progress 0..1 of the hold after this detection."""
+        if len(d.ids_l) < 4:
+            self.reset()
+            return 0.0
+        hist = [p for p in self._hist if p.t <= d.t]
+        older = [p for p in hist if d.t - p.t > self.hold_s]
+        compare = [p for p in hist if d.t - p.t <= self.hold_s] + older[-1:]
+        moved = len(hist) < len(self._hist) or not hist  # time went back, or the first frame
+        for p in compare:
+            m = _corner_motion(p.corners_l, p.ids_l, d.corners_l, d.ids_l)
+            if m is None or m > _speed_limit(d, d.t - p.t, self.hold_s, self.max_px):
+                moved = True
+                break
+        if moved or self._since is None:
+            self._since, hist = d.t, []
+        self._hist = [p for p in hist if d.t - p.t <= self.hold_s] + [d]
+        if older and not moved:
+            self._hist.insert(0, older[-1])  # the newest frame before the window stays for the next comparison
         return float(np.clip((d.t - self._since) / self.hold_s, 0.0, 1.0)) if self.hold_s > 0 else 1.0
 
 

@@ -1569,6 +1569,36 @@ calibrated. that way I can use it as a test to ensure its working before the sof
   with four busy threads: reply 553 ms before, about 50 ms after, no timeout. See VALIDATION.md.
 - **Left:** the app reconnecting by itself after a lost board, and no laser step without one.
 
+### [x] X4e. The laser step takes views from a hand-held scanner, whatever channel a laser is on (M)
+*Asked for 2026-12-13 by the owner ("I am human and I cannot hold the scanner perfectly still", "you need to help
+me in software"), after the guide found all four lines and refused every capture.*
+- **Why:** the laser solve uses each one-laser frame on its own, so drift between the frames does not matter, only
+  blur inside one exposure; and on the owner's build the lasers sit on other channels than their names say.
+- **What (done 2026-12-13, `ohs/server/calibration.py`, `calib_guide.py`, `calib_results.py`,
+  `ohs/app/calib_flow.py`, `ohs/calib/laser_planes.py`):** steady is a speed limit in the lasers step, the lasers
+  take turns through the dark and a frame is named by the line it shows, every refusal says why, the check step
+  says what it found, the solver names planes by geometry. 15 hand-held views in three minutes and a Good
+  calibration on the real scanner. See VALIDATION.md.
+- **Left:** X4d, X4f, the doubled "Not captured" in the panel.
+
+### [ ] X4d. The laser and check steps set the camera's exposure themselves (M)
+*Found 2026-12-13 on the owner's scanner (VALIDATION.md, "The laser step on the real scanner").*
+- **Why:** under automatic exposure the white paper clips and a laser line on it cannot be read; a short exposure
+  (-6 with the room lights on) makes it readable, but left in the settings it makes scans nearly black. Dimming
+  the lasers instead is the wrong tool (weaker line against the paper; the dimming disturbs the board's link).
+- **What:** the lasers and check steps set a short exposure while they run (stepped by the page's level, about 60
+  to 120 of 255) and put the automatic exposure back when they end (works on this camera); "switch on more
+  light" when the board would no longer be found; X4b's laser dimming goes. Then the same idea for scanning.
+- **Also open:** why dimmed (10 kHz) emitters disturb the board's link on this build.
+
+### [ ] X4f. A laser's channel is a setting the laser step learns (M)
+*Found 2026-12-13: on the owner's build channels v and h draw horizontal lines, v2 and h2 vertical ones.*
+- **Why:** the laser step copes (X4e), but brightness shares (`LasersConfig.channel_of`, `channel_scales`), the
+  family levels in `Pico.set_emitters`, the self-test's names and levels and X4b's control still take the channel
+  from the name, so on such a build they act on the other lasers.
+- **What:** `[lasers] channels`, learned and written by the laser step from its channel table (told to the user),
+  used wherever a name or a family becomes a channel. Default unchanged for a build wired as drawn.
+
 ## What this plan leaves out
 
 - Anything the roadmap marks as waiting for the real scanner, apart from the tasks marked
