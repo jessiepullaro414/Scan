@@ -9841,6 +9841,81 @@ lasers and check steps themselves with the board in hand (the next run of the la
 
 **Checks.** From a frozen copy of the index, fifteen test files: 402 passed and 1 deselected (a hardware test) on the graphics card and the same on the processor, ruff clean, guide check 0 problems, no driver timeout (5 before, 5 after).
 
+## Scanning without the dot projector: what was measured (2026-12-13 and 14)
+
+The owner's dot projector does not work; live scans tracked one frame and then showed "Pointing away from the
+scanned area" for the rest of the scan. Five recordings of that evening and a static capture (a wall, a spool, a
+box; lasers off, dots only, each laser alone, an exposure sweep) were measured. Everything here is from the real
+scanner; there is no ground truth for these scenes, so the plane numbers show consistency, not accuracy.
+
+**The dots show no pattern at all.** Dots at 100 % against dots off, mean of 30 frames each: the picture is
+brighter by 2.0 of 255 and the high-pass difference holds only edges and glints (std 1.66 against 0.14 for two
+halves of the dots-off set: a smooth glow, no spots).
+
+**Each laser's channel** (confirms the table the laser step logs): channel v and h draw horizontal lines, v2 and
+h2 vertical ones.
+
+**Why tracking held one frame.** Not the missing depth alone: the tracking model on the graphics card keeps a
+ray-cast hit only where the observed surface extends 8 mm around it (`gpu_border_mm`). The first frame's filtered
+depth is in fragments narrower than that, so the cast of the one-frame model shows a median of 217 pixels at the
+live size (0 at full size) where `min_model_px` asks for 300; a lost frame is never fused, so the model stays
+that first frame. Recording 220726 on the processor model with the same rule emulated (half size, every 5th
+frame): 113 of 154 frames tracked without the border rule, 1 of 154 with 8 mm, 127 with 2 mm. On the card (live
+size, every 2nd frame): 1 of 385.
+
+**Dark pictures cost the filtered depth** (static set, processor matcher, full size; the camera had kept a manual
+exposure, see X4d):
+
+| Left picture's median | Raw depth valid | Filtered (tracking) depth valid |
+|---|---|---|
+| 141 (automatic exposure) | 41 % | 16.7 % |
+| 47 (-6) | 36 % | 9.2 % |
+| 32 (-7) | 25 % | 1.5 % |
+| 25 (-8) | 12 % | 0.9 % |
+
+The recordings sit at 23 to 32: at full size 220726 has 22 % raw and 1.2 % filtered depth, and offline processing
+(full size) fails `bad_depth` from the second frame on. Only 7 to 9 % of the valid raw depth lies near a laser line.
+
+## A pose from the pictures' own detail: the module (FEATURE_PLAN X4h, 2026-12-14)
+
+`ohs/track/feature_odometry.py` (`FeatureOdometry`): corners followed by optical flow on the contrast-equalised
+left picture, with laser light and bright ridges masked by at least the flow window's half width; a depth per
+corner from the right picture; the pose by PnP-RANSAC against world landmarks, the rotation weighted 90 % to the
+gyro when there is one; after a loss a relocalisation against the last followed frame and stored keyframes, and
+no pose until one is proven. It can be started at a given pose and corrected from outside, for a hand-over to and
+from the depth tracker. **Nothing uses it yet** (the hook is X4i).
+
+**Synthetic scene with ground truth** (textured floor and box top, 320x200, a 60-frame loop): worst error 0.23 mm
+and 0.04 deg with the gyro, 0.30 mm and 0.05 deg without; no feature within the flow window of a moving laser
+line; a blank stretch gives no pose, then the right pose again; a shifted copy of a known texture without a gyro is
+not taken for the known place.
+
+**On the real recordings** (full size, every frame, gyro on, the engine's laser lines as the mask):
+
+| Recording | Frames followed | Desk: distance of laser points from the fitted plane, median / p95 | Per-frame offset, std | Box top above the desk, angle to it |
+|---|---|---|---|---|
+| 220726 (box, cables, desk) | 641 of 770 | 1.16 / 5.45 mm | 2.23 mm | 67.1 mm, 0.84 deg |
+| 220744 (the same box) | 282 of 732 | 1.21 / 6.41 mm | 1.70 mm | 66.6 mm, 0.55 deg |
+| 220801 (plain desk, before the review's mends) | 84 of 410 | 0.21 / 0.64 mm | 0.19 mm | none |
+
+On 220744 it loses the scene at frame 282, when the scanner is lifted out of range, and does not find it again
+(it relocalises only from a similar distance and direction). The plain desk gives too few corners (median 44
+inliers). Time per frame on this PC's processor: about 85 ms at full size, 34 ms at half size, most of it the
+per-corner depth loop.
+
+**Reviewed** independently (geometry sound; thirteen points, all mended with tests except the optional mask of the
+right picture): a non-finite gyro sample could pass as a pose; the gyro blend hid a disagreeing PnP rotation (now
+its own reason, `gyro_disagrees`, over 3 deg); a correction from outside while lost left old keyframes in the old
+world; relocalising without a gyro was too easily satisfied (now twice the inliers, spread over the picture); a
+failed first frame stopped it for good. A re-weighted translation solve was tried and was worse on 220726 (desk
+1.81 / 5.85 mm against 1.16 / 5.45), so it is out. Widening the laser margin to the flow window cost 27 frames on
+220726 (668 to 641) for the certainty that no feature sees laser light.
+
+**Limits.** The rotation leans on the gyro, whose calibration on this scanner is Poor (0.72 deg). No loop closure.
+A finely speckled bright surface can be masked as laser-like.
+
+**Checks.** From a frozen copy of the index: `tests/test_track_feature_odometry.py` 23 passed with the graphics card present and 23 on the processor (the module itself runs on the processor), ruff clean.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

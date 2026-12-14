@@ -1609,6 +1609,35 @@ me in software"), after the guide found all four lines and refused every capture
 - **What:** `[lasers] channels`, learned and written by the laser step from its channel table (told to the user),
   used wherever a name or a family becomes a channel. Default unchanged for a build wired as drawn.
 
+### [ ] X4g. Tracking holds on a sparse first model (M)
+*Found 2026-12-13 on the owner's scanner, whose dot projector does not work (VALIDATION.md, "Scanning without the
+dot projector").*
+- **Why:** the graphics-card tracking model keeps only hits with 8 mm of observed surface around them; without
+  dots the first frame's depth is in fragments, the model shows under 300 pixels and the scan is lost from the
+  second frame for good.
+- **What:** a second ray cast with a 2 mm border when the first is too sparse, and when the model really is
+  fragmented; a dense scan must not change, bit for bit. A young model that stays lost may start again (off until
+  the pipeline handles it).
+- **State 2026-12-14:** built, reviewed, runs on the card (tests pass, no driver timeout). With the 2 mm rule
+  limited to a model's first 20 frames the real recording tracks exactly its first 21 frames at the live size (1
+  before) and is then lost: the limit by age is wrong, a fragmented-model test replaces it. Not committed.
+
+### [x] X4h. A pose from the pictures' own detail: the module (L)
+- **Why:** where the depth is missing altogether (220744: 0.14 % filtered depth) no ray-cast rule helps; the
+  pictures still hold 110 corners with a depth per frame.
+- **Done 2026-12-14:** `ohs/track/feature_odometry.py` with 23 tests, reviewed; 641 of 770 and 282 of 732 frames
+  followed on two real recordings, desk within 1.2 mm median (VALIDATION.md). Nothing uses it yet.
+
+### [ ] X4i. Scanning uses it, and says what it is doing (M)
+- **What:** the pipeline keeps a `FeatureOdometry` beside the depth tracker: the tracker stays in charge and
+  corrects it; when the tracker is lost and the odometry has a proven pose, that pose is used, the frame is fused
+  and the tracker starts from it (needs a set-pose entry on `MarkerlessTracker`). The result says which source
+  gave each pose.
+- **The app says** when the dots are on and no pattern is seen (compare a dots-on with a dots-off picture), when
+  the picture is too dark for depth, and when a scan runs on sparse depth.
+- **Also:** a descriptor-based relocaliser (220744 never found its desk again); the per-corner depth loop
+  vectorised; offline processing at the live size as an option for dark recordings.
+
 ## What this plan leaves out
 
 - Anything the roadmap marks as waiting for the real scanner, apart from the tasks marked
