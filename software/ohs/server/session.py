@@ -105,6 +105,10 @@ LOST_HINTS = {
 }
 
 
+#: still tracking, on the pictures' own detail while the depth is too sparse (code "features", state "ok")
+FEATURES_HINT = "Following the picture's detail: move slowly"
+
+
 def _num(x: Any) -> float | None:
     try:
         v = float(x)
@@ -135,6 +139,9 @@ def tracking_state(track: Any, mode: str) -> dict:
         code = str(info.get("reason", "lost"))
         out.update(state="lost", code=code,
                    reason=LOST_HINTS.get(code, "Tracking lost: go back slowly to the scanned area"))
+        return out
+    if info.get("source") == "features":  # placed by the pictures' detail (ohs.app.pipeline, "Feature odometry")
+        out.update(code="features", reason=FEATURES_HINT)
         return out
     if mode == "markers":
         n = int(info.get("n_tags", 0) or 0)
@@ -673,11 +680,14 @@ class ScanSession:
         if ok:
             self.n_tracked += 1
             self._last_good = T.copy()
-            keys = (self._coverage.frame_keys(res.depth, pipe.K, T) if res.depth is not None
+            # a frame placed by the pictures' detail alone (ohs.app.pipeline, "Feature odometry") keeps no depth and
+            # no coverage: a rewind's rebuild must not fuse it, and its pose is not ICP's
+            by_features = track.info.get("source") == "features"
+            keys = (self._coverage.frame_keys(res.depth, pipe.K, T) if res.depth is not None and not by_features
                     else np.zeros(0, np.int64))
             self._coverage.add(keys)
             depth_small = None
-            if res.depth is not None and self._is_keyframe(res.t, T):
+            if res.depth is not None and not by_features and self._is_keyframe(res.t, T):
                 depth_small = np.ascontiguousarray(res.depth[::2, ::2]).astype(np.float16)
                 self._kf_bytes += depth_small.nbytes
                 self._last_kf = (float(res.t), T.copy())
@@ -867,6 +877,8 @@ class ScanSession:
         trk = pipe.tracker if getattr(pipe, "dual_model", False) else None
         if rec_t is None:
             return 0
+        if hasattr(pipe, "reset_features"):  # the feature odometry follows the dropped stretch: starts afresh
+            pipe.reset_features()
         rec_t.reset()
         detail = bool(getattr(trk, "detail_mode", False))
         if trk is not None:

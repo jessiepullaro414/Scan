@@ -10068,6 +10068,49 @@ better then i expected ... a fantastic start".
 showed every recording lost from its second frame: that script does not run the scorecard's pipeline, and it was
 changed while the run was going. Not used for anything; the scorecard itself is the judge.
 
+## A pose from the pictures' own detail in scanning: an option, off (FEATURE_PLAN X4i, 2026-12-14)
+
+**What was built.** `PipelineParams.feature_odometry` hooks the module above into markerless scanning. It is
+**off by default** and no configuration file, command or API sets it. With it on: the odometry wakes on a frame
+ICP took on the small border, or on a frame ICP lost whose depth is sparse after a tracked frame that was sparse
+too (the depth the tracker tracks on: under 3 % of the filtered map, under 6 % of the raw-depth map in detail
+mode); ICP stays in charge and corrects it; on a frame ICP lost, the odometry's pose is taken ("features") only
+for a tracked step of quality 0.3 or more, on a frame whose own depth is under the line, and for at most 30
+frames and 150 mm since the last ICP pose. Such a frame is fused nowhere (not in the frame pass, not by a rewind):
+only its laser points are added, the report warns with their count, and `features_frames.csv` lists them. An error
+in the odometry switches it off for the scan.
+
+**Measured on the owner's dark recordings of 2026-12-13** (live size, every 2nd frame; frames tracked):
+
+| Recording | Path | Off | On | Placed from the pictures |
+|---|---|---|---|---|
+| 220726 | the card, through the pipeline (the round before "icp+features" was removed: 0 such frames) | 211 | 245 | 34 |
+| 220744 | the card, the same | 53 | 74 | 21 |
+| 220726 | processor path, 8 mm border emulated, final code | 294 | 295 | 1 |
+| 220744 | processor path, 8 mm border emulated, final code | 110 | 139 | 29 |
+| 220744 | processor path, no border, final code | 77 | 108 | 31 |
+
+The frames ICP tracked are the same off and on in every run. The frames placed from the pictures carry few laser
+points (1,325 on 220744 on the card, 1.28 mm median and 3.22 mm p95 off the desk plane, against 0.65 and 1.92 for
+the ICP frames; none on the processor runs), so their accuracy is hardly measured. Time on the card: 88 ms a
+frame while awake against 55 ms off on 220726 (63 against 42 on 220744); the 35 ms are the odometry's own work,
+also on the frames ICP holds, and a scan without dots keeps it awake throughout.
+
+**Why it is off.** Three things, each named in the code's docstring as work before it can be on: (1) the later
+stages of Make mesh fuse depth at the trajectory's poses and do not know these frames (the fuse at given poses,
+Straighten's edges, Refine, the measuring and merging code that reads depth at a pose); (2) the cost while awake
+(the proposal: run it only from an ICP failure, for the run cap); (3) the 6 % line in detail mode has a thin
+margin (the last tracked frame before 220744's dim stretch has 5.4 %). And the owner's scan of the same day,
+with the exposure corrected and the tracking fix, tracked 99 % in Make mesh without it.
+
+**Two reviews said no before this form.** The first: a normal scan's report changed, the odometry's pose was
+fused with no check against depth, no warning, no guard. The second: the hook read the filtered depth though a
+scan without dots now tracks on the raw depth; an "icp+features" path fused outside every guard (removed: it
+never fired on the card); a rewind fused the depth again. All mended or removed; what is not built is listed
+above.
+
+**Checks.** From a frozen copy of the change, with the default (off): the two recordings through the pipeline on the card track 211 of 385 and 53 of 366, as before the change; the scorecard (app chain, core set, on the card): 30 scene rows, every one identical; 15 pipeline, tracker and session test files: 406 passed and 3 skipped on the card, 398 passed and 11 skipped on the processor path; ruff clean on the changed files; the driver-timeout count 5 before and after. The reviewer's third reading: with the default, the new code changes no result, report or file.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

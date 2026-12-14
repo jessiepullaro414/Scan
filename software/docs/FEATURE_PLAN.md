@@ -1644,15 +1644,29 @@ dot projector").*
 - **Done 2026-12-14:** `ohs/track/feature_odometry.py` with 23 tests, reviewed; 641 of 770 and 282 of 732 frames
   followed on two real recordings, desk within 1.2 mm median (VALIDATION.md). Nothing uses it yet.
 
-### [ ] X4i. Scanning uses it, and says what it is doing (M)
-- **What:** the pipeline keeps a `FeatureOdometry` beside the depth tracker: the tracker stays in charge and
-  corrects it; when the tracker is lost and the odometry has a proven pose, that pose is used, the frame is fused
-  and the tracker starts from it (needs a set-pose entry on `MarkerlessTracker`). The result says which source
-  gave each pose.
-- **The app says** when the dots are on and no pattern is seen (compare a dots-on with a dots-off picture), when
-  the picture is too dark for depth, and when a scan runs on sparse depth.
-- **Also:** a descriptor-based relocaliser (220744 never found its desk again); the per-corner depth loop
-  vectorised; offline processing at the live size as an option for dark recordings.
+### [x] X4i. Scanning can use it: built as an option, off (M)
+*Built 2026-12-14; numbers and the reasons in VALIDATION.md, "A pose from the pictures' own detail in scanning".*
+- **What:** `PipelineParams.feature_odometry` (False; settable from Python only). The depth tracker stays in
+  charge; on a frame it lost, with sparse depth, the odometry's pose places the frame for at most 30 frames and
+  150 mm: its laser points are added under a warning in the report, its depth is fused nowhere. The result says
+  which source gave each pose (`info["source"]`, `frames.sources`, `features_frames.csv`), only when there are
+  such frames.
+- **Measured:** on the card 34 and 21 more frames on the two dark recordings (211 to 245, 53 to 74), 35 ms more
+  on every awake frame. The owner's scan with the corrected exposure tracked 99 % without it.
+- **Open before it can be on by default:** the later stages of Make mesh must leave these frames' depth out
+  (the fuse at given poses needs a laser-only set; the Studio's stages must read and copy `features_frames.csv`;
+  Straighten's edges; Refine; `measure/frame_depth`, `mesh/check`, `align/merge`, `align/tags`); the cost while
+  awake (run it only from an ICP failure, for the run cap); the thin margin of the 6 % line in detail mode.
+- **Idea kept for later:** ICP registered again from the odometry's pose, to rejoin after a loss (removed: no
+  frame on the card, and it fused outside every guard).
+
+### [ ] X4j. The app says what it sees (S)
+- **What:** the app says when the dots are on and no pattern is seen (compare a dots-on with a dots-off picture),
+  when the picture is too dark for depth, and when a scan runs on sparse depth (the tracker's count of poses on
+  the small border; detail mode from the first frames).
+- **Also, from X4h and the owner's first scan:** a descriptor-based relocaliser (220744 never found its desk
+  again); the odometry's per-corner depth loop vectorised; offline processing at the live size as an option for
+  dark recordings; Make mesh took 27 minutes for a 2-minute scan.
 
 ### [x] X5. A stress check, and lighter parts for 3D printing (L)
 *Asked for 2026-12-12, after a look at IMPLICIT (implicit.build: "lighter parts with lattices", in the browser).

@@ -191,6 +191,47 @@ with the stereo check but without the depth check (it has no depth of its own), 
 caller places its pose between the dot frames beside it and adds its points with
 :meth:`FramePipeline.add_laser_frame`. Neither changes anything for a frame that holds both lights.
 
+**Feature odometry** (ENGINE_PLAN X4i; :mod:`ohs.track.feature_odometry`; ``PipelineParams.feature_odometry``,
+off by default: off, none of this runs, not even the dormant checks). Without the dot pattern, in a dim room,
+the filtered depth can cover so little of the picture that ICP loses the scan for good. The pictures' own detail
+can then follow the scanner. The odometry is dormant on a scan ICP holds: it is not even made, a frame pays two
+comparisons, and nothing of the scan changes. It wakes on a frame ICP accepted on the tracker's small border
+(``info["sparse_model"]``) or on a frame ICP failed whose depth covers less than ``FEATURES_WAKE_VALID`` of the
+picture, as did the last tracked frame's (one frame without depth on a dense scan is no sparse scan; and the dots
+move with the scanner: on a dotted scan the odometry would follow them). "Depth" is always the map the tracker
+tracks on in its current mode: the filtered depth, or in detail mode the raw-depth map (:func:`with_raw_depth`, its
+line ``FEATURES_WAKE_VALID_DETAIL``). It
+starts at that frame or, when ICP failed, at the last tracked frame (kept while dormant: the rectified pair, its
+laser lines and its pose). Awake, every frame goes through it with the gyro increment the tracker gets and the
+frame's laser lines as its laser mask (the frame waits for its left lines). ICP stays in charge: a frame ICP tracked
+corrects the odometry (``set_pose``, only when the two are more than ``FEATURES_RESYNC_MM`` or
+``FEATURES_RESYNC_DEG`` apart). On a frame ICP failed, the odometry's pose is taken, ``info["source"] =
+"features"``, when its quality is at least ``FEATURES_MIN_QUALITY``, for a tracked step (not a relocalisation), on a
+frame whose own depth is under that line (depth ICP rejected is evidence against the pose) and within
+``FEATURES_RUN_FRAMES`` frames and ``FEATURES_RUN_MM`` of path since the last ICP pose; otherwise the frame is lost
+as before. The hook never registers or fuses: a "features" pose is fused nowhere (not here, not by the session's
+rewind, not by a later stage: ``features_frames.csv``, :mod:`ohs.app.process`); the tracker keeps its model and its
+own last pose (with its widening search), and goes on from there when the odometry gives up; only the frame's laser
+points are added at that pose (``features_laser_points``; the report warns). Every other tracked markerless frame is
+``"icp"``; :attr:`FramePipeline.pose_sources` counts them. After ``FEATURES_SLEEP_AFTER`` frames in a row that ICP
+tracked on the full border it is dormant again. An error of one of the odometry's own calls switches it off for the
+scan, ICP's result unchanged. Not while the scan's start (``start_frames``) or the detail probe is open, not in
+marker mode or with poses given (replay). The wake frame does the odometry's first-frame work twice (a one-frame
+spike of 100 to 200 ms).
+
+Open before it can be on by default: (1) the later stages must not fuse a "features" frame's depth. Only
+``features_frames.csv`` marks those frames today; :func:`ohs.app.process.process_recording` at given poses needs a
+laser-only set (its points added at the pose, its depth not fused); the processing studio needs to read that file
+where it builds poses from ``trajectory.csv`` and copy it with every stage; Straighten
+(:mod:`ohs.track.posegraph`) needs to keep those frames out of depth or loop edges and weigh their poses less;
+Refine (:mod:`ohs.app.fine_walls`), ``ohs.measure.frame_depth``, ``ohs.mesh.check``, ``ohs.align.merge`` and
+``ohs.align.tags`` need to leave them out wherever they use depth at a pose. (2) The cost while awake: about 35 ms
+a frame on the graphics card (the odometry's own work), also on the frames ICP holds; the proposal is to run it
+only on demand: nothing while ICP holds, at an ICP failure start from the last ICP frame (the wake path, a spike
+of about 70 ms) and stop after the run cap until ICP is back (on 220726 about 230 frames x 35 ms fewer). (3) The
+detail-mode line ``FEATURES_WAKE_VALID_DETAIL`` (0.06) has a thin margin: the last tracked frame before the dim
+stretch of 220744 had 0.054 of the raw-depth map.
+
 Graceful degradation: without calibrated laser planes (or ``use_lasers=False``) the laser stage
 is skipped; without an IMU calibration (or ``use_imu=False``) there is no rotation prior; a
 frame that fails to track is not fused and adds no laser points (its result carries the last
@@ -225,6 +266,7 @@ from typing import Any, Callable
 import cv2
 import numpy as np
 
+from ohs.track.feature_odometry import FeatureOdometry
 from ohs.track.filter_gpu import TrackingFilterGpu
 from ohs.track.fusion import LaserCloud
 from ohs.track.imu_prior import GyroPredictor
@@ -286,6 +328,40 @@ DETAIL_HOLE_PX_FLIP_1280 = 2.0
 # threshold 8 from this effective scale on (960 px wide and more: the full-resolution SGBM settings' boundary)
 CPU_DEFAULTS_MIN_SCALE = 0.75
 CPU_RAYCAST_WEIGHT_THRESHOLD = 8.0
+# the feature odometry (module docstring, "Feature odometry"): it wakes on a frame ICP failed whose filtered depth
+# covers less than this share of the picture (the scans without dots: 0.14 % and 1.2 %; bright scenes 9 to 33 %) ...
+FEATURES_WAKE_VALID = 0.03
+# ... and, in detail mode (the tracker tracks on the raw-depth map), less than this share of that map: the owner's
+# no-dots recordings of 2026-12-13 on the processor path, raw-depth share: frames ICP tracked 5th percentile 0.17
+# and 0.055 (1 of 404 tracked frames under 0.05), frames lost in the dim stretch median 0.027, 95th 0.045; the
+# last tracked frame before that stretch 0.054 (a line at 0.05 never wakes there)
+FEATURES_WAKE_VALID_DETAIL = 0.06
+# ... goes dormant again after this many frames in a row that ICP tracked on the full border ...
+FEATURES_SLEEP_AFTER = 30
+# ... and its pose is taken on its own (ICP failed even from it) only from this quality on (FeatureOdometry's
+# OdometryResult.quality: min(1, inliers / 100) * inlier share)
+FEATURES_MIN_QUALITY = 0.3
+# ... a failed frame wakes it only this many frames after the last tracked frame (it starts there) ...
+FEATURES_WAKE_MAX_AGE = 2
+# ... its pose alone is taken for at most this many frames in a row and this path length (mm) since the last ICP pose
+# (the two real dotless recordings, every 2nd frame: runs of 46 frames / 393 mm and 51 / 217 mm, the odometry's pose
+# 2 to 6 mm off ICP's a frame on the ICP frames between: the cap keeps a run to about 1 s of scanning and 15 cm)
+FEATURES_RUN_FRAMES = 30
+FEATURES_RUN_MM = 150.0
+# ... and after an ICP frame it is put on ICP's pose only when it is this far off (mm, degrees) or lost
+FEATURES_RESYNC_MM = 1.0
+FEATURES_RESYNC_DEG = 0.3
+
+
+class _OdometryFailed(Exception):
+    """One of the feature odometry's own calls raised (the cause): the odometry goes off for the scan."""
+
+
+def _pose_gap_exceeds(Ta: np.ndarray, Tb: np.ndarray, mm: float, deg: float) -> bool:
+    """True when two poses differ by more than ``mm`` in translation or ``deg`` in rotation."""
+    d = np.linalg.inv(np.asarray(Ta, dtype=np.float64)) @ np.asarray(Tb, dtype=np.float64)
+    c = float(np.clip((np.trace(d[:3, :3]) - 1.0) / 2.0, -1.0, 1.0))
+    return bool(np.linalg.norm(d[:3, 3]) > mm or np.degrees(np.arccos(c)) > deg)
 
 
 def _holds(res: TrackResult | None) -> bool:
@@ -515,6 +591,10 @@ class PipelineParams:
     # when the tracker's detail mode is decided: "frame" (as before: at the first weak frame of the first
     # DETAIL_PROBE_FRAMES) or "window" (once, at the end of the start_frames, on their median trans_strength)
     start_detail: str = "frame"
+    # markerless: the scanner followed by the pictures' own detail where the depth is too sparse for ICP (module
+    # docstring, "Feature odometry"). Off by default (a developer switch: what is open before it can be on is in
+    # the module docstring); off, the hook is not entered at all and the scan is as without it
+    feature_odometry: bool = False
 
     def __post_init__(self) -> None:
         if self.mode not in MODES:
@@ -800,6 +880,22 @@ class FramePipeline:
         self._t_prev: float | None = None
         self._n_frames = 0
         self._n_ok = 0
+        # the feature odometry (module docstring, "Feature odometry"): made when a scan first wakes it
+        self.features: FeatureOdometry | None = None
+        self._fo_awake = False
+        self._fo_icp_run = 0  # frames in a row ICP tracked on the full border while awake
+        self._fo_frame: tuple | None = None  # (left_r, right_r, laser futures) of the frame being processed
+        # (left_r, right_r, lines, T_wc, t, valid share, frame number) of the last tracked frame
+        self._fo_prev: tuple | None = None
+        self._fo_run: tuple | None = None  # (position, frames, mm) since the last ICP pose, while awake
+        self._fo_broken = False  # the odometry raised: off for the rest of the scan
+        self._fo_valid = 1.0  # this frame's valid share of the depth the tracker tracks on (detail mode: raw)
+        #: poses of this scan by where they came from: "icp" or "features" (markerless)
+        self.pose_sources: dict[str, int] = {}
+        #: laser points added at "features" poses, and the longest run of "features" frames
+        self.features_laser_points = 0
+        self.features_longest_run = 0
+        self._fo_feat_run = 0
         self._closed = False
         log.info(
             "FramePipeline: %s, scale %.2f (%dx%d), depth %s, lasers %s, gyro prior %s, voxel %.1f mm, tracking %s",
@@ -1027,7 +1123,10 @@ class FramePipeline:
         elif p.mode == "markerless":
             if self.tracker is None:
                 raise ValueError("this pipeline does not track (PipelineParams.tracking=False): pass the frame's pose")
+            if p.feature_odometry:  # the odometry's pictures of this frame (only with the option on)
+                self._fo_frame = (left_r, right_r, futs)
             track = self._track_markerless(depth, t, tim, extra, sigma)
+            self._fo_frame = None
         else:
             track = self.markers.track(left_r, right_r, t)
             if track.ok:
@@ -1062,6 +1161,19 @@ class FramePipeline:
                 extra["gpu_fallback_profile"] = {"defaults": self._fallback_profile["defaults"],
                                                  "changed": dict(self._fallback_profile["changed"])}
 
+        if p.feature_odometry and pose is None and p.mode == "markerless" and track.ok:
+            src = str(track.info.get("source", "icp"))
+            self.pose_sources[src] = self.pose_sources.get(src, 0) + 1
+            if src == "features":
+                self.features_laser_points += int(sum(len(P) for P in pts.values()))
+                self._fo_feat_run += 1
+                self.features_longest_run = max(self.features_longest_run, self._fo_feat_run)
+            else:
+                self._fo_feat_run = 0
+            if not self._fo_awake and self._start is None:
+                # dormant: the last tracked frame is kept (references only) for the odometry to start from
+                self._fo_prev = (left_r, right_r, lines, np.asarray(track.T_wc, dtype=np.float64), t,
+                                 float(self._fo_valid), self._n_frames)
         self._n_frames += 1
         self._n_ok += int(track.ok)
         self._trajectory.append((t, np.asarray(track.T_wc, dtype=np.float64).copy(), bool(track.ok)))
@@ -1220,20 +1332,195 @@ class FramePipeline:
             extra["track_valid_fraction"] = float(np.count_nonzero(d_track != 0)) / d_track.size
             # where the filtered depth can't hold the pose (a detailed part: the filter erodes it
             # away), the tracker uses it with the raw depth wherever the filter dropped a pixel
+            fo_on = self.params.feature_odometry
+            if fo_on:  # the option (module docstring, "Feature odometry"): the raw-depth map made once, shared
+                alt_c: list[np.ndarray] = []
+
+                def alt_depth() -> np.ndarray:
+                    if not alt_c:
+                        alt_c.append(with_raw_depth(d_track, self._detail_raw(depth)))
+                    return alt_c[0]
+
+                def fo_valid() -> float:  # the odometry judges the depth the tracker tracks on in its mode
+                    if not self.tracker.detail_mode:
+                        return extra["track_valid_fraction"]
+                    a = alt_depth()  # detail mode: the raw-depth map
+                    return float(np.count_nonzero(a != 0)) / a.size
+
             if self._start is not None:  # the scan's start: tracked, held back (module docstring)
                 res = self._start_track(d_track, depth, t, R_prior, sigma)
             elif self._probe_left > 0:
                 res = self._probe_track(d_track, depth, t, R_prior)
-            else:
+                if fo_on:
+                    self._fo_valid = fo_valid()
+            elif not fo_on:
                 res = self.tracker.track(d_track, None, t, R_prior,
                                          alt_depth=lambda: with_raw_depth(d_track, self._detail_raw(depth)))
-            if res.ok and self._held_now is None:
+            else:
+                res = self.tracker.track(d_track, None, t, R_prior, alt_depth=alt_depth)
+                if not self._fo_broken:
+                    self._fo_valid = fo_valid()
+                    res = self._features_step(res, t, R_prior, extra, tim)
+            if fo_on and res.ok:
+                res.info.setdefault("source", "icp")
+            # a pose placed by the pictures' detail alone is fused nowhere (module docstring, "Feature odometry")
+            if res.ok and self._held_now is None and res.info.get("source") != "features":
                 self._fuse(depth, res.T_wc, t, tim, sigma)
         for k, v in res.info.get("timings_ms", {}).items():
             if k == "total":
                 continue
             tim["track_integrate" if (k == "integrate" and self.dual_model) else k] = float(v)
         return res
+
+    # ------------------------------------------------------------------ feature odometry (module docstring)
+    def _laser_mask(self, lines: LaserLines | None) -> np.ndarray | None:
+        """The laser lines' pixels of the left picture (the odometry grows them), None without lines."""
+        if lines is None:
+            return None
+        w, h = self.image_size
+        m = np.zeros((h, w), np.uint8)
+        for P in (lines.vertical, lines.horizontal):
+            P = np.asarray(P, dtype=np.float64).reshape(-1, 2)
+            if len(P):
+                u = np.clip(np.round(P[:, 0]).astype(int), 0, w - 1)
+                v = np.clip(np.round(P[:, 1]).astype(int), 0, h - 1)
+                m[v, u] = 1
+        return m
+
+    def _frame_laser_mask(self, futs: tuple | None) -> np.ndarray | None:
+        """The laser mask of the frame being processed: waits for its left lines (only while the odometry is awake)."""
+        if futs is None or futs[0] is None:
+            return None
+        return self._laser_mask(futs[0].result()[0])
+
+    def reset_features(self) -> None:
+        """Put the feature odometry back to dormant and forget its frames and counts (a session's rewind; also part
+        of :meth:`reset`). A broken odometry stays off for the scan."""
+        if self.features is not None:
+            self.features.reset()
+        self._fo_awake = False
+        self._fo_icp_run = 0
+        self._fo_frame = self._fo_prev = None
+        self._fo_run = None
+        self._fo_valid = 1.0  # this frame's valid share of the depth the tracker tracks on
+        self.pose_sources = {}
+        self.features_laser_points = 0
+        self.features_longest_run = 0
+        self._fo_feat_run = 0
+
+    def _features_step(self, res: TrackResult, t: float, R_prior: np.ndarray | None, extra: dict,
+                       tim: dict[str, float]) -> TrackResult:
+        """The feature odometry's part of a frame (module docstring, "Feature odometry"): ``res`` as ICP left it, or
+        the odometry's pose ("features"). Dormant, a frame pays two comparisons. An error of one of the odometry's
+        own calls switches it off for the scan and leaves ``res`` as it was; nothing here registers or fuses."""
+        valid, line = self._fo_valid, self._fo_line()
+        if not self._fo_awake:
+            # a sparse scan: ICP needed the small border, or it failed on a frame with little depth right after a
+            # tracked frame with little depth too (one frame without depth on a dense scan, a dark camera, is no
+            # sparse scan: ICP takes the next frame up again, and on a dotted scan the odometry would follow the dots)
+            prev = self._fo_prev
+            woke = bool(res.ok and res.info.get("sparse_model")) or (
+                not res.ok and valid < line and prev is not None and prev[5] < line
+                and self._n_frames - prev[6] <= FEATURES_WAKE_MAX_AGE)
+            if not woke:
+                return res
+        tf = time.perf_counter()
+        try:
+            out = self._features_awake(res, t, R_prior, valid, extra)
+        except _OdometryFailed as f:  # an extra: never the reason a scan stops (ICP's result goes on unchanged)
+            e = f.__cause__
+            log.warning("the feature odometry failed (%s: %s): off for the rest of this scan", type(e).__name__, e)
+            self._fo_broken = True
+            self._fo_awake = False
+            extra["features_failed"] = f"{type(e).__name__}: {e}"
+            out = res
+        tim["features"] = _ms(tf)
+        return out
+
+    def _fo_line(self) -> float:
+        """The sparse-depth line of the depth the tracker tracks on in its mode (module docstring)."""
+        return FEATURES_WAKE_VALID_DETAIL if self.tracker.detail_mode else FEATURES_WAKE_VALID
+
+    def _fo(self, name: str, *args, **kw):
+        """One call of the odometry's own (the guard of :meth:`_features_step` wraps these and nothing else)."""
+        try:
+            if self.features is None:
+                self.features = FeatureOdometry(self.K, self.baseline, self.image_size)
+            return getattr(self.features, name)(*args, **kw)
+        except Exception as e:
+            raise _OdometryFailed from e
+
+    def _features_awake(self, res: TrackResult, t: float, R_prior: np.ndarray | None, valid: float,
+                        extra: dict) -> TrackResult:
+        L, R, futs = self._fo_frame
+        mask = self._frame_laser_mask(futs)
+        if not self._fo_awake:
+            if res.ok:  # accepted on the small border: the odometry starts at this frame
+                self._fo("start", res.T_wc)
+                r = self._fo("process", L, R, t=t, laser_mask=mask)
+            else:  # ICP failed: it starts at the tracked frame just before (at most FEATURES_WAKE_MAX_AGE back)
+                Lp, Rp, lines_p, Tp, tp, _, _ = self._fo_prev
+                self._fo("start", Tp)
+                r = self._fo("process", Lp, Rp, t=tp, laser_mask=self._laser_mask(lines_p))
+                if r.ok:
+                    Rg = (self.gyro.relative_rotation(tp, t) if self.gyro is not None and self.gyro.covers(tp, t)
+                          else None)
+                    r = self._fo("process", L, R, t=t, R_gyro=Rg, laser_mask=mask)
+                    self._fo_run = (Tp[:3, 3].copy(), 0, 0.0)  # (position, frames, mm) since the last ICP pose
+            if not r.ok:  # too little to follow: stays dormant
+                self._fo("reset")
+                extra["features_wake_failed"] = r.reason
+                return res
+            self._fo_awake = True
+            self._fo_icp_run = 0
+            self._fo_prev = None
+            extra["features_woke"] = True
+            log.info("frame %d: the depth is sparse: the scan is followed by the pictures' detail too",
+                     self._n_frames)
+        else:
+            r = self._fo("process", L, R, t=t, R_gyro=R_prior, laser_mask=mask)
+        extra["features"] = {"status": r.status, "reason": r.reason, "n_inliers": r.n_inliers,
+                             "quality": round(float(r.quality), 3)}
+        if res.ok:  # ICP is in charge
+            self._fo_run = (np.asarray(res.T_wc)[:3, 3].copy(), 0, 0.0)
+            # the odometry is put on ICP's pose only when it is off it (or lost): moving its keyframes by every
+            # frame's small difference would walk them away from where they were seen
+            if not r.ok or _pose_gap_exceeds(res.T_wc, r.T_wc, FEATURES_RESYNC_MM, FEATURES_RESYNC_DEG):
+                self._fo("set_pose", res.T_wc)
+                extra["features"]["resynced"] = True
+            if r.ok:
+                d = np.linalg.inv(res.T_wc) @ r.T_wc
+                extra["features"]["icp_gap_mm"] = round(float(np.linalg.norm(d[:3, 3])), 3)
+            self._fo_icp_run = 0 if res.info.get("sparse_model") else self._fo_icp_run + 1
+            if self._fo_icp_run >= FEATURES_SLEEP_AFTER:
+                self._fo_awake = False
+                self._fo("reset")
+                extra["features_slept"] = True
+            return res
+        self._fo_icp_run = 0
+        pos, n_run, mm_run = self._fo_run if self._fo_run is not None else (None, 0, 0.0)
+        n_run += 1
+        if r.ok and pos is not None:
+            mm_run += float(np.linalg.norm(r.T_wc[:3, 3] - pos))
+            pos = r.T_wc[:3, 3].copy()
+        self._fo_run = (pos, n_run, mm_run)
+        extra["features"].update(run_frames=n_run, run_mm=round(mm_run, 1))
+        if not r.ok:
+            return res
+        # the odometry's pose alone: only a tracked step (not a relocalisation), of good quality, on a frame whose
+        # depth is sparse (depth there that ICP still rejected is evidence against the pose), within the cap. The
+        # tracker is left as ICP left it (its last good pose, its model): ICP takes the scan up again from its own
+        # last pose, with the odometry's pose as no prior (a later idea, NOTES)
+        why = ("relocalised" if r.status != "tracked" else "quality" if r.quality < FEATURES_MIN_QUALITY
+               else "depth" if valid >= self._fo_line()
+               else "run_cap" if n_run > FEATURES_RUN_FRAMES or mm_run > FEATURES_RUN_MM else None)
+        if why is not None:
+            extra["features"]["refused"] = why
+            return res
+        return TrackResult(r.T_wc.copy(), True, {"source": "features", "icp_reason": res.info.get("reason"),
+                                                 "features_quality": float(r.quality),
+                                                 "features_inliers": int(r.n_inliers),
+                                                 "run_frames": n_run, "run_mm": round(mm_run, 1)})
 
     def _probe_track(self, d_track: np.ndarray, depth: np.ndarray, t: float, R_prior: np.ndarray | None,
                      alt: np.ndarray | None = None) -> TrackResult:
@@ -1582,6 +1869,8 @@ class FramePipeline:
         self._t_prev = None
         self._n_frames = 0
         self._n_ok = 0
+        self.reset_features()
+        self._fo_broken = False
 
     def close(self) -> None:
         """Release the voxel grids and trackers. The pipeline cannot be used afterwards."""

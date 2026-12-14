@@ -9,6 +9,9 @@ resolution, 1 mm voxels) over the raw frames of a recording folder and writes in
   ``report["mesh"]["cleaning"]`` says what went, and a warning names a removed piece of some size), world frame, mm;
 * ``laser_points.ply``: the laser cloud, voxel-averaged at ``laser_voxel_mm`` (0.2 mm);
 * ``trajectory.csv``: ``index,t,ok,T00..T33`` (``T_wc`` row-major) per processed frame;
+* ``features_frames.csv`` (only when the feature odometry placed frames, ohs.app.pipeline "Feature odometry"):
+  ``index,t,features_quality`` of each such frame: its pose in ``trajectory.csv`` is not ICP's and its depth must be
+  fused by no later stage (its laser points are in the cloud, under the report's warning);
 * ``marker_map.json`` (marker mode): the refined tag map (world corners, mm);
 * ``report.json``: frame counts, tracked fraction, failure reasons, per-stage timings, mesh /
   laser statistics, effective parameters, the calibration's health and, when the recording has
@@ -388,6 +391,31 @@ def _check_export(export: tuple[str, ...]) -> tuple[str, ...]:
     return fmts
 
 
+def _source_counts(pipe: Any) -> dict:
+    """The report's word on where the poses came from (ohs.app.pipeline, "Feature odometry"): ``sources`` (tracked
+    frames by "icp", "features") and ``sparse_frames`` (the tracker's small-border frames, the start's and the detail
+    probe's included) only when a pose came from anything but ICP. Nothing on any other scan (a sparse scan ICP held,
+    markers, replay): its report stays as it was."""
+    out: dict[str, Any] = {}
+    src = dict(getattr(pipe, "pose_sources", {}) or {})
+    if not set(src) - {"icp"}:
+        return out
+    out["sources"] = src
+    trk = getattr(pipe, "tracker", None)
+    out["sparse_frames"] = int(getattr(trk, "sparse_frames", 0) or 0) if trk is not None else 0
+    return out
+
+
+def features_warning(pipe: Any) -> str | None:
+    """The report's warning when frames were placed by the pictures' detail alone, else None."""
+    n = int((getattr(pipe, "pose_sources", {}) or {}).get("features", 0))
+    if n <= 0:
+        return None
+    pts = int(getattr(pipe, "features_laser_points", 0) or 0)
+    return (f"{n:,} frames were placed by following the picture's detail where the depth was too sparse; their "
+            f"{pts:,} laser points were placed at those positions and not checked against depth.")
+
+
 def _frame_row(res: FrameResult) -> dict:
     info = res.track.info
     row: dict[str, Any] = {"index": res.index, "t": res.t, "ok": bool(res.track.ok),
@@ -400,6 +428,9 @@ def _frame_row(res: FrameResult) -> dict:
               "n_stereo", "reproj_px", "rms_mm", "velocity_guard_mm"):
         if k in info:
             row[k] = info[k]
+    if info.get("source") not in (None, "icp"):  # placed with the feature odometry (ohs.app.pipeline)
+        row["source"] = info["source"]
+        row["features_quality"] = info.get("features_quality")
     weak = sorted({str(w.get("kind")) for w in info.get("weak") or () if isinstance(w, dict)})
     if weak:
         row["weak"] = weak  # what the surface couldn't pin down in this frame: "slide", "turn"
@@ -728,6 +759,7 @@ def process_recording(
     log.info("processing %s: %d of %d frames (%s mode, scale %.2f)", rec_path, n, len(reader), mode_name, p.pipeline.scale)
     rows: list[dict] = []
     traj_rows: list[tuple[int, float, bool, np.ndarray]] = []
+    feat_rows: list[tuple[int, float, float]] = []  # frames placed by the feature odometry (features_frames.csv)
     timings: dict[str, list[float]] = {}
     reasons: Counter = Counter()
     n_prior = 0
@@ -781,6 +813,8 @@ def process_recording(
             if health is not None:
                 health.frame(k, res)
             traj_rows.append((res.index, res.t, bool(res.track.ok), res.track.T_wc))
+            if res.track.ok and res.track.info.get("source") == "features":
+                feat_rows.append((res.index, res.t, float(res.track.info.get("features_quality", 0.0))))
             if progress is not None:
                 progress(k, n, res)
             if (k + 1) % 25 == 0:
@@ -841,6 +875,7 @@ def process_recording(
                 "weak": _weak_summary(rows),
                 "with_raw_depth": round(sum(bool(r.get("raw_depth")) for r in rows if r.get("ok"))
                                         / max(sum(bool(r.get("ok")) for r in rows), 1), 3),
+                **_source_counts(pipe),
             },
             "cuts": [[a, b] for a, b in cuts],
             "failures": dict(reasons),
@@ -965,6 +1000,12 @@ def process_recording(
             lt = out / "laser_trajectory.csv"
             write_trajectory(lt, laser_rows)
             files["laser_trajectory"] = str(lt)
+        if feat_rows:  # only when there are such frames: a normal scan's files stay as they were
+            fp = out / "features_frames.csv"
+            with open(fp, "w", newline="", encoding="utf-8") as fh:
+                fh.write("index,t,features_quality\n")
+                fh.writelines(f"{int(i)},{t:.6f},{q:.3f}\n" for i, t, q in feat_rows)
+            files["features_frames"] = str(fp)
 
         # the path's check for a slide (module docstring): it reads the tracked path only, and warns
         report["warnings"] = list(dot_part[1]) if dots else []
@@ -974,6 +1015,9 @@ def process_recording(
             cw = cleaning_warning(cleaning)
             if cw:
                 report["warnings"].append(cw)
+        fw = features_warning(pipe)
+        if fw:
+            report["warnings"].append(fw)
         for w in report["warnings"]:
             log.warning("%s", w)
         report["path_check"] = None
