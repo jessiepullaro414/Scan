@@ -1754,6 +1754,14 @@ Found 2026-11-29 on the simulated ball bar (X23): both balls were missing from a
   fitted readings only (a hole's diameter 0.7 mm apart between two runs of one recording, every general
   score equal). Find out why before the hole work (X15) leans on those numbers again.
 
+### [x] X4g. Tracking holds on a sparse first model (M): done 2026-12-14
+The task and its state are FEATURE_PLAN X4g (found on the real scanner, with the laser-step series X4a to X4i);
+the numbers are in VALIDATION.md, "Tracking holds on a sparse first model". In short: the tracking model's 8 mm
+border rule (`gpu_border_mm`) left a fragmented one-frame model with too few pixels to register against; a second
+cast with a 2 mm border is now made when the first is too sparse, while the model is young, or when the model is
+fragmented (8 mm shows under 0.6 of 2 mm), with a memory and a full-border re-check. A dense scan takes none of
+it. The re-seed of a young lost model is built and off.
+
 ### An outside review (2026-11-23)
 The owner asked another AI for a second opinion on the four results of E-D3, from a written
 summary (no code). Taken as an opinion and weighed against the measurements:

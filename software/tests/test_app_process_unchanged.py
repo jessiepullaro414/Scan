@@ -5,6 +5,12 @@ The reference digests below were taken on the code before frames in turn existed
 PC, processor path: ``OHS_COMPUTE=cpu``). They depend on the exact floating point of numpy, OpenCV and Open3D; if
 they differ on another machine or on the graphics card's path, check first that the unchanged code gives other
 digests there before anything else. Timings are left out of the report's digest (they differ from run to run).
+
+The two ``report`` digests were taken again on 2026-12-14: the report lists the tracker's settings, and six were
+added (``params.fusion``: ``sparse_border_mm``, ``sparse_young_frames``, ``sparse_fragmented_ratio``,
+``sparse_recheck_frames``, ``reseed_max_frames``, ``reseed_after_lost``; ENGINE_PLAN X4g). The old and the new
+report were compared field by field: those six keys are the only difference; the trajectory, the laser points and
+the meshes keep the digests of 2026-11-27.
 """
 from __future__ import annotations
 
@@ -32,14 +38,14 @@ REFERENCE = {
         "laser_points": 4687, "laser_points.ply": "4a865a9e2e1acbff4dbf2045541db05cdca20c2f9270700f34bb29a76549ceba",
         "mesh_vertices": 80221, "mesh.ply": "3856a7677c0a6033e6873498c3423708a1be34ed35aa87b720c7bcf5b4d36acd",
         "mesh.stl": "3856a7677c0a6033e6873498c3423708a1be34ed35aa87b720c7bcf5b4d36acd", "tracked": 8,
-        "report": "bed2f45655e1f7651836ce66dc54b7b2f300804f4c33ee8ee867541726abc5d3",
+        "report": "96d54a0b2cb43ce9ff97d5a91a56a87fe4cbb15932dccfa1f84233a1d067dab4",
         "files": ["laser_points.ply", "mesh.ply", "mesh.stl", "report.json", "trajectory.csv"],
     },
     "every_2nd_from_1": {
         "trajectory_rows": 4, "trajectory.csv": "538e2544f05df6eb0d453b23381ed100e5de9cfa79988710dc1cd176295674ca",
         "laser_points": 2327, "laser_points.ply": "ea9039f60e8bd0ddfed8b71fca703ab0cfab16334b7c8ce8b6fbd2b6b191a75e",
         "mesh_vertices": 71618, "mesh.ply": "7c41852b7bb3249d6269445caea8a9ff1b3223d16e20c017ead6b8c09b34ffa4",
-        "mesh.stl": None, "tracked": 4, "report": "6fce5997e8fde883f44d50b787dafbb0347fecd16892168bda34bcbf8696322c",
+        "mesh.stl": None, "tracked": 4, "report": "846c8f28cae374a3e61d72c1c780c715fb514333e5d7d137c147b91d360fbb38",
         "files": ["laser_points.ply", "mesh.ply", "report.json", "trajectory.csv"],
     },
 }

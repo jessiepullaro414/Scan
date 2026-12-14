@@ -288,6 +288,15 @@ CPU_DEFAULTS_MIN_SCALE = 0.75
 CPU_RAYCAST_WEIGHT_THRESHOLD = 8.0
 
 
+def _holds(res: TrackResult | None) -> bool:
+    """Whether a frame's registration held on the tracking model's full border: what the detail probe asks of both
+    of its trackers. A frame registered only on the tracker's small border (``info["sparse_model"]``;
+    ``ohs.track.markerless``, "A sparse first model") counts as lost here, as it was before that rule, so the probe
+    decides as it always did: a detailed part is handed to the raw-depth tracker though the small border rescued
+    its frame, and a pose on the small border alone is no reason to hand a scan over (FEATURE_PLAN X4g)."""
+    return bool(res is not None and res.ok and not res.info.get("sparse_model"))
+
+
 def effective_scale(image_width: int) -> float:
     """Processed image width relative to the nominal 1280 px (pixel density the defaults assume)."""
     return float(image_width) / NOMINAL_WIDTH
@@ -1224,8 +1233,8 @@ class FramePipeline:
         self._probe_res = res_p
         self._probe_left -= 1
         weak = not res.info.get("first_frame") and (
-            (not res.ok and res_p.ok)
-            or (res.ok and res.info.get("trans_strength", 1.0) < DETAIL_PROBE_STRENGTH))
+            (not _holds(res) and _holds(res_p))
+            or (_holds(res) and res.info.get("trans_strength", 1.0) < DETAIL_PROBE_STRENGTH))
         if weak:
             log.info("the filtered depth can't hold the pose at frame %d (a detailed part): this scan tracks "
                      "with the raw depth where the filter drops it", self._n_frames)
@@ -1255,7 +1264,8 @@ class FramePipeline:
             res = self.tracker.track(d_track, None, t, R_prior)
             self._probe_res = self._probe.track(alt, None, t, R_prior)
             self._probe_left = max(self._probe_left - 1, 0)
-            if not res.ok and self._probe_res.ok:  # the pose shown; which tracker goes on is decided at the end
+            # the pose shown; which tracker goes on is decided at the end
+            if not _holds(res) and _holds(self._probe_res):
                 res = self._probe_res
         elif self._probe_left > 0:
             res = self._probe_track(d_track, depth, t, R_prior, alt)
@@ -1290,8 +1300,8 @@ class FramePipeline:
         if p.start_detail == "window" and self._probe is not None:
             main = [e.of(self.tracker) for e in held[1:]]
             prb = [e.of(self._probe) for e in held[1:]]
-            ts = [float(r.info.get("trans_strength", 0.0)) for r in main if r is not None and r.ok]
-            lost = any((r is None or not r.ok) and q is not None and q.ok for r, q in zip(main, prb))
+            ts = [float(r.info.get("trans_strength", 0.0)) for r in main if _holds(r)]
+            lost = any(not _holds(r) and _holds(q) for r, q in zip(main, prb))
             weak = lost or (bool(ts) and float(np.median(ts)) < DETAIL_PROBE_STRENGTH)
             rep.update(median_strength=float(np.median(ts)) if ts else None, detail_mode=bool(weak))
             if weak:

@@ -90,6 +90,14 @@ and without the 10-150 mm slides Open3D shows on 3-4 of them. Without the border
 Open3D's threshold of 3 frames, it was clearly worse; 6 mm traded a little rotation for
 translation.
 
+**A sparse model** (ENGINE_PLAN X4g). The border is a per-call kernel argument: :meth:`GpuTsdfVolume.raycast_start`
+takes ``border_mm`` to override :attr:`GpuTsdfVolume.border_mm` for one cast (the kernel is the same). The tracker
+casts once more with a small border (``FusionParams.sparse_border_mm``, 2 mm) when the cast with the 8 mm border
+shows too few pixels for ICP: on the owner's scanner without its dot projector the first frame's
+filtered depth is in fragments, no hit of that one-frame model has 8 mm of observed surface all round, and the
+live scans tracked one frame and then stayed lost (``model_not_visible``) for the whole scan
+(``ohs.track.markerless``, "A sparse first model").
+
 **Accuracy of the maps.** Against the analytic surface the GPU maps are unbiased and closer than
 Open3D's refined maps (synthetic sphere and planes: median depth error 0.03-0.04 mm vs
 0.05-0.06 mm; plane normals 0.12 vs 0.19 deg; ``tests/test_track_volume_gpu.py``).
@@ -834,11 +842,13 @@ class GpuTsdfVolume:
         self._ray_size = (w, h)
 
     def raycast_start(self, T_wc: np.ndarray, K: np.ndarray, size: tuple[int, int], weight_threshold: float,
-                      normal_window: int = 1) -> PendingRaycast | None:
+                      normal_window: int = 1, border_mm: float | None = None) -> PendingRaycast | None:
         """Queue a ray cast at ``T_wc`` (``K``, ``size = (w, h)`` of the maps); ``None`` if the volume is empty.
 
+        ``border_mm``: rule (iv)'s radius for this cast only (``None``: :attr:`border_mm`; 0: no border test).
         See the module docstring for the method; :meth:`PendingRaycast.wait` gives the maps.
         """
+        border = self.border_mm if border_mm is None else max(float(border_mm), 0.0)
         if self.ob is None:
             return None
         cl = self.cl
@@ -856,7 +866,7 @@ class GpuTsdfVolume:
             int(bm[0]), int(bm[1]), int(bm[2]), w, h, Kd[0, 0], Kd[1, 1], Kd[0, 2], Kd[1, 2], Kd[0, 1],
             *M.ravel(), *o, self.depth_min_mm, self.depth_max_mm, self.trunc_mm, self.voxel_mm,
             max(self.voxel_mm, 0.5 * self.trunc_mm), float(weight_threshold), 0.2 / self.trunc_mm,
-            1e-4 * self.voxel_mm, self.border_mm / self.voxel_mm, raw)
+            1e-4 * self.voxel_mm, border / self.voxel_mm, raw)
         launches.note("tracking_model.raycast", ev, w * h)
         self._note("raycast", ev)
         out = raw
@@ -871,9 +881,9 @@ class GpuTsdfVolume:
         return PendingRaycast(ev, self._stage, (w, h), self if self.profile else None)
 
     def raycast(self, T_wc: np.ndarray, K: np.ndarray, size: tuple[int, int], weight_threshold: float,
-                normal_window: int = 1) -> np.ndarray | None:
+                normal_window: int = 1, border_mm: float | None = None) -> np.ndarray | None:
         """Blocking :meth:`raycast_start`: a copy of the ``(h*w, 4)`` float32 maps, or ``None``."""
-        pending = self.raycast_start(T_wc, K, size, weight_threshold, normal_window)
+        pending = self.raycast_start(T_wc, K, size, weight_threshold, normal_window, border_mm)
         return None if pending is None else pending.wait().copy()
 
     # ------------------------------------------------------------------ inspection / export

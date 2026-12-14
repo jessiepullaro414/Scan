@@ -155,6 +155,84 @@ Two stronger treatments from the literature made tracking worse on the simulator
 - geometrically stable sampling (Gelfand et al. 2003) favours grazing points, whose stereo depth
   is the least reliable. It may pay off once points carry a depth confidence.
 
+**A sparse first model** (ENGINE_PLAN X4g; the second cast on by default, the re-seed off). The owner's scanner without a working dot projector
+tracked ONE frame of each live scan and was then lost (``model_not_visible``) for the whole scan. Its first frame's
+filtered depth is in fragments, and the GPU model's ray cast keeps only hits with ``gpu_border_mm`` (8 mm) of
+observed surface all round: emulated on the Open3D model (``raycast_border_mm`` 8, recording 2026-12-13 220726,
+every 5th frame, half size) that one-frame model shows a median 217 pixels (0 at full size), under ``min_model_px``
+300. A lost frame is never fused, so the model stays that first frame for ever: 1 of 154 frames tracked (no border
+113, a 2 mm border 127; on the GPU 1 of 120). Two rules act on it:
+
+* **The second cast** (``FusionParams.sparse_border_mm``, 2 mm, one tracking voxel; ``sparse_young_frames``). A
+  ray cast with a border rule (the GPU model's, or ``raycast_border_mm`` here; the plain Open3D model has none and is
+  unchanged) is cast once more with the small border (on the GPU the same kernel with another radius,
+  :meth:`ohs.track.volume_gpu.GpuTsdfVolume.raycast_start`; here the same hits tested again), and that cast is used
+  if it reaches ``min_model_px`` and shows more pixels. It acts only on a frame the full border cannot register:
+
+  - (a) at any model age, when the first cast shows fewer than ``min_model_px`` (a frame that was lost before);
+  - (b) when the registration against the full border fails ``few_inliers`` or ``low_fitness`` (on recording 220726
+    the 8 mm cast of the first two frames showed about 1930 pixels and ICP failed on it): the small cast is made,
+    and the frame is registered again against it when the model is young or FRAGMENTED, i.e. the full border keeps
+    fewer than ``sparse_fragmented_ratio`` (0.6) of the small border's pixels; the result is kept only if it passes
+    every gate (the young limit is ``sparse_young_frames``, fused and held out; a model of three strip frames cast at
+  8 mm showed 360 pixels and gave 31 inliers, so it fails ``few_inliers`` and comes here). An earlier rule that
+  took the small border on a young model whenever the 8 mm cast showed fewer pixels than the finest ICP level
+  needs (1200 at half size), before trying it, changed frames that registered on the full border (the scorecard's
+  hard-speck recording, ``traj_max`` 2 mm worse on the GPU) and was removed. On the GPU model a scan of fragments stays fragments at any age: with the young rule alone 220726
+    tracked its first 21 frames and was lost for the rest (``few_inliers``). On a dense model the 8 mm rule only
+    trims the rim (ratio 0.91 to 0.95 on the simulator, 0.68 with a sliver of it in view); on strip models it was
+    0.002 to 0.53. So on a dense established model a lost frame costs one extra cast and no second registration,
+    and no pose on 2 mm-border hits, the edge-biased surface the 8 mm rule keeps out (``ohs.track.volume_gpu``,
+    "Why the border test"), is ever accepted there. An isolated small part (a 58 mm patch: 0.46) counts as
+    fragmented.
+
+  **The memory** (``sparse_recheck_frames``, 10; 0: off): a frame accepted on the small border whose own ratio is
+  under ``sparse_fragmented_ratio`` (a fragmented model; a young dense one that took the small border by (a) or
+  (b) does not enter it) makes the next frames cast the small border first (one cast, one registration). Every
+  ``sparse_recheck_frames`` frames the full border is cast too and the frame is registered against it first: when
+  that passes every gate it is the frame's pose and the memory ends (so a small part, which stays "fragmented" by
+  the ratio, goes back to the full border as soon as it registers there); otherwise the frame registers on the
+  small border, and the memory ends after it when the ratio has reached ``sparse_fragmented_ratio``. A lost frame,
+  :meth:`reset`, :meth:`rebuild` and :meth:`integrate` end it too. Its cost: on the frames between re-checks one
+  cast and one registration, as without it (the small border instead of the full one); at a re-check one more cast
+  and one more registration (the full border's), the second only when the full one fails.
+
+  ``info`` when the small cast was made: ``n_model_px`` (always: the pixels of the view the pose was registered
+  on, or of the view that was too small), ``n_full_px`` and ``n_small_px`` (each border's pixels, when that cast
+  was made), ``sparse_ratio`` (their ratio), ``sparse_rule`` ("pixels", "young", "fragmented" or "dense": not
+  registered again), ``sparse_model`` (True when the pose was accepted on the small border: the frame registered
+  on sparse depth), ``raycast_border_mm`` (the border of that view), ``model_frames``, ``sparse_retry`` "icp" for
+  (b); with the memory ``sparse_mode``, ``sparse_recheck`` ("passed" / "failed": the full border's registration)
+  and ``sparse_mode_exit``. :attr:`MarkerlessTracker.sparse_frames` counts the frames accepted on the small border
+  since :meth:`reset` (in ``info["sparse_frames"]`` once above 0): the share of a scan registered on sparse depth.
+  What does not change, bit for bit (the invariant): a scan in which every frame registers on the full border, young
+  or not, is unchanged; a scan can differ only from its first frame that the full border could not register (lost
+  before: fewer than ``min_model_px``, or a gate failed), since the small border is cast only then and the memory
+  is entered only after such a frame. No frame with a ratio of at least ``sparse_fragmented_ratio`` (a dense view)
+  enters the memory. :meth:`register` has the same rules without the memory; the slip check's and
+  :meth:`_agreement`'s casts use the border of the view they are compared with (the full border's view: the same
+  casts as before).
+  Measured on the CPU emulation (half size, every 5th frame; the GPU numbers decide): 220726 119 of 154 (116
+  without the memory), 220744 32 of 147 (24 without); before 1 and 1, no border 113 and 22. On the CPU emulation the
+  real models are not fragmented once older: the ratio at the frames that failed ICP was 0.66 to 0.89 (220726) and
+  0.78 to 0.96 (220744), like a dense model, so there the fragment rule rescues none of them.
+* **The re-seed** (``FusionParams.reseed_max_frames`` 3, ``reseed_after_lost``: OFF by default, ``None``; 15 is
+  the value tested). A model of at most
+  ``reseed_max_frames`` fused frames whose tracker has been lost for ``reseed_after_lost`` frames with usable depth
+  (``no_depth`` and ``bad_depth`` frames do not count) is forgotten and a new one is seeded with the current frame,
+  at the last good pose turned by the gyro rotation since then (without a gyro, or with a gap in it: the last good
+  pose). That frame is reported as a first frame is (``ok``, ``info["first_frame"]``) with ``info["reseeded"]``,
+  ``"reseed_dropped"`` (the frames the old model held) and ``"reseed_lost"``. Its pose is a guess, not a
+  registration: the frames tracked before it are in a model that no longer exists, and their poses are only as
+  consistent with the new one as the gyro and a held position make them. An established model (more fused frames)
+  is never reset by this. It stays off until the consumers of poses handle it, and it never fired on the two
+  recordings above (their models grew past 3 frames at once). What they must do on ``info["reseeded"]``:
+  ``ohs.app.pipeline`` marks the ``reseed_dropped`` frames tracked before it not ok in the trajectory and takes
+  them out of the final model, the fused-depth spool and the laser cloud (or rebuilds without them); a re-seed
+  inside the scan's start restarts the held frames at the re-seed frame; the detail probe is reset or ended so a
+  takeover does not switch worlds. ``ohs.server.session`` drops the ring, keyframe and coverage entries of the
+  frames before it, so the live preview does not mix the two worlds.
+
 **Model backends** (``FusionParams.model_backend``, :attr:`MarkerlessTracker.model_backend`):
 
 * ``"open3d"``: the sparse Open3D ``VoxelBlockGrid`` above (CPU, or CUDA via ``device``). It
@@ -343,6 +421,24 @@ class FusionParams:
     # The GPU model's border rule (ohs.track.volume_gpu, rule (iv)) on Open3D's ray cast: a hit is kept only when
     # 8 probes on a circle of this radius (mm) around it, in its tangent plane, lie in observed voxels. None, 0: off.
     raycast_border_mm: float | None = None
+    # A sparse first model (module docstring, "A sparse first model"; ENGINE_PLAN X4g): when the ray cast with a border
+    # rule (the GPU model's gpu_border_mm, or raycast_border_mm on the Open3D model) shows fewer than min_model_px (a
+    # frame that would be lost), it is cast once more with this border (mm; one tracking voxel) and that cast is used
+    # if it reaches min_model_px and shows more; a frame whose registration against the full border fails few_inliers /
+    # low_fitness is registered again against it (below). Only a larger border is retried. None, 0: off.
+    sparse_border_mm: float | None = 2.0
+    # ... that second registration without the fragment test only while the model holds at most this many frames
+    # (fused and held out). None: always.
+    sparse_young_frames: int | None = 20
+    # ... and at any age after few_inliers / low_fitness when the model is fragmented: the full border keeps fewer
+    # than this fraction of the small border's pixels. Measured on the CPU emulation: a dense synthetic model 0.91 to
+    # 0.95 (0.68 with only a sliver of it in view), strip models 0.002 to 0.53. None: never.
+    sparse_fragmented_ratio: float | None = 0.6
+    # the memory: once a frame of a fragmented model (its ratio under sparse_fragmented_ratio) was accepted on the
+    # small border, the next frames cast it first, and every this many frames the full border too: the frame is
+    # registered against it first, and the memory ends when that passes or the model is no longer fragmented. 0: no
+    # memory.
+    sparse_recheck_frames: int = 10
     # With the velocity guard (velocity_max_accel): the first velocity after the start or a lost frame is bounded
     # from rest (velocity_max_accel times the frame time) instead of by VELOCITY_MAX_SPEED. None, False: off.
     velocity_from_rest: bool | None = None
@@ -411,6 +507,13 @@ class FusionParams:
     degenerate_eig_ratio: float = 5e-5
     # relocalisation after failures
     max_widen: float = 4.0
+    # A young model that stays lost starts again (module docstring, "A sparse first model"; ENGINE_PLAN X4g): a model
+    # of at most reseed_max_frames fused frames, after reseed_after_lost lost frames with usable depth (no_depth and
+    # bad_depth frames do not count), is reset and seeded with the current frame. None or 0 in either: off. OFF by
+    # default (reseed_after_lost None; 15 was measured) until ohs.app.pipeline and ohs.server.session handle a
+    # re-seed: the frames fused before it would stay in the final model, spool, laser cloud and preview.
+    reseed_max_frames: int | None = 3
+    reseed_after_lost: int | None = None
 
     def __post_init__(self) -> None:
         n = len(self.icp_strides)
@@ -435,6 +538,14 @@ class FusionParams:
             raise ValueError(f"vertex_map_window must be at least 1 (or None), got {self.vertex_map_window!r}")
         if self.raycast_border_mm is not None and not self.raycast_border_mm >= 0:
             raise ValueError(f"raycast_border_mm must be >= 0 (or None), got {self.raycast_border_mm!r}")
+        if self.sparse_border_mm is not None and not self.sparse_border_mm >= 0:
+            raise ValueError(f"sparse_border_mm must be >= 0 (or None), got {self.sparse_border_mm!r}")
+        if self.sparse_fragmented_ratio is not None and not 0 <= self.sparse_fragmented_ratio <= 1:
+            raise ValueError(f"sparse_fragmented_ratio must be in [0, 1] (or None), got {self.sparse_fragmented_ratio!r}")
+        for name in ("reseed_max_frames", "reseed_after_lost", "sparse_young_frames", "sparse_recheck_frames"):
+            v = getattr(self, name)
+            if v is not None and (isinstance(v, bool) or int(v) != v or int(v) < 0):
+                raise ValueError(f"{name} must be a whole number >= 0 (or None), got {v!r}")
         if self.weak_step_mode not in WEAK_STEP_MODES:
             raise ValueError(f"weak_step_mode must be one of {WEAK_STEP_MODES}, got {self.weak_step_mode!r}")
         if (self.weak_step_strength is not None and not self.weak_step_strength >= 0) or not self.weak_step_mm >= 0:
@@ -481,6 +592,13 @@ class _ModelView:
     dense: tuple[np.ndarray, np.ndarray] | None = None  # (h*w, 3) float64 vertices and unit normals
     rays: np.ndarray | None = None  # (h*w, 3) float64 pixel rays per unit depth
     maps: np.ndarray | None = None  # (h*w, 4) float32: depth along z (0 = no hit), unit normal
+    # FusionParams.sparse_border_mm: the border rule's radius used (mm), and whether the second cast with the small
+    # border was used (True), tried and not used (False) or not tried (None)
+    border_mm: float | None = None
+    sparse: bool | None = None
+    # when both casts were made: the model pixels with the full border and with the small one
+    n_full: int | None = None
+    n_small: int | None = None
 
     @property
     def n_valid(self) -> int:
@@ -805,6 +923,11 @@ class MarkerlessTracker:
         self._uncovered_s = 0.0
         self._t_call: float | None = None  # the previous call's frame time (the start of this call's interval)
         self._n_lost = 0
+        self._lost_usable = 0  # lost frames with usable depth since the last good one (FusionParams.reseed_after_lost)
+        # the memory of a fragmented scan (FusionParams.sparse_recheck_frames): cast the small border first
+        self._sparse_mode = self._sparse_exit = False
+        self._sparse_since_check = 0
+        self._sparse_frames = 0  # frames accepted on the small border (sparse_frames)
         self._frame = 0
         self.last_result: TrackResult | None = None
         #: every frame uses ``alt_depth`` (set by the pipeline for a scan of a detailed part; module
@@ -816,6 +939,13 @@ class MarkerlessTracker:
     def n_integrated(self) -> int:
         """Number of frames fused into the TSDF."""
         return self._n_integrated
+
+    @property
+    def sparse_frames(self) -> int:
+        """Frames :meth:`track` accepted on the small border (``FusionParams.sparse_border_mm``) since :meth:`reset`:
+        the poses registered on sparse depth (module docstring, "A sparse first model"). 0 on a scan that never needed
+        it. Also in ``info["sparse_frames"]`` of each accepted frame once it is above 0."""
+        return self._sparse_frames
 
     @property
     def n_blocks(self) -> int:
@@ -930,8 +1060,89 @@ class MarkerlessTracker:
         maps = pending.wait()
         valid = maps[:, 0] > 0
         w, h = self._ray_size
+        border, sparse = float(self._gpu.border_mm), None
+        small = self._sparse_border(border)
+        n1 = int(np.count_nonzero(valid))
+        n2 = None
+        if small is not None and n1 < self.params.min_model_px:
+            # a frame that would be lost: cast once more with the small border (module docstring, "A sparse first
+            # model")
+            first = maps.copy()  # the staging buffer is the next cast's too
+            maps2 = self._gpu.raycast_start(T_wc, self._K_ray, self._ray_size, self._raycast_weight_threshold(),
+                                            max(int(self.params.model_normal_window), 1), border_mm=small).wait()
+            valid2 = maps2[:, 0] > 0
+            n2 = int(np.count_nonzero(valid2))
+            if n2 >= self.params.min_model_px and n2 > n1:
+                maps, valid, border, sparse = maps2, valid2, small, True
+            else:
+                maps, sparse = first, False
         return _ModelView(np.asarray(T_wc, dtype=np.float64).copy(), valid, self._K_ray, (w, h),
-                          rays=self._rays_ray, maps=maps)
+                          rays=self._rays_ray, maps=maps, border_mm=border if border > 0 else None, sparse=sparse,
+                          n_full=None if n2 is None else n1, n_small=n2)
+
+    def _raycast_gpu_border(self, T_wc: np.ndarray, border_mm: float) -> _ModelView | None:
+        """The GPU model cast at ``T_wc`` with the border rule's radius ``border_mm`` (mm; 0: none) and nothing else."""
+        b = max(float(border_mm), 0.0)
+        pending = self._gpu.raycast_start(T_wc, self._K_ray, self._ray_size, self._raycast_weight_threshold(),
+                                          max(int(self.params.model_normal_window), 1), border_mm=b)
+        if pending is None:
+            return None
+        maps = pending.wait()
+        return _ModelView(np.asarray(T_wc, dtype=np.float64).copy(), maps[:, 0] > 0, self._K_ray, self._ray_size,
+                          rays=self._rays_ray, maps=maps, border_mm=b if b > 0 else None,
+                          sparse=True if b < float(self._gpu.border_mm) else None)
+
+    def _model_frames(self) -> int:
+        """Frames the model holds: fused, and tracked but held out (``FusionParams.fuse_lag``)."""
+        return self._n_integrated + len(self._pending)
+
+    def _young(self) -> bool:
+        """The model is young enough for the wider sparse rules (``FusionParams.sparse_young_frames``)."""
+        n = self.params.sparse_young_frames
+        return n is None or self._model_frames() <= int(n)
+
+    def _full_border(self) -> float | None:
+        """The model's own border rule (mm): the GPU model's, or ``raycast_border_mm``; ``None`` without one."""
+        b = float(self._gpu.border_mm) if self._gpu is not None else float(self.params.raycast_border_mm or 0.0)
+        return b if b > 0 else None
+
+    def _retry_small(self, src: list, view: _ModelView, T_start: np.ndarray, widen: float, rot_sigma: float,
+                     extra_coarse: bool,
+                     reason: str | None) -> tuple[dict | None, tuple[_IcpOutput, np.ndarray, _ModelView] | None]:
+        """Trigger (b) (module docstring, "A sparse first model"): a frame whose registration against a cast with the
+        full border failed ``few_inliers`` / ``low_fitness``: the model is cast with the small border, and the frame
+        is registered again against it when the model is young (``sparse_young_frames``) or fragmented (the full
+        border keeps fewer than ``sparse_fragmented_ratio`` of the small border's pixels). Returns ``(stats or None
+        when nothing was cast, (res, T_wc, view) or None)``: the result only when it passes every gate (:meth:`_gate`,
+        from ``T_start`` with ``widen``); ``stats`` are the info keys (pixels of both casts, their ratio, the rule)."""
+        if reason not in ("few_inliers", "low_fitness") or view.sparse is not None:
+            return None, None
+        small = self._sparse_border(view.border_mm)
+        if small is None:
+            return None, None
+        p = self.params
+        young = self._young()
+        if view.maps is not None:  # a GPU view lives in the staging buffer, which the next cast overwrites
+            view.maps = view.maps.copy()
+        v2 = self._raycast(T_start, border_mm=small)
+        n1, n2 = view.n_valid, (0 if v2 is None else v2.n_valid)
+        ratio = n1 / max(n2, 1)
+        fragmented = p.sparse_fragmented_ratio is not None and ratio < float(p.sparse_fragmented_ratio)
+        stats = {"sparse_retry": "icp", "n_full_px": n1, "n_small_px": n2, "sparse_ratio": round(ratio, 4),
+                 "sparse_rule": "young" if young else "fragmented" if fragmented else "dense"}
+        if not (young or fragmented) or v2 is None or n2 < p.min_model_px:
+            return stats, None
+        res2 = self._icp(src, v2, widen, rot_sigma, extra_coarse=extra_coarse)
+        T2 = v2.T_wc @ res2.T_delta
+        return stats, ((res2, T2, v2) if self._gate(res2, T_start, T2, widen) is None else None)
+
+    def _sparse_border(self, border_mm: float | None) -> float | None:
+        """``FusionParams.sparse_border_mm`` when a cast with the border rule ``border_mm`` may be retried with it (the
+        small border is smaller than that one), else ``None``."""
+        s = self.params.sparse_border_mm
+        if not s or not border_mm or not float(s) < float(border_mm):
+            return None
+        return float(s)
 
     def _reserve_fragments(self, n_blocks: int) -> None:
         """Make Open3D's fragment buffer larger than a ray cast of ``n_blocks`` blocks can need.
@@ -979,9 +1190,13 @@ class MarkerlessTracker:
             o3d.utility.set_verbosity_level(level)
         self._frag_room = want
 
-    def _raycast(self, T_wc: np.ndarray) -> _ModelView | None:
-        """Ray cast the model at ``T_wc`` and refine depths with the trilinear TSDF."""
+    def _raycast(self, T_wc: np.ndarray, border_mm: float | None = None) -> _ModelView | None:
+        """Ray cast the model at ``T_wc`` and refine depths with the trilinear TSDF. ``border_mm``: exactly that
+        border rule (0: none) instead of the model's own (``gpu_border_mm`` / ``raycast_border_mm``), without the
+        second cast; ``None``: the model's own rule with the second cast where it applies."""
         if self._gpu is not None:
+            if border_mm is not None:
+                return self._raycast_gpu_border(T_wc, border_mm)
             return self._raycast_gpu_finish(self._raycast_gpu_start(T_wc), T_wc)
         o3d, o3c = self._o3d, self._o3c
         p = self.params
@@ -1021,9 +1236,31 @@ class MarkerlessTracker:
             k = k if p.vertex_map_window is None else int(p.vertex_map_window)
         if k > 1:
             N, valid = self._smooth_normals(N, valid, w, h, k)
+        border, sparse = None, None
+        if border_mm is not None:  # exactly this border, no second cast
+            b = max(float(border_mm), 0.0)
+            if b > 0:
+                valid = valid & self._inside_observed(V, N, valid, T_wc, b)
+            own = float(p.raycast_border_mm or 0.0)
+            return _ModelView(T_wc.copy(), valid, self._K_ray, (w, h), dense=(V, N), border_mm=b if b > 0 else None,
+                              sparse=True if b < own else None)
+        n1 = n2 = None
         if p.raycast_border_mm:
-            valid = valid & self._inside_observed(V, N, valid, T_wc, float(p.raycast_border_mm))
-        return _ModelView(T_wc.copy(), valid, self._K_ray, (w, h), dense=(V, N))
+            border = float(p.raycast_border_mm)
+            keep = valid & self._inside_observed(V, N, valid, T_wc, border)
+            small = self._sparse_border(border)
+            n1 = int(np.count_nonzero(keep))
+            if small is not None and n1 < p.min_model_px:
+                # a frame that would be lost: the same hits with the small border (module docstring, "A sparse first
+                # model")
+                keep2 = valid & self._inside_observed(V, N, valid, T_wc, small)
+                n2 = int(np.count_nonzero(keep2))
+                sparse = n2 >= p.min_model_px and n2 > n1
+                if sparse:
+                    keep, border = keep2, small
+            valid = keep
+        return _ModelView(T_wc.copy(), valid, self._K_ray, (w, h), dense=(V, N), border_mm=border, sparse=sparse,
+                          n_full=None if n2 is None else n1, n_small=n2)
 
     def _observed(self, X: np.ndarray) -> np.ndarray:
         """(N,) bool: the voxel nearest to each world point (mm) ``X`` (N,3) has been fused (weight > 0)."""
@@ -1352,8 +1589,15 @@ class MarkerlessTracker:
 
         pending = None
         tr = time.perf_counter()
+        # a fragmented scan whose last frame was accepted on the small border casts it first (module docstring, "A
+        # sparse first model", the memory)
+        small_first = self._sparse_border(self._full_border()) if self._sparse_mode else None
+        if small_first is None:
+            self._sparse_mode = False
         if self._gpu is not None:
-            pending = self._raycast_gpu_start(T_pred)
+            pending = (self._raycast_gpu_start(T_pred) if small_first is None else
+                       self._gpu.raycast_start(T_pred, self._K_ray, self._ray_size, self._raycast_weight_threshold(),
+                                               max(int(p.model_normal_window), 1), border_mm=small_first))
         t_queue = time.perf_counter() - tr
         src = self._source_points(depth)
         if len(src[-1][0]) < self._min_src and alt_depth is not None and not used_alt:
@@ -1365,19 +1609,49 @@ class MarkerlessTracker:
             return self._fail("bad_depth", t, {"n_valid_px": n_valid_px}, t0, timings)
 
         tr = time.perf_counter()
-        view = self._raycast_gpu_finish(pending, T_pred) if self._gpu is not None else self._raycast(T_pred)
+        stats: dict[str, Any] = {}  # the sparse rules' numbers, for info
+        recheck = None  # the memory's re-check: the view with the full border
+        if small_first is not None:
+            view, recheck = self._sparse_mode_view(pending, T_pred, small_first, stats)
+        elif self._gpu is not None:
+            view = self._raycast_gpu_finish(pending, T_pred)
+        else:
+            view = self._raycast(T_pred)
         timings["raycast"] = 1e3 * (time.perf_counter() - tr + t_queue)  # GPU: queueing + waiting
         info: dict[str, Any] = {"candidate": name, "lost_frames": lost, "gyro_prior": have_prior,
                                 "n_valid_px": n_valid_px, "T_pred": T_pred}
         if gap is not None:
             info["gyro_gap"] = gap
+        if view is not None and view.n_small is not None:  # rule (a) made both casts
+            n1, n2 = int(view.n_full), int(view.n_small)
+            stats.update(n_full_px=n1, n_small_px=n2, sparse_ratio=round(n1 / max(n2, 1), 4), sparse_rule="pixels")
+        if view is not None and view.sparse is not None:  # the second cast with the small border was tried
+            info["sparse_model"] = view.sparse
+            info["raycast_border_mm"] = view.border_mm
+            info["model_frames"] = self._model_frames()
         if view is None or view.n_valid < p.min_model_px:
             info["n_model_px"] = 0 if view is None else view.n_valid
-            return self._fail("model_not_visible", t, info, t0, timings)
+            info.update(stats)
+            return self._lost_or_reseed("model_not_visible", t, info, t0, timings, depth, have_prior)
         tc = time.perf_counter()
-        res = self._icp(src, view, widen, rot_sigma, extra_coarse=lost > 0)
-        T_est = view.T_wc @ res.T_delta
-        reason = self._gate(res, T_pred, T_est, widen)
+        res = None
+        if recheck is not None:
+            # the memory's re-check: the frame registered against the full border first; when that passes every gate
+            # it is the frame's pose and the memory ends (module docstring, "A sparse first model", the memory)
+            res_f = self._icp(src, recheck, widen, rot_sigma, extra_coarse=lost > 0)
+            T_f = recheck.T_wc @ res_f.T_delta
+            passed = self._gate(res_f, T_pred, T_f, widen) is None
+            stats["sparse_recheck"] = "passed" if passed else "failed"
+            if passed:
+                res, T_est, reason, view = res_f, T_f, None, recheck
+                self._sparse_exit = True
+                stats["sparse_mode_exit"] = True
+                info["sparse_model"] = False
+                info["raycast_border_mm"] = view.border_mm
+        if res is None:
+            res = self._icp(src, view, widen, rot_sigma, extra_coarse=lost > 0)
+            T_est = view.T_wc @ res.T_delta
+            reason = self._gate(res, T_pred, T_est, widen)
         src_res = src  # the points that registered the frame (the slip check registers them again)
         if alt_depth is not None and not used_alt and reason is not None:
             # the frame fails with its input: try the other depth map before losing it
@@ -1402,6 +1676,20 @@ class MarkerlessTracker:
                     res, T_est, reason = res_m, T_m, None
                     src_res = src_m
             info["main_tried"] = True
+        # trigger (b): a frame that failed few_inliers / low_fitness against the full border (after the other depth map,
+        # so a frame that registered on the full border before still does), registered again against the small border
+        # when the model is young or fragmented (module docstring, "A sparse first model"); kept only when it passes
+        # the gates
+        tried, again = self._retry_small(src, view, T_pred, widen, rot_sigma, lost > 0, reason)
+        if tried is not None:
+            if again is not None:
+                res, T_est, view = again
+                reason = None
+                src_res = src
+            stats.update(tried)
+            info["sparse_model"] = again is not None
+            info["raycast_border_mm"] = view.border_mm
+            info["model_frames"] = self._model_frames()
         if reason is None and lost == 0 and p.slip_check_mm is not None and res.trans_axis is not None:
             # a step that slid along the weakly held direction: registered again from other starts (module docstring,
             # "A frame that slides into another fit"; FusionParams.slip_check_mm)
@@ -1418,12 +1706,13 @@ class MarkerlessTracker:
             "min_eig_ratio": res.min_eig_ratio, "degenerate": res.min_eig_ratio < p.degenerate_eig_ratio,
             "weak": res.weak, "trans_strength": res.trans_strength,
         })
+        info.update(stats)  # n_model_px: the registered view's pixels; n_full_px / n_small_px: each cast's
         axis_w = None
         if res.trans_axis is not None:
             info["trans_axis"] = [round(float(a), 4) for a in res.trans_axis]
             axis_w = view.T_wc[:3, :3] @ res.trans_axis
         if reason is not None:
-            return self._fail(reason, t, info, t0, timings)
+            return self._lost_or_reseed(reason, t, info, t0, timings, depth, have_prior)
         ti = time.perf_counter()
         lag = self._fuse_lag()
         if lag or self._pending:
@@ -1437,8 +1726,23 @@ class MarkerlessTracker:
         timings["integrate"] = 1e3 * (time.perf_counter() - ti)
         if lost:
             log.info("markerless: relocalised after %d lost frames (%s, fitness %.2f)", lost, name, res.fitness)
+        was, leave = self._sparse_mode, self._sparse_exit
         self._accept(T_est, t, consecutive=(lost == 0),
                      weak=None if axis_w is None else (float(res.trans_strength), axis_w))
+        full = self._full_border()
+        if view.sparse is True and view.border_mm is not None and full is not None and view.border_mm < full:
+            self._sparse_frames += 1  # accepted on the small border
+            ratio = stats.get("sparse_ratio")  # this frame's own, when both borders were cast
+            fragmented = (p.sparse_fragmented_ratio is not None and ratio is not None
+                          and ratio < float(p.sparse_fragmented_ratio))
+            if p.sparse_recheck_frames and not leave and (was or fragmented):
+                # the memory: entered only by a frame whose model is fragmented; the next frames cast the small
+                # border first, until a re-check ends it
+                self._sparse_mode = True
+                if not was:
+                    self._sparse_since_check = 0
+        if self._sparse_frames:
+            info["sparse_frames"] = self._sparse_frames
         if self._guard_mm > 0:  # the velocity guard changed what this frame carries into the next prediction
             info["velocity_guard_mm"] = self._guard_mm
         if self._weak_mm > 0:  # a weakly held jump was not carried into the next prediction (FusionParams.weak_step_*)
@@ -1448,7 +1752,12 @@ class MarkerlessTracker:
     def register(self, depth_mm: np.ndarray, T_start: np.ndarray, gyro: bool = True) -> tuple[np.ndarray | None, dict]:
         """Register one depth map against the model from ``T_start`` (its rotation held as a gyro rotation when
         ``gyro``), without fusing it or changing the tracker's state: ``(T_wc or None when a gate fails, info)``.
-        The scan's start uses it (``ohs.app.pipeline``, "The scan's start")."""
+        The scan's start uses it (``ohs.app.pipeline``, "The scan's start").
+
+        It has the sparse rules of :meth:`track` under the same limits (module docstring, "A sparse first model"),
+        without the memory (one frame, no run of frames): the start registers its frames again against a model of
+        the others, and a frame that :meth:`track` registered against the small border must be judged here as it
+        was there, or it would fail and keep the pose it had."""
         p = self.params
         depth = self._clean_depth(depth_mm)
         T_start = np.asarray(T_start, dtype=np.float64)
@@ -1458,17 +1767,31 @@ class MarkerlessTracker:
         view = self._raycast(T_start)
         if view is None or view.n_valid < p.min_model_px:
             return None, {"reason": "model_not_visible"}
-        res = self._icp(src, view, 1.0, np.radians(p.gyro_sigma_deg if gyro else p.rot_sigma_deg), extra_coarse=False)
+        rot_sigma = np.radians(p.gyro_sigma_deg if gyro else p.rot_sigma_deg)
+        res = self._icp(src, view, 1.0, rot_sigma, extra_coarse=False)
         T_est = view.T_wc @ res.T_delta
         reason = self._gate(res, T_start, T_est, 1.0)
+        sparse = view.sparse
+        stats, again = self._retry_small(src, view, T_start, 1.0, rot_sigma, False, reason)
+        if stats is not None:
+            sparse = again is not None
+            if again is not None:
+                res, T_est, view = again
+                reason = None
         info = {"fitness": res.fitness, "rmse_mm": res.rmse, "n_inliers": res.n_inliers,
-                "trans_strength": res.trans_strength, "reason": reason,
+                "trans_strength": res.trans_strength, "reason": reason, "n_model_px": view.n_valid,
                 "jump_mm": float(np.linalg.norm((invert_se3(T_start) @ T_est)[:3, 3]))}
+        if sparse is not None:
+            info.update(sparse_model=sparse, raycast_border_mm=view.border_mm)
+        if stats is not None:
+            info.update(stats)
         return (None if reason is not None else T_est), info
 
     def rebuild(self, frames: list[tuple[np.ndarray, np.ndarray]]) -> None:
         """Forget the model (not the trajectory) and fuse ``frames`` ``[(depth, T_wc), ...]`` into it again."""
         self._pending = []
+        self._sparse_mode = self._sparse_exit = False
+        self._sparse_since_check = 0
         if self._gpu is not None:
             self._gpu.reset()
         else:
@@ -1548,14 +1871,14 @@ class MarkerlessTracker:
                 skip = 0
             else:  # "fine": the prediction, without the coarsest level (its wide gates are what slides)
                 T_s, skip = T_pred, 1
-            v = self._raycast(T_s)
+            v = self._raycast(T_s, border_mm=view.border_mm)  # every candidate cast with the first view's border
             if v is None or v.n_valid < p.min_model_px:
                 continue
             r = self._icp(src, v, 1.0, rot_sigma, extra_coarse=False, skip_coarse=skip)
             T = v.T_wc @ r.T_delta
             if r.trans_axis is not None and self._gate(r, T_pred, T, 1.0) is None:
                 cands.append((name, r, T, v))
-        costs = [self._agreement(src[-1], T) for _, _, T, _ in cands]
+        costs = [self._agreement(src[-1], T, view.border_mm) for _, _, T, _ in cands]
         best = int(np.argmin(costs))
         keep = best if costs[best] < costs[0] - p.slip_margin else 0
         name, r, T, v = cands[keep]
@@ -1567,16 +1890,18 @@ class MarkerlessTracker:
                       "(%.2f mm away)", self._frame, along, name, out["moved_mm"])
         return r, T, v, out
 
-    def _agreement(self, src_fine: tuple[np.ndarray, np.ndarray], T_wc: np.ndarray) -> float:
+    def _agreement(self, src_fine: tuple[np.ndarray, np.ndarray], T_wc: np.ndarray,
+                   border_mm: float | None = None) -> float:
         """How well the model agrees with the frame's finest-level points at ``T_wc`` (lower is better): the mean
         point-to-plane residual squared, truncated at the finest correspondence distance, over all the points, a
         point without a model point within that distance (or with a normal too different) counted at the cap. The
-        model is ray cast at ``T_wc`` itself, so results from different starts are judged alike."""
+        model is ray cast at ``T_wc`` itself, with the border rule ``border_mm`` (the first result's view's; ``None``: the
+        model's own rule), without the second cast, so results from different starts are judged alike."""
         p = self.params
         P, Ns = src_fine
         cap2 = float(p.icp_max_dist_mm[-1]) ** 2
         n = len(P)
-        v = self._raycast(T_wc)
+        v = self._raycast(T_wc, border_mm=border_mm)
         if v is None or n == 0:
             return float("inf")
         K = v.K
@@ -1617,6 +1942,43 @@ class MarkerlessTracker:
         self._R_acc = np.eye(3)
         self._uncovered, self._uncovered_s = 0, 0.0
         self._n_lost = 0
+        self._lost_usable = 0
+        self._sparse_mode = self._sparse_exit = False  # track() sets the memory again after a small-border frame
+
+    def _sparse_mode_view(self, pending: Any, T_wc: np.ndarray, small: float,
+                          stats: dict) -> tuple[_ModelView | None, _ModelView | None]:
+        """The memory (module docstring, "A sparse first model"): the frame's view cast with the small border first.
+        Every ``sparse_recheck_frames`` frames the full border is cast too: when the model is no longer fragmented
+        (``sparse_fragmented_ratio``) the memory ends after this frame. Returns ``(small view, full-border view)``,
+        the second only at a re-check and when it shows ``min_model_px``: :meth:`track` registers the frame against
+        it first. Fills ``stats``."""
+        p = self.params
+        if self._gpu is not None:
+            if pending is None:
+                return None, None
+            maps = pending.wait()
+            view = _ModelView(np.asarray(T_wc, dtype=np.float64).copy(), maps[:, 0] > 0, self._K_ray,
+                              self._ray_size, rays=self._rays_ray, maps=maps, border_mm=small, sparse=True)
+        else:
+            view = self._raycast(T_wc, border_mm=small)
+            if view is None:
+                return None, None
+        stats["sparse_mode"] = True
+        stats["n_small_px"] = view.n_valid
+        self._sparse_since_check += 1
+        if self._sparse_since_check < int(p.sparse_recheck_frames):
+            return view, None
+        self._sparse_since_check = 0
+        if view.maps is not None:  # the staging buffer is the next cast's too
+            view.maps = view.maps.copy()
+        v_full = self._raycast(T_wc, border_mm=self._full_border())
+        n1, n2 = (0 if v_full is None else v_full.n_valid), view.n_valid
+        ratio = n1 / max(n2, 1)
+        stats.update(n_full_px=n1, sparse_ratio=round(ratio, 4))
+        if p.sparse_fragmented_ratio is None or ratio >= float(p.sparse_fragmented_ratio):
+            self._sparse_exit = True
+            stats["sparse_mode_exit"] = True
+        return view, (v_full if n1 >= p.min_model_px else None)
 
     def _guard_accel(self) -> float | None:
         """The velocity guard's acceleration (m/s^2), or None when it is off: ``velocity_max_accel`` on the Open3D
@@ -1675,6 +2037,7 @@ class MarkerlessTracker:
         return R_last.T @ (s_w - f * d * a)
 
     def _fail(self, reason: str, t: float | None, info: dict, t0: float, timings: dict) -> TrackResult:
+        self._sparse_mode = self._sparse_exit = False  # a lost frame ends the memory: the next one starts afresh
         if self._initialized:
             self._n_lost += 1
         info = dict(info)
@@ -1682,6 +2045,39 @@ class MarkerlessTracker:
         info["lost_frames"] = self._n_lost
         log.debug("markerless frame %d failed: %s", self._frame, reason)
         return self._finish(TrackResult(self._T_last.copy(), False, info), t, t0, timings)
+
+    def _lost_or_reseed(self, reason: str, t: float | None, info: dict, t0: float, timings: dict, depth: np.ndarray,
+                        have_prior: bool) -> TrackResult:
+        """A frame with usable depth that failed ``reason``: lost (:meth:`_fail`), or, when the model is young and
+        has stayed lost long enough (``FusionParams.reseed_max_frames``, ``reseed_after_lost``; module docstring,
+        "A sparse first model"), the start of a new model seeded with this frame (:meth:`_reseed`)."""
+        p = self.params
+        self._lost_usable += 1
+        if (p.reseed_max_frames and p.reseed_after_lost and self._lost_usable >= int(p.reseed_after_lost)
+                and self._n_integrated + len(self._pending) <= int(p.reseed_max_frames)):
+            return self._reseed(reason, t, info, t0, timings, depth, have_prior)
+        return self._fail(reason, t, info, t0, timings)
+
+    def _reseed(self, reason: str, t: float | None, info: dict, t0: float, timings: dict, depth: np.ndarray,
+                have_prior: bool) -> TrackResult:
+        """Forget the young model (not the trajectory) and seed a new one with ``depth`` at the last good pose turned
+        by the gyro rotation since then (``have_prior``; else the last good pose held). The frame is reported as a
+        first frame is (``ok``, ``info["first_frame"]``) and ``info["reseeded"]`` says why."""
+        n_old, n_lost = self._n_integrated + len(self._pending), self._lost_usable
+        T = self._T_last @ make_se3(self._R_acc) if have_prior else self._T_last.copy()
+        self.rebuild([])
+        ti = time.perf_counter()
+        self._integrate_cleaned(depth, T)
+        timings["integrate"] = 1e3 * (time.perf_counter() - ti)
+        log.info("markerless frame %d: the model of %d frame(s) stayed lost for %d frames with depth (%s): "
+                 "started again from this frame", self._frame, n_old, n_lost, reason)
+        self._accept(T, t, consecutive=False)
+        out = {"first_frame": True, "reseeded": True, "reseed_dropped": n_old, "reseed_lost": n_lost,
+               "reseed_reason": reason, "gyro_prior": have_prior, "n_valid_px": info.get("n_valid_px")}
+        for k in ("input", "sparse_model", "raycast_border_mm", "n_model_px"):
+            if k in info:
+                out[k] = info[k]
+        return self._finish(TrackResult(T.copy(), True, out), t, t0, timings)
 
     def _finish(self, res: TrackResult, t: float | None, t0: float, timings: dict) -> TrackResult:
         timings["total"] = 1e3 * (time.perf_counter() - t0)

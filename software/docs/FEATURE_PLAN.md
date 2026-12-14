@@ -1609,7 +1609,7 @@ me in software"), after the guide found all four lines and refused every capture
 - **What:** `[lasers] channels`, learned and written by the laser step from its channel table (told to the user),
   used wherever a name or a family becomes a channel. Default unchanged for a build wired as drawn.
 
-### [ ] X4g. Tracking holds on a sparse first model (M)
+### [x] X4g. Tracking holds on a sparse first model (M)
 *Found 2026-12-13 on the owner's scanner, whose dot projector does not work (VALIDATION.md, "Scanning without the
 dot projector").*
 - **Why:** the graphics-card tracking model keeps only hits with 8 mm of observed surface around them; without
@@ -1618,9 +1618,18 @@ dot projector").*
 - **What:** a second ray cast with a 2 mm border when the first is too sparse, and when the model really is
   fragmented; a dense scan must not change, bit for bit. A young model that stays lost may start again (off until
   the pipeline handles it).
-- **State 2026-12-14:** built, reviewed, runs on the card (tests pass, no driver timeout). With the 2 mm rule
-  limited to a model's first 20 frames the real recording tracks exactly its first 21 frames at the live size (1
-  before) and is then lost: the limit by age is wrong, a fragmented-model test replaces it. Not committed.
+- **Done 2026-12-14** (VALIDATION.md, "Tracking holds on a sparse first model"): on the card at the live size
+  220726 tracks 211 of 385 frames (1 before), 220744 53 of 366; the 2 mm border is used only while the model is
+  fragmented and the full border cannot register, and the tracker counts those poses. The re-seed is built and
+  off. A limit by the model's age was tried first and was wrong (exactly 21 frames tracked).
+- **Left:** the long loss and the missing depth (X4i); the pipeline and the live session handling a re-seed;
+  the report and the app showing the share of poses on the small border, the count carried over when the
+  raw-depth tracker takes a scan over (X4i).
+- **From the third review, to watch, not built:** after a first rescued frame the two trackers of the detail
+  probe can decide differently on later frames than before (the rescued frame is in the model); and a scan with
+  dots that loses a frame within its first 20 frames may take a small-border pose with no ratio test. Both act
+  only from a frame that was lost before; the remedy if a scene ever shows it is to keep the small border off
+  while the probe is open, or a ratio limit for the young rule.
 
 ### [x] X4h. A pose from the pictures' own detail: the module (L)
 - **Why:** where the depth is missing altogether (220744: 0.14 % filtered depth) no ray-cast rule helps; the

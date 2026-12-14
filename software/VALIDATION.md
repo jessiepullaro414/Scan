@@ -9960,6 +9960,76 @@ had saddles; resolving each saddle toward solid before meshing removed them all.
   answer warns instead); the check is kept in memory only (a restart forgets it).
 - The routes are tested through the manager with a stand-in studio, not over HTTP.
 
+## Tracking holds on a sparse first model (FEATURE_PLAN X4g, 2026-12-14)
+
+**The fault** is in "Scanning without the dot projector": the graphics-card tracking model keeps a ray-cast hit
+only with 8 mm of observed surface around it; on fragmented depth the one-frame model shows under 300 pixels and
+the scan is lost from its second frame for good.
+
+**The rule now** (`ohs/track/markerless.py`; the border is a per-call argument of the existing kernel, no kernel
+or buffer changed):
+- at any age of the model, a second cast with a 2 mm border when the first shows fewer than `min_model_px` (a
+  frame that was lost before);
+- when ICP against the 8 mm cast fails (`few_inliers`, `low_fitness`) and the frame's other depth map has failed
+  too, the small cast is made and the frame registered again if the model is young (20 frames) or
+  **fragmented**: the 8 mm cast shows under 0.6 of what the 2 mm cast shows. On a dense older model a lost frame
+  costs one extra cast and no 2 mm pose is ever accepted;
+- a memory: after a pose accepted on the small border with that frame's own ratio under 0.6, the next frames cast
+  the small border first; every 10th frame the full border is tried first, and if it registers through every
+  gate the memory ends (so a small part with dots leaves the small border as soon as the full one works);
+- **the invariant:** a scan in which every frame registers on the full border, young or not, is unchanged bit
+  for bit; a scan can differ only from its first frame that the full border could not register;
+- the tracker counts the poses accepted on the small border (`sparse_frames`); `info` carries `n_model_px` (the
+  view the pose was registered on), `n_full_px`, `n_small_px`, `sparse_ratio`, `sparse_rule`, `sparse_model`;
+- a young model that stays lost may start again (`reseed_after_lost`): built and tested, **off**, because the
+  pipeline and the live session do not yet handle a re-seed.
+
+**How the rule was found.** Five rounds, read by an independent reviewer and run on the card:
+
+| Rule | 220726 on the card, live size, every 2nd frame (385) | Note |
+|---|---|---|
+| Before | 1 tracked | lost from frame 2 |
+| 2 mm retry limited to a model's first 20 frames | 21 | exactly the first 21 frames, then `few_inliers`: without dots the model stays fragmented at any age |
+| Fragmented-model test, memory entered on any small-border pose | 214 | the reviewer: a dense young scan could run up to 10 frames on 2 mm casts, and a small part with dots never left the memory |
+| Memory entered by the frame's own ratio, full-border re-check | 211 | the scorecard: one scene with dots worse (below) |
+| No small cast before ICP has failed on the full border | 211 | the scorecard: the same scene still worse |
+| As committed (the detail probe decides on the full border only) | 211 | 42 of the 211 poses on the small border |
+
+The second recording, 220744 (0.14 % filtered depth): 1, 21, 47, 53, and 53 of 366 as committed; it is lost for good
+at frame 53 when the depth itself is gone. Runs of 220726 as committed: tracked 33, lost 1, 20, 15, 6, 1, 21, 1,
+1, 6, 34, 12, 74, then lost 132 while the scanner is out of range, then short runs. On the card the 8 mm to 2 mm
+ratio of the real model rises 0.03, 0.13, 0.22, 0.31, 0.35 over the first frames and sits near 0.88 late in the
+scan; the processor emulation of the border rule (116 to 127 of 154) was milder than the card and could not
+settle the rule. Frame time on the card: median 52 ms, p95 60 ms, as before.
+
+**What it does not mend:** a long loss (nothing to register against until the model is in view again), and
+recordings as dark as these at full size (`bad_depth` from the second frame in offline processing: 1.2 % filtered
+depth). Those are for the feature odometry (X4i) and the exposure fix (X4d, done).
+
+**The scene that came out worse, and why.** The first scorecard run of the rule had one scene worse:
+hard-bracket-speckle, tracked poses, recording hard-speck, `traj_max` 1.99 mm worse (no frame lost before or
+after). Removing the small cast of a young thin model did not cure it. Trials on the card: the code before the
+rule, identical; the rule switched off by its setting, identical; the retry switched off in the scan's start
+only, still worse. A trace of the rule's firings then showed two, both inside the pipeline's detail probe: at the
+start of a scan the frame is tracked on the filtered depth and, by a second tracker, on the raw depth; a frame
+the first cannot hold while the second can hands the scan to the second (a detailed part). The retry rescued that
+frame on the small border, so the scan stayed on the filtered depth. Mended in `ohs/app/pipeline.py` (`_holds`):
+for the probe's decision, under both of its rules, a frame registered only on the small border counts as lost,
+for both trackers, as it was before; the frame itself keeps its pose when no hand-over follows.
+
+**A normal scan with dots.** The scorecard (app chain, core set, on the card, against the baseline of 2026-12-09; 36 recordings, 30 scene rows): every row identical, "Better or the same on every scene" (40 minutes, no driver timeout). The run before the pipeline mend is the one with hard-bracket-speckle worse.
+
+**The report's digest.** `tests/test_app_process_unchanged.py` compares a processed recording with digests of
+2026-11-27: the trajectory, laser points and meshes are unchanged; the report's digest was taken again because the
+report lists the tracker's settings and six were added (the two reports compared field by field: those six keys
+are the only difference).
+
+**Checks.** From a frozen copy of the change: 18 tracker and pipeline test files, 303 passed and 3 skipped on the card, 280 passed and 26 skipped on the processor path (the skips are the card-only tests and the digest test, which is the processor path's); ruff clean on the changed files; the driver-timeout count 5 before and after every run on the card. The independent reviewer read the change three times; the third reading: the invariant holds, safe to commit.
+
+**A measurement of mine that is void.** A per-frame count on the scorecard's recordings with the builder's script
+showed every recording lost from its second frame: that script does not run the scorecard's pipeline, and it was
+changed while the run was going. Not used for anything; the scorecard itself is the judge.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with
