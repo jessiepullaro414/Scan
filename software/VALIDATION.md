@@ -9916,6 +9916,50 @@ A finely speckled bright surface can be masked as laser-like.
 
 **Checks.** From a frozen copy of the index: `tests/test_track_feature_odometry.py` 23 passed with the graphics card present and 23 on the processor (the module itself runs on the processor), ruff clean.
 
+## A stress check, and lighter parts for 3D printing (FEATURE_PLAN X5a and X5b, 2026-12-12)
+
+`ohs/fea` (numpy and scipy only) and `ohs/server/stress.py`; off unless `[process] stress_check`. Measured on the
+laptop (RTX 3070 Ti Laptop, but this runs on the processor only), 16 engine tests and 6 server tests of its own.
+
+**Against beam theory.** A 100 x 10 x 10 mm PLA bar (E 3,500 MPa), held at one end face:
+
+| case | cubes (pitch) | read | theory | off |
+|---|---|---|---|---|
+| tip pushed down 100 N: tip deflection | 10,000 (1.0 mm) | 11.348 mm | 11.429 mm | -0.7 % |
+| the same | 65,702 (0.55 mm) | 11.846 mm | 11.429 mm | +3.6 % |
+| the same: surface stress at mid length | 10,000 | 29.46 MPa | 30.00 MPa | -1.8 % |
+| the same | 65,702 | 30.71 MPa | 30.00 MPa | +2.4 % |
+| end pulled 1,000 N: stress at mid length | 10,000 | 10.000 MPa | 10 MPa | 0.0 % |
+| the same: stretch | 10,000 | 0.2842 mm | 0.2857 mm | -0.5 % |
+| the same | 65,702 | 10.191 MPa / 0.2915 mm | | +1.9 % / +2.0 % |
+
+- Shear adds about +0.7 % to a cantilever's deflection at this length, so the true answer is about 11.51 mm.
+- At 0.55 mm the cubes do not fit the bar's 10 mm: the cubes at its surface count for the share of material they
+  hold (from 4 x 4 x 4 smaller cubes), which took the deflection from -16 % (whole cubes, the solid 10.5 mm thick) to
+  +3.6 %.
+- The stress at a brick's centre reads low at a surface (half a cube inside): 50.1 against 54 MPa near the root at
+  1 mm. The stress at the nodes, each brick's corner averaged, reads within 2 to 4 % along the beam, and is what the
+  answer gives.
+
+**Time:** the conjugate gradient with the diagonal as preconditioner takes 800 to 1,300 steps on these bars; 5 s at
+10,000 cubes, 26 to 44 s at 65,000 (44 s while the graphics card ran another study).
+
+**Lighter parts.** The sheet gyroid's wall as asked within 0.1 % (1.0, 0.6 and 2.0 mm walls in 8, 5 and 12 mm
+cells: share of solid 0.386, 0.371, 0.515). An 80 x 40 x 20 mm PLA block held at one end and pushed down 200 N at the
+other, skin 2 mm, cell 8 mm, wall 1 mm, target safety factor 2: 29.8 % lighter (79.4 g to 55.8 g), lowest safety
+factor 4.3 in the lattice and 8.5 in the solid, 4 closed cavities, 495,000 triangles, closed (no open edge, no edge of
+more than two triangles), in 8.4 s. Its volume from the mesh agrees with the answer within 0.003 %. A force of 2,000 N
+on the same part keeps more of it solid (a test). Surface nets left 90 edges shared by four triangles where the field
+had saddles; resolving each saddle toward solid before meshing removed them all.
+
+**Not done.**
+- Not tried on a real scan in the app: a scan's mesh must be closed first (Fill holes with the outer borders).
+- The lattice's stiffness and strength are Gibson-Ashby estimates (E rho^2, strength 0.3 yield rho^1.5), not tested
+  against printed lattices.
+- No drain holes; no graded lattice (thicker walls where stressed); no layer direction for printed plastic (the
+  answer warns instead); the check is kept in memory only (a restart forgets it).
+- The routes are tested through the manager with a stand-in studio, not over HTTP.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

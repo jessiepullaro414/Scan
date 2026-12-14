@@ -3122,3 +3122,64 @@ place?: {
   (no pose agrees with the place), `several` (more than one agrees), `near` (another pose is not clearly away from it).
 - Only the second-pass chain passes a place; `POST .../align` on the Align page never does. Without a place every
   result is as before.
+
+## Stress check and lighter parts (FEATURE_PLAN X5b, since 2026-12-12)
+
+Off unless `[process] stress_check` is on (`POST /api/settings/process {"stress_check": true}`, the Settings page's
+"Stress check and lighter parts"; `GET /api/settings` shows it under `process`). With it off, every route below but
+the materials list answers 409, "The stress check is off in the settings." Nothing of the scan changes: the check is
+kept in memory with the mesh version it ran on (a restart forgets it), and the lighter part is a new file,
+`result/lighter.stl`, written again by each run. Engine: `ohs/fea` (`stress_check`, `lighten`).
+
+### REST
+
+| | Route | Answer |
+|---|---|---|
+| GET | `/api/stress/materials` | `{materials: Material[]}` (always, setting or not) |
+| POST | `.../scans/{sid}/stress/face` | `{version, faces: number[], area_mm2}`: the face a point grows to. Body `Pick` |
+| POST | `.../scans/{sid}/stress` | a job, kind `stress_check`; its result `{project_id, scan_id, version, summary: StressSummary}`. Body `StressBody` |
+| GET | `.../scans/{sid}/stress` | `{version, stale, summary, request}`; 404 before a check |
+| GET | `.../scans/{sid}/stress/{von_mises\|safety\|displacement}.bin` | per vertex, little-endian float32: MPa; yield over stress (at most 1000; 1000 where unstressed); mm. Header `X-OHS-Mesh-Version`. 409 when the mesh changed since the check |
+| GET | `.../scans/{sid}/stress/faces.bin` | per face, one byte: 0, 1 held, 2 pushed; same header and 409 |
+| POST | `.../scans/{sid}/stress/lighten` | a job, kind `stress_lighten`; its result `{version, summary: LightSummary, options, file, bytes}`. Body `LightenBody`. 409 when the mesh changed since the check |
+| GET | `.../scans/{sid}/stress/lighter` | the last lighter part's result; 404 before one |
+| GET | `.../scans/{sid}/stress/lighter.stl` | the file, binary STL, `<scan>-lighter.stl` |
+
+### Types
+
+```ts
+type Material = { key: string; name: string; process: "plastic" | "metal"; E_mpa: number; poisson: number;
+                  yield_mpa: number; density_g_cm3: number; note: string };
+type Pick = { point: [number, number, number]; kind?: "flat" | "smooth"; radius_mm?: number | null };
+type StressBody = {
+  material: string;                                   // a Material key
+  overrides?: { E_mpa?: number; poisson?: number; yield_mpa?: number; density_g_cm3?: number };
+  holds: Pick[];                                      // 1 to 16
+  loads: (Pick & { force_n: number; direction?: [number, number, number] | null })[];  // 1 to 16; no direction:
+                                                      // pressing straight into the face
+  max_cubes?: number;                                 // 500 to 400,000; default 60,000
+};
+type StressSummary = {
+  material: Material; pitch_mm: number; cubes: number; nodes_held: number; held_area_mm2: number;
+  pushed_area_mm2: number; total_force_n: [number, number, number];
+  max_von_mises_mpa: number; max_at: number[]; max_von_mises_away_mpa: number | null; max_away_at: number[] | null;
+  min_safety: number | null; min_safety_away: number | null;  // "away": 2 pitches from the held faces
+  max_displacement_mm: number; max_displacement_at: number[]; volume_mm3: number; mass_g: number;
+  solver: { iterations: number; relative_residual: number; converged: boolean };
+  estimate: string; warnings: string[];
+};
+type LightenBody = { skin_mm?: number; cell_mm?: number; wall_mm?: number; target_safety?: number };  // 2, 8, 1, 2
+type LightSummary = {
+  skin_mm: number; cell_mm: number; wall_mm: number; lattice_share_of_solid: number; target_safety: number;
+  sample_mm: number; volume_before_mm3: number; volume_after_mm3: number; mass_before_g: number; mass_after_g: number;
+  saved_pct: number; cavities: number; min_safety_lattice: number | null; min_safety_solid: number | null;
+  lattice_cubes_pct: number; triangles: number; estimate: string; warnings: string[];
+};
+```
+
+### Rules
+
+- A mesh that is not closed fails the job in words ("The mesh is not closed: ... Close it first (Fill holes, with the
+  outer borders too), then run the check again."). Unknown materials, bad points, forces, ratios: 422 in words.
+- The stress is an estimate and the summary says so (`estimate`, `warnings`): linear elastic, small deflections,
+  resolved to the cube pitch, printed plastic weaker across its layers, closed cavities that keep powder or resin.

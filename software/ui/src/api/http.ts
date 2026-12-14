@@ -111,7 +111,16 @@ import type {
   PassView,
   StartBody,
   TablePreview,
-  TrajectoryView, WallOffer, WallReading, WallRequest, HoleImagesOffer, HoleImagesReading, HoleImagesRequest } from "./types";
+  TrajectoryView, WallOffer, WallReading, WallRequest, HoleImagesOffer, HoleImagesReading, HoleImagesRequest,
+  LightAnswer,
+  LightenBody,
+  StressBody,
+  StressCheckView,
+  StressFace,
+  StressMap,
+  StressMaterialList,
+  StressPickBody,
+  StressQuantity } from "./types";
 import { processBody } from "../lib/autoMesh.ts";
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
@@ -670,6 +679,43 @@ export const api = {
   comparisonTolerance: (pid: string, sid: string, tolerance_mm: number) => post<ToleranceAnswer>(`${scanPath(pid, sid)}/comparison/tolerance`, { tolerance_mm }),
   /** Forget the comparison (404 when there is none). */
   removeComparison: (pid: string, sid: string) => del(`${scanPath(pid, sid)}/comparison`),
+
+  // ---------------------------------------------------------------- FEATURE_PLAN X5b: the stress check and lighter parts
+  /** The printed materials and their typical values (always answered, whether the setting is on or not). */
+  stressMaterials: () => get<StressMaterialList>("/api/stress/materials"),
+  /** The face a picked point grows to: its triangles of mesh.ply and its area. 409 when the setting is off. */
+  stressFace: (pid: string, sid: string, body: StressPickBody) => post<StressFace>(`${scanPath(pid, sid)}/stress/face`, body),
+  /** Job (kind "stress_check", result `StressCheckResult`) on the current mesh. 422 in words for a bad body, 409 when the
+   * setting is off; a mesh that is not closed fails the job in words. Nothing of the scan changes. */
+  startStress: (pid: string, sid: string, body: StressBody) => post<Job>(`${scanPath(pid, sid)}/stress`, body),
+  /** The last check (kept in the engine's memory with the mesh version it ran on); 404 before one. */
+  stressCheck: (pid: string, sid: string) => get<StressCheckView>(`${scanPath(pid, sid)}/stress`),
+  /**
+   * One colour map of the last check: a float32 per vertex of mesh.ply, with the mesh version it was made on (the
+   * `X-OHS-Mesh-Version` header). 409 when the mesh changed since the check. The caller checks the vertex count.
+   */
+  stressMap: async (pid: string, sid: string, which: StressQuantity, signal?: AbortSignal): Promise<StressMap> => {
+    const url = `${scanPath(pid, sid)}/stress/${which}.bin`;
+    let res: Response;
+    try {
+      res = await fetchImpl(url, { signal });
+    } catch (e) {
+      if ((e as { name?: string }).name === "AbortError") throw e;
+      throw new ApiError(0, "Can't reach the OpenHandScan engine", UNREACHABLE_HINT, url);
+    }
+    if (!res.ok) throw await toApiError(res, url);
+    const buf = await res.arrayBuffer();
+    const version = Number(res.headers.get("X-OHS-Mesh-Version") ?? NaN);
+    if (buf.byteLength % 4 !== 0 || !Number.isFinite(version)) throw new ApiError(500, "The engine sent an unreadable stress map", "Run the stress check again.", url);
+    return { version, values: new Float32Array(buf) };
+  },
+  /** Job (kind "stress_lighten", result `LightAnswer`): a solid skin and a lattice inside, written as a new STL file
+   * beside the scan. 409 when the mesh changed since the check, 404 before a check. */
+  startLighten: (pid: string, sid: string, body: LightenBody) => post<Job>(`${scanPath(pid, sid)}/stress/lighten`, body),
+  /** The last lighter part's answer; 404 before one. */
+  lighter: (pid: string, sid: string) => get<LightAnswer>(`${scanPath(pid, sid)}/stress/lighter`),
+  /** The lighter part's file (binary STL). */
+  lighterUrl: (pid: string, sid: string) => `${scanPath(pid, sid)}/stress/lighter.stl`,
 
   // ---------------------------------------------------------------- M5: areas that need another pass
   /** Which parts of the current mesh miss a tolerance (above 0, at most 100 mm): the share of the surface

@@ -37,6 +37,7 @@ You can try all five without a scanner: see [Try the simulator](getting-started.
 | [The result viewer](viewer.md) | Moving the view, colour modes, the Scan check, the report, downloads |
 | [Measuring on the scan](measuring.md) | Distances, planes, cylinders and holes, the part's axes, sections, flush, files for CAD |
 | [From the mesh to STL and STEP](to-cad.md) | Which file for which job, a good STL for printing or CAD, a STEP file of the fitted shapes, sections as DXF and SVG |
+| [Stress check and lighter parts](stress-check.md) | An optional tool: where a part is stressed before printing, and a lighter version with a lattice inside |
 | [Comparing a scan with a reference](compare.md) | Comparing with a CAD model or a scan of a good part |
 | [Aligning and merging scans](align-merge.md) | Two or more scans of one part, the verdict, the "share little" caution, merging |
 | [Projects and scans](projects.md) | Projects, the trash, disk space, the files in a scan's folder, the Jobs panel |

@@ -2,7 +2,7 @@
  * Checks for the Edit mesh stage cards' states (UX_PLAN R22, `npm test`): one stage "Running" at a time, and no
  * "Closed 48 loops" under "Skipped". Plain TypeScript run by Node, no framework.
  */
-import { STAGE_TITLES, jobKindLabel, stageRunning, straightenDoneLine, straightenSkippedLine } from "./stages.ts";
+import { STAGE_TITLES, isStressJob, jobKindLabel, stageRunning, straightenDoneLine, straightenSkippedLine } from "./stages.ts";
 
 const fs = (await import(["node", "fs"].join(":"))) as { readFileSync: (u: URL, enc: "utf8") => string };
 
@@ -51,6 +51,9 @@ check(/straightenDoneParts\(/.test(stagesPanel), "StagesPanel uses it");
 for (const id of ["track", "straighten", "fuse", "spacetime", "refine"] as const)
   check(jobKindLabel(`process_${id}`) === STAGE_TITLES[id].label, `process_${id}: ${jobKindLabel(`process_${id}`)}`);
 check(jobKindLabel("process_scan") === "Make mesh" && jobKindLabel("mesh_edit") === "Mesh edit", "a whole run and an edit");
+// FEATURE_PLAN X5b: the stress check's jobs by their panel's words, and never taken for a Make mesh
+check(jobKindLabel("stress_check") === "Stress check" && jobKindLabel("stress_lighten") === "Make it lighter", "the stress check's jobs");
+check(isStressJob("stress_check") && isStressJob("stress_lighten") && !isStressJob("process_scan"), "the stress jobs are told apart");
 
 // the Jobs panel: the time left wraps, and a row's button that opens a page closes the panel
 const jobsMenu = fs.readFileSync(new URL("../components/shell/JobsMenu.tsx", import.meta.url), "utf8");

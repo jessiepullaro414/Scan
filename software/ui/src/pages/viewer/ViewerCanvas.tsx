@@ -7,8 +7,9 @@
  * cut and three clicked points (SectionMarks.tsx; hiding the front is the model's clipping), and the comparison with a
  * reference (the "Against the reference" shading with the deviation under the cursor, the reference as a faint ghost,
  * the area picked in the Compare panel: ReferenceMark.tsx), the Flush tool's two clicks and the stations along the seam
- * (FlushMarks.tsx), and pictures of the view for the report (ViewCapture.tsx). Renders on demand (no work while the view
- * is still).
+ * (FlushMarks.tsx), the stress check's picked faces and its colour map with the value under the cursor (StressMarks.tsx,
+ * three/stress.ts; FEATURE_PLAN X5b), and pictures of the view for the report (ViewCapture.tsx). Renders on demand (no
+ * work while the view is still).
  */
 import { Bvh, Html, Line, OrbitControls } from "@react-three/drei";
 import { Canvas, useThree } from "@react-three/fiber";
@@ -37,10 +38,12 @@ import type { FitKind, FlushAnswer, PartFrameView, SectionAnswer, SectionPlane }
 import { deviationReadout, interpolateMove } from "../../lib/deviation";
 import { laserReadout } from "../../lib/lasers";
 import { referenceReadout, stateAt, STATE_OFF_REFERENCE } from "../../lib/reference";
+import { stressReadout, type PickRole, type StressPaint } from "../../lib/stress";
 import { applyConfidenceColors, confidenceMaterial, filledGeometry, filledMaterial, SIGMA_NONE_MM, sigmaOf } from "../../three/confidence";
 import { CV_TO_THREE_ROTATION, cvToThree, matrixFromRowMajor } from "../../three/coords";
 import { applyDeviationColors, deviationOf } from "../../three/deviation";
 import { applyLaserColors, laserValuesOf } from "../../three/lasers";
+import { applyStressColors } from "../../three/stress";
 import { clayMatcap } from "../../three/materials";
 import { AxisGizmo, SceneGrid, StudioEnvironment, StudioLights, useThemeColors } from "../../three/Studio";
 import { CheckMark } from "./CheckMark";
@@ -49,15 +52,16 @@ import { PartAxes } from "./PartAxes";
 import { useSurfacePick } from "./picking";
 import { SectionMarks } from "./SectionMarks";
 import { FlushMarks } from "./FlushMarks";
+import { StressMarks, type StressMark } from "./StressMarks";
 import { ViewCapture, type CaptureMark } from "./ViewCapture";
 import { ReferenceMark, type ReferenceLit } from "./ReferenceMark";
 import { refDeviationOf, applyReferenceColors } from "./referenceShading";
 import type { CheckLit } from "./useCheck";
 
-export type Shading = "clay" | "studio" | "normals" | "confidence" | "deviation" | "lasers" | "reference";
+export type Shading = "clay" | "studio" | "normals" | "confidence" | "deviation" | "lasers" | "reference" | "stress";
 
 /** The shadings that paint a per-vertex map into the geometry's colours (the rest need none). */
-const isMap = (s: Shading) => s === "confidence" || s === "deviation" || s === "lasers" || s === "reference";
+const isMap = (s: Shading) => s === "confidence" || s === "deviation" || s === "lasers" || s === "reference" || s === "stress";
 export type Vec3 = [number, number, number];
 export type Measurement = { id: number; a: Vec3; b: Vec3 };
 const NO_MARKS: CaptureMark[] = [];
@@ -109,6 +113,7 @@ export function Model({
   meshRef,
   clip = null,
   referenceLimit = 0.3,
+  stress = null,
 }: {
   geometry: BufferGeometry;
   shading: Shading;
@@ -117,6 +122,8 @@ export function Model({
   clip?: { point: ArrayLike<number>; normal: ArrayLike<number> } | null;
   /** "Against the reference": the strongest colour at ± this (mm; the tolerance). */
   referenceLimit?: number;
+  /** The "Stress" shading's map (FEATURE_PLAN X5b): its values, scale and target. */
+  stress?: StressPaint | null;
 }) {
   const theme = useTheme();
   const deviationLimit = useUi((s) => s.deviationLimit);
@@ -134,14 +141,16 @@ export function Model({
             ? applyLaserColors(geometry, theme, limit)
             : shading === "reference"
               ? applyReferenceColors(geometry, theme, limit)
-              : false,
-    [geometry, shading, theme, limit],
+              : shading === "stress"
+                ? applyStressColors(geometry, theme, stress)
+                : false,
+    [geometry, shading, theme, limit, stress],
   );
   const mat = useMaterial(isMap(shading) && !map ? "clay" : shading);
   const invalidate = useThree((s) => s.invalidate);
   useEffect(() => {
     if (map) invalidate(); // new colours (the theme or the limit changed) with the same material and geometry
-  }, [map, theme, limit, invalidate]);
+  }, [map, theme, limit, stress, invalidate]);
   // faces made by hole filling: striped grey on top, whatever the shading (they were not measured)
   const filledG = useMemo(() => filledGeometry(geometry), [geometry]);
   const filledMat = useMemo(() => filledMaterial(theme), [theme]);
@@ -322,6 +331,13 @@ function ReferenceProbe({ target, values, states }: { target: RefObject<Mesh | n
   return <MapProbe target={target} valueAt={valueAt} text={text} deps={values} />;
 }
 
+/** The "Stress" shading's readout: the stress, the safety factor or the movement under the cursor. */
+function StressProbe({ target, paint }: { target: RefObject<Mesh | null>; paint: StressPaint }) {
+  const valueAt = useCallback((a: number, b: number, c: number, w: number[]) => interpolateMove(paint.values, a, b, c, w), [paint]);
+  const text = useCallback((v: number | null) => stressReadout(paint.quantity, v), [paint]);
+  return <MapProbe target={target} valueAt={valueAt} text={text} deps={paint} />;
+}
+
 /** The reference drawn over the scan as a faint ghost: its display mesh moved by `matrix` (16 numbers, row-major) into the scan's frame. */
 function ReferenceGhost({ geometry, matrix }: { geometry: BufferGeometry; matrix: number[] }) {
   const ref = useRef<Group | null>(null);
@@ -462,6 +478,7 @@ export function ViewerCanvas({
   section = null,
   reference = null,
   flush = null,
+  stress = null,
   captureMarks = NO_MARKS,
 }: {
   geometry: BufferGeometry;
@@ -491,6 +508,8 @@ export function ViewerCanvas({
   reference?: { ghost: { geometry: BufferGeometry; matrix: number[] } | null; lit: ReferenceLit | null; limit: number } | null;
   /** The Flush tool, while it is on (FlushMarks.tsx): the two clicks and the stations along the seam. */
   flush?: { clicks: Vec3[]; answer: FlushAnswer | null; picking: boolean; onPick: (p: Vec3) => void } | null;
+  /** The stress check (StressMarks.tsx; FEATURE_PLAN X5b): the picked faces, clicks that add one, the "Stress" map. */
+  stress?: { marks: StressMark[]; picking: boolean; role: PickRole; onPick: (p: Vec3) => void; paint: StressPaint | null } | null;
   /** What a picture of the view for the report marks (ViewCapture.tsx): the fits' numbers and names at their places. */
   captureMarks?: CaptureMark[];
 }) {
@@ -499,11 +518,12 @@ export function ViewerCanvas({
   const moves = shading === "deviation" ? deviationOf(geometry) : null;
   const gaps = shading === "lasers" ? laserValuesOf(geometry) : null;
   const refDev = shading === "reference" ? refDeviationOf(geometry) : null;
-  const picking = !!section?.picking || !!flush?.picking;
+  const stressPaint = shading === "stress" && stress?.paint && stress.paint.values.length === geometry.getAttribute("position").count ? stress.paint : null;
+  const picking = !!section?.picking || !!flush?.picking || !!stress?.picking;
   const [bvh, setBvh] = useState(false);
   useEffect(() => {
-    if (measure || fit || picking || sigma || moves || gaps || refDev) setBvh(true); // build the raycast acceleration on first use only
-  }, [measure, fit, picking, sigma, moves, gaps, refDev]);
+    if (measure || fit || picking || sigma || moves || gaps || refDev || stressPaint) setBvh(true); // build the raycast acceleration on first use only
+  }, [measure, fit, picking, sigma, moves, gaps, refDev, stressPaint]);
 
   const bounds = useMemo(() => {
     if (!geometry.boundingSphere) geometry.computeBoundingSphere();
@@ -519,7 +539,7 @@ export function ViewerCanvas({
 
   const markerRadius = Math.max(0.6, bounds.radius * 0.007);
   const clip = section?.hideFront && section.plane ? section.plane : null;
-  const model = <Model geometry={geometry} shading={shading} wireframe={wireframe} meshRef={meshRef} clip={clip} referenceLimit={reference?.limit} />;
+  const model = <Model geometry={geometry} shading={shading} wireframe={wireframe} meshRef={meshRef} clip={clip} referenceLimit={reference?.limit} stress={stressPaint} />;
   return (
     // `isolate`: the labels in the view (fits, measurements) stack inside it, under the toolbar and the panels on top
     <div className="absolute inset-0 isolate" role="img" aria-label="3D view of the scan result">
@@ -551,6 +571,7 @@ export function ViewerCanvas({
           {moves ? <DeviationProbe target={meshRef} values={moves} /> : null}
           {gaps ? <LaserProbe target={meshRef} values={gaps} /> : null}
           {refDev ? <ReferenceProbe target={meshRef} values={refDev.values} states={refDev.states} /> : null}
+          {stressPaint ? <StressProbe target={meshRef} paint={stressPaint} /> : null}
           {reference?.ghost ? <ReferenceGhost geometry={reference.ghost.geometry} matrix={reference.ghost.matrix} /> : null}
           {reference?.lit ? <ReferenceMark lit={reference.lit} geometry={geometry} /> : null}
           <MeasureTool enabled={measure} target={meshRef} onPick={onPick} pending={pending} measurements={measurements} markerRadius={markerRadius} />
@@ -571,6 +592,18 @@ export function ViewerCanvas({
             />
           ) : null}
           {flush ? <FlushMarks clicks={flush.clicks} answer={flush.answer} picking={flush.picking} onPick={flush.onPick} target={meshRef} markerRadius={markerRadius} /> : null}
+          {stress ? (
+            <StressMarks
+              marks={stress.marks}
+              picking={stress.picking}
+              role={stress.role}
+              onPick={stress.onPick}
+              target={meshRef}
+              geometry={geometry}
+              markerRadius={markerRadius}
+              arrowLength={Math.max(5, bounds.radius * 0.18)}
+            />
+          ) : null}
         </group>
         <ViewCapture marks={captureMarks} />
         <SceneGrid y={bounds.gridY} />

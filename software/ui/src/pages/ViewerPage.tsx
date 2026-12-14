@@ -15,7 +15,9 @@
  * PointPairPicker.tsx), the Flush tool (U: two clicks across a seam, the flush along it with a chart, kept seams;
  * viewer/FlushPanel.tsx, FlushChart.tsx, FlushMarks.tsx, useFlushTool.ts), the scan's report (the Download panel's
  * "Report" group: the HTML page with views of the model added from the 3D view, the kept features as CSV and JSON;
- * viewer/ReportGroup.tsx, ViewCapture.tsx) and the processing report.
+ * viewer/ReportGroup.tsx, ViewCapture.tsx), the processing report, and, only with the setting "Stress check and lighter
+ * parts" on, the stress check and a lighter part for 3D printing (the "For 3D printing" group and the "Stress" shading;
+ * viewer/StressPanel.tsx, StressLegend.tsx, StressMarks.tsx, useStressTool.ts; FEATURE_PLAN X5b).
  */
 import {
   ArrowLeft,
@@ -38,6 +40,7 @@ import {
   BetweenVerticalStart,
   Diff,
   Orbit,
+  Printer,
   ScanLine,
   Shapes,
   SlidersHorizontal,
@@ -68,7 +71,8 @@ import { WALL_HINT, wallCard, wallOfferTitle } from "../lib/wall";
 import { holeImagesAnswer, holeImagesOffered, holeImagesRefused, holeImagesWaiting, meshHoleBlock, type HoleImagesBlock, type MeshHoleBlock } from "../lib/holeImages";
 import { fileStem, fmtBytes, fmtCompact, fmtDateTime, fmtDetailMm, fmtDuration, fmtFixed, fmtInt, fmtPct } from "../lib/format";
 import { viewerSheet } from "../lib/shortcuts";
-import { axesEntry, groupOfTool, initialOpen, openFor, type GroupsOpen, type ViewerGroupId, type ViewerTool } from "../lib/viewerGroups";
+import { axesEntry, groupOfTool, initialOpen, openFor, STRESS_GROUP, type GroupsOpen, type ViewerGroupId, type ViewerTool } from "../lib/viewerGroups";
+import { stressCheckOn } from "../lib/stress";
 import { ShortcutButton, ShortcutSheet } from "../components/ShortcutSheet";
 import { remakeBlock } from "../lib/keepMode";
 import { fineWallsNote, thinPartsToShow } from "../lib/thinParts";
@@ -120,6 +124,9 @@ import { useFlushTool } from "./viewer/useFlushTool";
 import { ReportGroup } from "./viewer/ReportGroup";
 import type { CaptureMark } from "./viewer/ViewCapture";
 import { seamsKey, useSeams } from "../store/seams";
+import { LIGHTER_ICON, LighterPanel, STRESS_ICON, StressPanel } from "./viewer/StressPanel";
+import { StressLegend } from "./viewer/StressLegend";
+import { useStressTool } from "./viewer/useStressTool";
 import type { ReportView } from "../lib/report";
 
 type Load =
@@ -427,6 +434,10 @@ export default function ViewerPage({ pid, sid }: { pid: string; sid: string }) {
   const [pickPairs, setPickPairs] = useState(false);
   /** The Flush tool is on (FEATURE_PLAN I4). */
   const [flushOn, setFlushOn] = useState(false);
+  /** FEATURE_PLAN X5b: the setting "Stress check and lighter parts" is on (`process.stress_check`): off, nothing of it shows. */
+  const [stressAllowed, setStressAllowed] = useState(false);
+  /** The stress check's tool is on: clicks add held and pushed faces. */
+  const [stressOn, setStressOn] = useState(false);
   /** The views of the model added to the report (this page's memory only; FEATURE_PLAN I3). */
   const [reportViews, setReportViews] = useState<ReportView[]>([]);
   /** The fits, measurements and relations kept with the scan (those made on an earlier mesh stay, marked so). */
@@ -446,6 +457,22 @@ export default function ViewerPage({ pid, sid }: { pid: string; sid: string }) {
   useEffect(() => {
     void fetchProject(pid);
   }, [pid, fetchProject]);
+
+  // FEATURE_PLAN X5b: whether the stress check is offered (the Settings page's switch), read when the viewer opens
+  useEffect(() => {
+    let live = true;
+    api
+      .settings()
+      .then((s) => {
+        if (live) setStressAllowed(stressCheckOn(s));
+      })
+      .catch(() => {
+        /* not offered: the engine did not say */
+      });
+    return () => {
+      live = false;
+    };
+  }, []);
 
   // Refresh while the engine is meshing this scan.
   useEffect(() => {
@@ -622,12 +649,13 @@ export default function ViewerPage({ pid, sid }: { pid: string; sid: string }) {
     if (pickPairs) openGroupFor("pairs");
   }, [pickPairs]);
 
-  // Measure, Fit, Section and Flush are one tool at a time.
-  const pickTool = (t: "measure" | "fit" | "section" | "flush" | null) => {
+  // Measure, Fit, Section, Flush and the stress check are one tool at a time.
+  const pickTool = (t: "measure" | "fit" | "section" | "flush" | "stress" | null) => {
     setMeasure(t === "measure");
     setFitOn(t === "fit");
     setSectionOn(t === "section");
     setFlushOn(t === "flush");
+    setStressOn(t === "stress");
     if (t) openGroupFor(t);
   };
   const fitShape = (k: FitKind) => {
@@ -827,6 +855,7 @@ export default function ViewerPage({ pid, sid }: { pid: string; sid: string }) {
       else if (fitOn) setFitOn(false);
       else if (sectionOn) setSectionOn(false);
       else if (flushOn) setFlushOn(false);
+      else if (stressOn) setStressOn(false);
     },
   });
 
@@ -849,6 +878,23 @@ export default function ViewerPage({ pid, sid }: { pid: string; sid: string }) {
   // the comparison with a reference: its shading once the scan is aligned with one
   const cmp = useComparison(pid, sid, geometry, meshVersion, shading === "reference");
   const refEnabled = !!cmp.comparison?.alignment && cmp.comparison.ready;
+  // FEATURE_PLAN X5b: the stress check, its colour map and the lighter part (only while the setting is on)
+  const stress = useStressTool({
+    pid,
+    sid,
+    allowed: stressAllowed,
+    on: stressOn && !!geometry,
+    geometry,
+    meshVersion,
+    mapOn: shading === "stress",
+    onReload: reloadInPlace,
+    onChecked: () => setShading("stress"),
+  });
+  useEffect(() => {
+    if (stressAllowed) return;
+    setStressOn(false);
+    setShading((s) => (s === "stress" ? "clay" : s));
+  }, [stressAllowed]);
   // open holes: the count in the mesh's numbers, which this page reads with the mesh version
   const openHoles = useProcess((s) => s.entries[processKey(pid, sid)]?.state?.current?.stats.holes ?? null);
   // the Export group's line for a 3D print: only when the mesh's numbers say it is not closed
@@ -870,6 +916,10 @@ export default function ViewerPage({ pid, sid }: { pid: string; sid: string }) {
           ? cmp.map.phase === "ready"
             ? "reference"
             : "clay"
+          : shading === "stress"
+            ? stress.paint
+              ? "stress"
+              : "clay"
           : shading === "confidence" && !hasSigma
             ? "clay"
             : shading;
@@ -995,6 +1045,11 @@ export default function ViewerPage({ pid, sid }: { pid: string; sid: string }) {
   const flushView = useMemo(
     () => (flushOn ? { clicks: flushTool.clicks, answer: flushTool.answer, picking: flushTool.picking, onPick: flushTool.addClick } : null),
     [flushOn, flushTool.clicks, flushTool.answer, flushTool.picking, flushTool.addClick],
+  );
+  // the stress check in the 3D view (FEATURE_PLAN X5b): the faces picked while the tool is on, the "Stress" map
+  const stressView = useMemo(
+    () => (stressAllowed ? { marks: stressOn ? stress.marks : [], picking: stress.picking, role: stress.role, onPick: stress.addPick, paint: stress.paint } : null),
+    [stressAllowed, stressOn, stress.marks, stress.picking, stress.role, stress.addPick, stress.paint],
   );
   // a picture of the view for the report marks the fits drawn on the mesh by their numbers and names
   const captureMarks = useMemo<CaptureMark[]>(() => meshFits.filter((f) => f.region).map((f) => ({ p: f.region!.anchor as [number, number, number], text: `${f.id}. ${f.name}` })), [meshFits]);
@@ -1138,6 +1193,7 @@ export default function ViewerPage({ pid, sid }: { pid: string; sid: string }) {
               section={sectionView}
               reference={referenceView}
               flush={flushView}
+              stress={stressView}
               captureMarks={captureMarks}
             />
           </ErrorBoundary>
@@ -1178,7 +1234,7 @@ export default function ViewerPage({ pid, sid }: { pid: string; sid: string }) {
                 label="Shading"
                 size="sm"
                 wrap
-                value={devOn ? "deviation" : shading === "lasers" || shading === "reference" ? shading : shown}
+                value={devOn ? "deviation" : shading === "lasers" || shading === "reference" || shading === "stress" ? shading : shown}
                 onChange={setShading}
                 options={[
                   { value: "clay", label: "Grey", icon: Brush, title: "Plain grey (1)" },
@@ -1208,6 +1264,18 @@ export default function ViewerPage({ pid, sid }: { pid: string; sid: string }) {
                     disabled: !refEnabled,
                     title: refEnabled ? "How far the scan is from the CAD model, against a tolerance (7)" : "Compare the scan with a CAD model first (the Compare panel)",
                   },
+                  // FEATURE_PLAN X5b: only with the setting on
+                  ...(stressAllowed
+                    ? [
+                        {
+                          value: "stress" as const,
+                          label: "Stress",
+                          icon: STRESS_ICON,
+                          disabled: !stress.check,
+                          title: stress.check ? "The stress check's colour map: stress, safety factor or movement" : "Run a stress check first (For 3D printing)",
+                        },
+                      ]
+                    : []),
                 ]}
               />
               <span className="mx-1 h-5 w-px bg-line-strong" aria-hidden />
@@ -1262,6 +1330,18 @@ export default function ViewerPage({ pid, sid }: { pid: string; sid: string }) {
               >
                 Flush
               </Button>
+              {stressAllowed ? (
+                <Button
+                  size="sm"
+                  variant={stressOn ? "primary" : "ghost"}
+                  icon={STRESS_ICON}
+                  onClick={() => pickTool(stressOn ? null : "stress")}
+                  aria-pressed={stressOn}
+                  title="Stress check for 3D printing: pick where the part is held and pushed, then run it"
+                >
+                  Stress
+                </Button>
+              ) : null}
               {fitOn ? (
                 <Segmented<FitKind | "wall">
                   label="Shape to fit"
@@ -1310,6 +1390,12 @@ export default function ViewerPage({ pid, sid }: { pid: string; sid: string }) {
           </div>
         ) : null}
 
+        {shading === "stress" && stressAllowed && geometry ? (
+          <div className="glass absolute bottom-4 left-4 animate-pop-in rounded-xl border border-line-strong px-3 py-2.5 shadow-md">
+            <StressLegend tool={stress} />
+          </div>
+        ) : null}
+
         {pickPairs && geometry && cmp.refGeometry && cmp.comparison ? (
           <PointPairPicker
             scan={geometry}
@@ -1355,6 +1441,19 @@ export default function ViewerPage({ pid, sid }: { pid: string; sid: string }) {
             <div className="glass flex animate-pop-in items-center gap-2 whitespace-nowrap rounded-full border border-accent-line px-4 py-2 text-sm text-fg shadow-lg" role="status">
               <FLUSH_ICON size={15} className="text-accent" aria-hidden />
               {flushTool.clicks.length === 0 ? "Click panel A, near the seam" : "Now click panel B, across the seam"}
+              <span className="text-subtle">·</span>
+              <span className="text-xs text-muted">
+                <Kbd>Esc</Kbd> done
+              </span>
+            </div>
+          </div>
+        ) : null}
+
+        {stressOn && geometry && stress.picking ? (
+          <div className="pointer-events-none absolute bottom-5 left-1/2 -translate-x-1/2">
+            <div className="glass flex animate-pop-in items-center gap-2 whitespace-nowrap rounded-full border border-accent-line px-4 py-2 text-sm text-fg shadow-lg" role="status">
+              <STRESS_ICON size={15} className="text-accent" aria-hidden />
+              {stress.role === "hold" ? "Click a face where the part is held" : "Click a face where the part is pushed"}
               <span className="text-subtle">·</span>
               <span className="text-xs text-muted">
                 <Kbd>Esc</Kbd> done
@@ -1739,6 +1838,30 @@ export default function ViewerPage({ pid, sid }: { pid: string; sid: string }) {
             <div className="px-4 pb-4 text-sm text-muted">Make the mesh first.</div>
           )}
         </Group>
+
+        {stressAllowed ? (
+          <Group id="stress" title={STRESS_GROUP.title} icon={Printer} open={groupsOpen.stress} onToggle={toggleGroup} summary={stress.check ? "A stress check" : null}>
+            {hasResult ? (
+              <>
+                <Panel title="Stress check" icon={STRESS_ICON}>
+                  <StressPanel
+                    tool={stress}
+                    on={stressOn && !!geometry}
+                    onToggle={(on) => pickTool(on ? "stress" : null)}
+                    ready={!!geometry}
+                    shadingOn={shading === "stress"}
+                    onShading={(on) => setShading(on ? "stress" : "clay")}
+                  />
+                </Panel>
+                <Panel title="Make it lighter" icon={LIGHTER_ICON}>
+                  <LighterPanel pid={pid} sid={sid} tool={stress} stem={stem} meshVersion={meshVersion} />
+                </Panel>
+              </>
+            ) : (
+              <div className="px-4 pb-4 text-sm text-muted">Make the mesh first.</div>
+            )}
+          </Group>
+        ) : null}
 
         <Group id="export" title="Export" icon={Download} open={groupsOpen.export} onToggle={toggleGroup}>
         <Panel title="Download" icon={Download}>

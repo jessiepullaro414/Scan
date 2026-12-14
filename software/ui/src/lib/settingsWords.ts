@@ -27,6 +27,7 @@ const SPECIAL: Record<string, string> = {
   tag_mm: "Tag size",
   voxel_mm: "Mesh detail",
   thin_walls: "Thin walls and edges",
+  stress_check: "Stress check and lighter parts",
   markers_dot_level: "Dots in markers mode",
   auto_level: "Laser brightness set by the laser step",
   squares_x: "Squares across",

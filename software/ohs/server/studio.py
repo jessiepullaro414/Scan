@@ -906,14 +906,17 @@ class Studio:
                         + (". Connect the camera again to use them." if self.devices.source == "camera" else "."))
         return self.settings()
 
-    def set_process_settings(self, thin_walls: str | None = None) -> dict:
-        """Save ``process.thin_walls`` ("auto", "on" or "off") to the config file. The next mesh uses it:
-        a job reads its settings when it starts (:func:`process_params`)."""
+    def set_process_settings(self, thin_walls: str | None = None, stress_check: bool | None = None) -> dict:
+        """Save ``process.thin_walls`` ("auto", "on" or "off") and ``process.stress_check`` (the viewer's stress
+        check and lighter parts, FEATURE_PLAN X5) to the config file. The next mesh uses ``thin_walls``: a job reads
+        its settings when it starts (:func:`process_params`); ``stress_check`` holds at once."""
         from ohs.app.config import ConfigError, set_config_values
 
         updates: dict[str, Any] = {}
         if thin_walls is not None:
             updates["thin_walls"] = str(thin_walls)
+        if stress_check is not None:
+            updates["stress_check"] = bool(stress_check)
         if updates:
             with self._lock:
                 try:
@@ -922,7 +925,9 @@ class Studio:
                     log.warning("the meshing settings could not be saved to %s: %s", self.config_path, e)
                     raise ApiError(500, f"The meshing settings could not be saved to the settings file "
                                         f"{self.config_path}.", SETTINGS_FILE_HINT) from e
-            self.notify("info", "Meshing settings saved: the next mesh uses them.")
+            self.notify("info", "Meshing settings saved: the next mesh uses them." if set(updates) != {"stress_check"}
+                        else ("Stress check turned on: it is in the viewer's tools." if stress_check
+                              else "Stress check turned off."))
         return self.settings()
 
     def set_laser_settings(self, lines: list[str] | None = None, own_channels: bool | None = None,

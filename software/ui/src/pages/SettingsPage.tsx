@@ -9,6 +9,7 @@ import {
   Layers,
   Moon,
   Palette,
+  Printer,
   RefreshCw,
   ScanLine,
   Settings as SettingsIcon,
@@ -232,6 +233,50 @@ function MeshingSection({ settings, onSaved }: { settings: Settings; onSaved: (s
           ]}
         />
       </div>
+      {error ? (
+        <div className="mt-2 text-xs text-danger" role="alert">
+          Couldn't save the setting: {error.detail}
+          {error.hint ? <span className="text-subtle"> {error.hint}</span> : null}
+        </div>
+      ) : null}
+    </Section>
+  );
+}
+
+/** `process.stress_check` of the engine's settings; `null` when this engine has no such setting (an older engine). */
+function stressCheckOf(settings: Settings | null): boolean | null {
+  const p = settings?.process;
+  const v = p && typeof p === "object" ? (p as Record<string, unknown>).stress_check : undefined;
+  return typeof v === "boolean" ? v : null;
+}
+
+/** FEATURE_PLAN X5b: the viewer's stress check and lighter parts, off unless turned on here (saved to the config file). */
+function StressSection({ settings, onSaved }: { settings: Settings; onSaved: (s: Settings) => void }) {
+  const value = stressCheckOf(settings);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<ApiError | null>(null);
+  if (value === null) return null;
+  const save = async (v: boolean) => {
+    if (v === value || saving) return;
+    setSaving(true);
+    try {
+      onSaved(await api.setProcess({ stress_check: v }));
+      setError(null);
+    } catch (e) {
+      setError(e instanceof ApiError ? e : new ApiError(0, String(e), null, "/api/settings/process"));
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <Section title="For 3D printing" icon={Printer}>
+      <Switch
+        label="Stress check and lighter parts"
+        description="A stress estimate for 3D printing in the viewer, and a lighter version with a lattice inside. Off: not shown."
+        checked={value}
+        disabled={saving}
+        onChange={(v) => void save(v)}
+      />
       {error ? (
         <div className="mt-2 text-xs text-danger" role="alert">
           Couldn't save the setting: {error.detail}
@@ -470,6 +515,7 @@ export function SettingsPage() {
           <>
             <MeshingSection settings={settings} onSaved={setSettings} />
             <LasersSection settings={settings} onSaved={setSettings} />
+            <StressSection settings={settings} onSaved={setSettings} />
           </>
         ) : error ? null : (
           [0, 1].map((i) => (

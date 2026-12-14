@@ -354,12 +354,19 @@ export class MockSetup {
   }
 
   private setProcess(body: Record<string, unknown>) {
-    if (body.thin_walls !== undefined) {
-      const v = String(body.thin_walls);
+    const thin = body.thin_walls ?? null,
+      stress = body.stress_check ?? null;
+    if (thin !== null) {
+      const v = String(thin);
       if (v !== "auto" && v !== "on" && v !== "off") throw new HttpError(422, `thin_walls cannot be “${v}”`, "Use auto, on or off.");
-      (this.host.settings.process as Record<string, unknown>).thin_walls = v;
-      this.host.log("info", "Meshing settings saved to ~/.ohs/config.toml: the next mesh uses them");
     }
+    if (stress !== null && typeof stress !== "boolean") throw new HttpError(422, `stress_check cannot be “${String(stress)}”`, "Use true or false.");
+    const proc = this.host.settings.process as Record<string, unknown>;
+    if (thin !== null) proc.thin_walls = String(thin);
+    if (stress !== null) proc.stress_check = stress;
+    // the engine's words (studio.set_process_settings)
+    if (thin !== null) this.host.log("info", "Meshing settings saved: the next mesh uses them.");
+    else if (stress !== null) this.host.log("info", stress ? "Stress check turned on: it is in the viewer's tools." : "Stress check turned off.");
     return this.host.settings;
   }
 

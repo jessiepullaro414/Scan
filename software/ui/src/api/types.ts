@@ -642,7 +642,8 @@ export type CameraSettingsBody = { index?: number; swap_lr?: boolean };
 /** `[process] thin_walls`: keep thin walls and edges from swelling in the mesh. "auto" turns it on for scans
  * without markers and leaves marker mode as it was; "on" and "off" force it. */
 export type ThinWalls = "auto" | "on" | "off";
-export type ProcessSettingsBody = { thin_walls?: ThinWalls };
+/** `stress_check` (FEATURE_PLAN X5b): the viewer's stress check and lighter parts; off: not shown. */
+export type ProcessSettingsBody = { thin_walls?: ThinWalls; stress_check?: boolean };
 /** `[lasers]`, any of: `lines`, the build's line lasers, e.g. ["vertical", "horizontal", "vertical_2", "horizontal_2"];
  * `own_channels`, each laser on its own Pico channel (firmware 1.2.0+); `brightness`, the whole map of laser name ->
  * percent of its family's level (a laser left out gets 100). */
@@ -2386,3 +2387,85 @@ export type ScanPreset = {
 };
 /** `PUT .../preset`: another preset (the hand changes start over) and / or values changed by hand (null: the preset's). */
 export type ScanPresetBody = { preset_id?: string; values?: { [K in PresetKey]?: PresetValues[K] | null } };
+
+// ------------------------------------------------------------------ FEATURE_PLAN X5b: the stress check and lighter parts
+/** A printed material (`GET /api/stress/materials`): typical values, along the layers for printed plastic. */
+export type StressMaterial = {
+  key: string;
+  name: string;
+  process: "plastic" | "metal";
+  E_mpa: number;
+  poisson: number;
+  yield_mpa: number;
+  density_g_cm3: number;
+  note: string;
+};
+export type StressMaterialList = { materials: StressMaterial[] };
+/** The values of a material that can be changed for one check. */
+export type StressOverrides = { E_mpa?: number; poisson?: number; yield_mpa?: number; density_g_cm3?: number };
+/** A face picked on the part: the point clicked, grown to the face it lies on ("flat", or "smooth" for a face that
+ * curves), held to `radius_mm` round the point when given. */
+export type StressPickBody = { point: [number, number, number]; kind?: "flat" | "smooth"; radius_mm?: number | null };
+/** A pushed face: its force in newtons, its direction in the scan's frame (none: pressing straight into the face). */
+export type StressLoadBody = StressPickBody & { force_n: number; direction?: [number, number, number] | null };
+/** `POST .../stress`: 1 to 16 held and 1 to 16 pushed faces. */
+export type StressBody = { material: string; overrides?: StressOverrides; holds: StressPickBody[]; loads: StressLoadBody[]; max_cubes?: number };
+/** `POST .../stress/face`: the triangles of mesh.ply the point grows to, and their area. */
+export type StressFace = { version: number; faces: number[]; area_mm2: number };
+export type StressSummary = {
+  material: StressMaterial;
+  pitch_mm: number;
+  cubes: number;
+  nodes_held: number;
+  held_area_mm2: number;
+  pushed_area_mm2: number;
+  total_force_n: [number, number, number];
+  max_von_mises_mpa: number;
+  max_at: number[];
+  /** The largest stress 2 cube pitches or more from the held faces (the edge of a hold reads high in any such model). */
+  max_von_mises_away_mpa: number | null;
+  max_away_at: number[] | null;
+  min_safety: number | null;
+  min_safety_away: number | null;
+  max_displacement_mm: number;
+  max_displacement_at: number[];
+  volume_mm3: number;
+  mass_g: number;
+  solver: { iterations: number; relative_residual: number; converged: boolean };
+  estimate: string;
+  warnings: string[];
+};
+/** The `result` of a finished job of kind "stress_check". */
+export type StressCheckResult = { project_id: string; scan_id: string; version: number; summary: StressSummary };
+/** What the check was asked, as the engine kept it (`request` of `GET .../stress`). */
+export type StressRequestEcho = { material: StressMaterial; holds: StressPickBody[]; loads: StressLoadBody[]; max_cubes: number | null };
+/** `GET .../stress`: the last check; `stale` once the mesh has changed since. 404 before a check. */
+export type StressCheckView = { version: number; stale: boolean; summary: StressSummary; request: StressRequestEcho };
+/** The colour maps: von Mises stress (MPa), safety factor (yield over stress, at most 1000), displacement (mm). */
+export type StressQuantity = "von_mises" | "safety" | "displacement";
+/** One map: a float32 per vertex of mesh.ply, for the mesh version it was read with. */
+export type StressMap = { version: number; values: Float32Array };
+/** `POST .../stress/lighten`: defaults 2, 8, 1 and 2. */
+export type LightenBody = { skin_mm?: number; cell_mm?: number; wall_mm?: number; target_safety?: number };
+export type LightSummary = {
+  skin_mm: number;
+  cell_mm: number;
+  wall_mm: number;
+  lattice_share_of_solid: number;
+  target_safety: number;
+  sample_mm: number;
+  volume_before_mm3: number;
+  volume_after_mm3: number;
+  mass_before_g: number;
+  mass_after_g: number;
+  saved_pct: number;
+  cavities: number;
+  min_safety_lattice: number | null;
+  min_safety_solid: number | null;
+  lattice_cubes_pct: number;
+  triangles: number;
+  estimate: string;
+  warnings: string[];
+};
+/** `GET .../stress/lighter`, and the `result` of a finished job of kind "stress_lighten" (with the project and scan). */
+export type LightAnswer = { version: number; summary: LightSummary; options: Required<LightenBody>; file: string; bytes: number };

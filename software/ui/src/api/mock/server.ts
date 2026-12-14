@@ -29,6 +29,9 @@
  * - The flush along a seam (flush.ts): a simple reading of the demo's own across a straight seam, its stations as CSV,
  *   seams kept per scan (in memory); the report (report.ts): a small HTML page of the demo's own, the kept fits as
  *   CSV and JSON.
+ * - The stress check and lighter parts (stress.ts, FEATURE_PLAN X5b; only with the setting `process.stress_check` on,
+ *   else 409): the engine's table of materials, faces grown from a click, a made-up stress field as a job with its
+ *   progress, its maps as float32 per vertex, "Make it lighter" as a second job and its STL file.
  * - References and the comparison with one (reference.ts): files uploaded as the raw body and read in the
  *   browser (STL, OBJ, PLY), a demo part made from a project's scan, the units finding, alignments that move
  *   the centres together, the deviation to points spread over the reference, the answer for a tolerance.
@@ -65,6 +68,7 @@ import { freeName, nameTaken } from "../../lib/names";
 import { MockFeatures } from "./features";
 import { MockSections } from "./section";
 import { MockFlush } from "./flush";
+import { MockStress } from "./stress";
 import { MockReport } from "./report";
 import { keepModeArg, keepThinArg, MockKeep } from "./keep";
 import { mockPathCheck, mockScanStatus, SEEDED_SCAN_HEALTH } from "./health";
@@ -249,6 +253,7 @@ class MockBackend {
   private features = new MockFeatures();
   private sections = new MockSections();
   private flush = new MockFlush();
+  private stress = new MockStress();
   private reports = new MockReport();
   private keep = new MockKeep(); // R1's disk use and R2's "what a scan keeps"
   private presets = new MockPresets(); // P2/P3: the presets and each scan's preset
@@ -456,6 +461,8 @@ class MockBackend {
         },
       });
     if (a === "settings" && is("GET", 1)) return json(200, SETTINGS);
+    // FEATURE_PLAN X5b: the table of materials is answered with the setting off too
+    if (a === "stress" && b === "materials" && is("GET", 2)) return json(200, this.stress.materials());
 
     if (a === "device") {
       if (is("GET", 1)) return json(200, this.device);
@@ -630,6 +637,20 @@ class MockBackend {
           // the flush along a seam (flush.ts): the demo's own simple reading of the current mesh, kept seams in memory
           const fe = this.studio.featureEngine(p, s);
           const r = this.flush.route(method, `${p.id}/${s.id}`, e, seg.slice(5), body, { version: fe.version, mesh: () => fe.mesh?.() ?? null, names: fe.names });
+          if (r) return r;
+        }
+        if (e === "stress") {
+          // the stress check and lighter parts (stress.ts): only with the setting on, a made-up field on the current mesh
+          const fe = this.studio.featureEngine(p, s);
+          const r = this.stress.route(method, `${p.id}/${s.id}`, seg.slice(5), body, {
+            on: () => SETTINGS.process.stress_check === true,
+            version: fe.version,
+            mesh: () => fe.mesh?.() ?? null,
+            names: fe.names,
+            startWorkJob: (kind, spec) => this.startWorkJob(kind, spec),
+            pid: p.id,
+            sid: s.id,
+          });
           if (r) return r;
         }
         if (e === "report") {
@@ -1442,7 +1463,7 @@ const SETTINGS = {
     profiles: { off: [0, 0, 0], scan: [100, 100, 100], lines: [100, 100, 0], dots: [0, 0, 100], stereo: [0, 0, 0], lasers: [100, 100, 0], imu: [0, 0, 0], check: [100, 100, 0] },
   },
   live: { scale: 0.5, depth_min_mm: 150.0, depth_max_mm: 450.0, voxel_mm: null },
-  process: { voxel_mm: null, frame_step: 1, frame_motion_deg: 0.0, frame_max_gap: 4, thin_walls: "auto", poisson: false, export: ["ply", "stl"] },
+  process: { voxel_mm: null, frame_step: 1, frame_motion_deg: 0.0, frame_max_gap: 4, thin_walls: "auto", stress_check: false, poisson: false, export: ["ply", "stl"] },
   board: { squares_x: 11, squares_y: 8, square_mm: 20.0, marker_mm: 15.0, dictionary: "DICT_5X5_100", paper: "letter" },
   markers: { tag_mm: 20.0 },
   lasers: { lines: ["vertical", "horizontal"], own_channels: true, brightness: {} },

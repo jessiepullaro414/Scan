@@ -63,6 +63,7 @@ from ohs.server.protocol import PROTOCOL_VERSION, ApiError, dumps, jsonable, sen
 from ohs.server.reference import ReferenceManager
 from ohs.server.report import ReportManager
 from ohs.server.sections import SectionManager, fit_option_from_query
+from ohs.server.stress import StressManager
 from ohs.server.studio import Studio
 from ohs.server.folders import FolderManager
 from ohs.server.trash import TrashManager
@@ -131,6 +132,7 @@ class CameraSettingsBody(BaseModel):
 
 class ProcessSettingsBody(BaseModel):
     thin_walls: Optional[Literal["auto", "on", "off"]] = None
+    stress_check: Optional[bool] = None  # FEATURE_PLAN X5: the viewer's stress check and lighter parts
 
 
 class LaserSettingsBody(BaseModel):
@@ -1027,6 +1029,51 @@ def create_app(config: Any = None, *, projects_dir: Any = None, static_dir: Any 
     def section_row_file(pid: str, sid: str, request: Request) -> Response:
         return _section_file(*secs.row_file(pid, sid, dict(request.query_params)))
 
+    # ------------------------------------------------------------------ stress check and lighter parts (FEATURE_PLAN X5b)
+    stress = StressManager(st)
+
+    def _bin(data: bytes, version: int) -> Response:
+        return Response(data, media_type="application/octet-stream",
+                        headers={"Cache-Control": "no-cache", "X-OHS-Mesh-Version": str(version)})
+
+    @app.get("/api/stress/materials")
+    def stress_materials() -> JSONResponse:
+        return _json(stress.materials())
+
+    @app.post(spath + "/stress/face")
+    def stress_face(pid: str, sid: str, body: Dict[str, Any]) -> JSONResponse:
+        return _json(stress.face(pid, sid, body))
+
+    @app.post(spath + "/stress")
+    def stress_start(pid: str, sid: str, body: Dict[str, Any]) -> JSONResponse:
+        return _json(stress.start(pid, sid, body).to_dict())
+
+    @app.get(spath + "/stress")
+    def stress_get(pid: str, sid: str) -> JSONResponse:
+        return _json(stress.get(pid, sid))
+
+    @app.get(spath + "/stress/faces.bin")
+    def stress_faces(pid: str, sid: str) -> Response:
+        return _bin(*stress.faces_bin(pid, sid))
+
+    @app.post(spath + "/stress/lighten")
+    def stress_lighten(pid: str, sid: str, body: Dict[str, Any]) -> JSONResponse:
+        return _json(stress.lighten(pid, sid, body).to_dict())
+
+    @app.get(spath + "/stress/lighter")
+    def stress_lighter(pid: str, sid: str) -> JSONResponse:
+        return _json(stress.lighter(pid, sid))
+
+    @app.get(spath + "/stress/lighter.stl")
+    def stress_lighter_file(pid: str, sid: str) -> Response:
+        data, name = stress.lighter_file(pid, sid)
+        return Response(data, media_type="model/stl",
+                        headers={"Cache-Control": "no-cache", "Content-Disposition": f'attachment; filename="{name}"'})
+
+    @app.get(spath + "/stress/{which}.bin")
+    def stress_values(pid: str, sid: str, which: str) -> Response:
+        return _bin(*stress.values_bin(pid, sid, which))
+
     @app.get(spath + "/sections")
     def sections_list(pid: str, sid: str) -> JSONResponse:
         return _json(secs.list(pid, sid))
@@ -1275,7 +1322,7 @@ def create_app(config: Any = None, *, projects_dir: Any = None, static_dir: Any 
 
     @app.post("/api/settings/process")
     def settings_process(body: ProcessSettingsBody) -> JSONResponse:
-        return _json(st.set_process_settings(body.thin_walls))
+        return _json(st.set_process_settings(body.thin_walls, body.stress_check))
 
     @app.post("/api/settings/lasers")
     def settings_lasers(body: LaserSettingsBody) -> JSONResponse:

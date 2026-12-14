@@ -205,6 +205,8 @@ class ProcessConfig:
     wall_reading: bool = True
     # ENGINE_PLAN X15 step 2: the Hole tool's second answer, the hole's edge read from the camera images (ohs.measure.rim)
     hole_from_images: bool = True
+    # FEATURE_PLAN X5: the viewer's stress check and lighter parts for 3D printing (ohs.fea); off: not shown
+    stress_check: bool = False
 
 
 @dataclass
@@ -688,6 +690,13 @@ _KEY_DOCS = {
         "frames, in 5 to 15 seconds, beside the mesh's own answer (which reads holes over open space\n"
         "too small, or not at all). Needs a graphics card; not for merged scans, scans tracked by\n"
         "markers or made at Preview quality. Nothing in the scan changes. Off: not offered."
+    ),
+    "process.stress_check": (
+        "The viewer offers a stress check and lighter parts for 3D printing (FEATURE_PLAN X5): pick where\n"
+        "the part is held and where it is pushed, choose a printed plastic or metal, and see the stress\n"
+        "as a colour map with a safety factor; then \"Make it lighter\" writes a new STL with a solid\n"
+        "skin and a gyroid lattice inside, solid where the stress needs it. Estimates, said as such.\n"
+        "Needs a closed mesh. Nothing in the scan changes. Off: not shown."
     ),
     "process.align_hold_tags": (
         "Aligning two scans that share little of the part (under 70 %) from the AprilTags both saw keeps\n"

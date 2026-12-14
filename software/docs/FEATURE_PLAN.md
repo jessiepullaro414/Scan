@@ -1638,6 +1638,50 @@ dot projector").*
 - **Also:** a descriptor-based relocaliser (220744 never found its desk again); the per-corner depth loop
   vectorised; offline processing at the live size as an option for dark recordings.
 
+### [x] X5. A stress check, and lighter parts for 3D printing (L)
+*Asked for 2026-12-12, after a look at IMPLICIT (implicit.build: "lighter parts with lattices", in the browser).
+Ideas only: nothing of it is used.*
+- **Why:** a scanned part is often reprinted, in plastic or in metal. Before printing one wants to know where it is
+  stressed under its load and whether it holds, and then to print it lighter: a solid skin, a lattice inside, and
+  solid metal kept where the stress is.
+- **Off unless asked for:** a switch in Settings ("Stress check and lighter parts", `[process] stress_check = false`). With it
+  off, nothing of this shows and nothing changes. With it on, the scan's mesh is never changed: the stress is a
+  colour map over it, and the lighter part is a new STL file beside it.
+- **What, engine (X5a):** `ohs/fea/`, numpy and scipy only, no new dependency.
+  - The closed mesh is cut into cubes (voxels) at a pitch chosen from the part's size and a ceiling on their number.
+  - Linear-elastic finite elements on those cubes (eight-node bricks), solved without a global matrix (conjugate
+    gradient, the diagonal as preconditioner).
+  - Where the part is held and where it is pushed: a picked point grows to the face it lies on (normals within a
+    limit, connected), as in CAD. A force in newtons with a direction, spread over its face.
+  - A table of materials: typical values for printed PLA, PETG, ABS and nylon 12 and for printed AlSi10Mg, 316L and
+    Ti-6Al-4V (stiffness, Poisson's ratio, yield strength, density). Every value can be changed.
+  - The answer: von Mises stress and displacement per mesh vertex, the safety factor (yield over stress), the
+    largest stress and where, the mass.
+  - Lighter: a solid skin of a given thickness, a gyroid lattice of a given cell and wall inside it, and solid where
+    the safety factor would fall under the target. Checked again with the lattice's own stiffness and strength
+    (an estimate from published lattice scaling laws, said as such). The answer: mass before and after, the
+    lowest safety factor, the lattice's walls, and closed cavities counted (a powder-bed print keeps its powder
+    inside them: said).
+- **Rules:** the stress is an estimate and the answer says so: linear elastic, small deflections, the cube pitch
+  as resolution, printed plastic weaker across its layers. The app warns, it does not block. A mesh that is not
+  closed is refused in words with the step that closes it. Work ceilings that refuse in words.
+- **Test first:** a cantilever beam held at one end and pushed at the other: its tip deflection and its root
+  stress to beam theory within 10 % (a coarse grid's known stiffness); a bar pulled along its length: stress F/A
+  and stretch FL/EA within 2 %; a force twice as large gives twice the stress; a part not held is refused; a
+  lattice of a given wall and cell gives that relative density within 10 %; the lighter part's mesh is closed, its
+  outside is the original's, and its mass is what the answer says within 3 %.
+- **In the app (X5b):** server routes as jobs with progress and Cancel; in the viewer, a panel "Stress check"
+  (material, held faces, pushed faces with force and direction, Run) and a "Stress" colour map with its legend;
+  "Make it lighter" (skin, cell, wall, target safety factor) and the STL download; the guide's page.
+- **Done (2026-12-12 and 13):** X5a, X5b and the app, all behind `[process] stress_check` (off).
+  - Engine `ohs/fea` (16 tests): a cantilever's tip within -0.7 % / +3.6 % of beam theory and its surface stress
+    within 2 to 4 %, a pulled bar within 2 %; the lattice's wall within 0.1 %; an 80 x 40 x 20 mm PLA block 29.8 %
+    lighter with a lowest safety factor of 4.3 in the lattice, its mesh closed (`VALIDATION.md`).
+  - Server `ohs/server/stress.py` (6 tests through the manager), routes in `APP_API.md`; the app's tool, map, legend
+    and "Make it lighter", with the demo answering every route; the guide's page `docs/guide/stress-check.md`.
+  - **Left:** not tried with the real engine in the app, nor on a real (closed) scan; no drain holes, no graded
+    lattice, no layer direction (a warning instead); the check is kept in memory only; no hotkey.
+
 ## What this plan leaves out
 
 - Anything the roadmap marks as waiting for the real scanner, apart from the tasks marked

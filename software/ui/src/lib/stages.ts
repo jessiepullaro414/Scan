@@ -72,6 +72,9 @@ export function straightenDoneLine(s: Parameters<typeof straightenDoneParts>[0])
 /** A job of the Edit mesh page: a stage alone, an edit or a recipe. */
 export const isStudioJob = (kind: string): boolean => /^process_(track|straighten|fuse|spacetime|refine)|mesh_edit|recipe|^edit/i.test(kind);
 
+/** The stress check and "Make it lighter" (FEATURE_PLAN X5b): not a "Make mesh", though their result names the scan. */
+export const isStressJob = (kind: string): boolean => /^stress_(check|lighten)$/i.test(kind);
+
 /** A job's name in the Jobs panel: a stage's job by its card's name (`STAGE_TITLES`). */
 export const jobKindLabel = (kind: string): string => {
   const k = kind.toLowerCase();
@@ -88,6 +91,8 @@ export const jobKindLabel = (kind: string): string => {
   if (k === "align_all") return "Align and merge scans";
   if (k === "merge") return "Merge scans";
   if (k === "reference_align") return "Align with the CAD model";
+  if (k === "stress_check") return "Stress check";
+  if (k === "stress_lighten") return "Make it lighter";
   if (k.includes("process") || k.includes("mesh")) return "Make mesh";
   if (k.includes("sim") || k.includes("demo")) return "Simulator";
   if (k.includes("selftest") || k.includes("self_test")) return "Self-test";

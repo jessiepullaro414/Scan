@@ -1,5 +1,5 @@
 /**
- * Picking a point on the result mesh, shared by the Measure and Fit tools: a click without dragging
+ * Picking a point on the result mesh, shared by the viewer's tools: a click without dragging
  * (orbiting starts with the same button), and the point under the cursor, read at most once a frame.
  * Points are in the mesh's frame (OpenCV, mm); `tri` is the triangle hit in the file's order (the
  * viewer's raycast tree is built `indirect`, so it never reorders the index).
@@ -16,6 +16,8 @@ export function useSurfacePick(
   target: RefObject<Mesh | null>,
   onPick: (h: SurfaceHit) => void,
   cursor = "crosshair",
+  /** Clicks on filled surface (not measured) count too: the stress check holds and pushes on any face of the part. */
+  allowFilled = false,
 ): { hover: [number, number, number] | null; overFilled: boolean } {
   const gl = useThree((s) => s.gl);
   const camera = useThree((s) => s.camera);
@@ -65,7 +67,7 @@ export function useSurfacePick(
       down = null;
       if (moved > 5 || dt > 700) return;
       const h = hit(e);
-      if (h && !h.filled) pickRef.current(h); // filled surface was not measured: nothing there
+      if (h && (allowFilled || !h.filled)) pickRef.current(h); // filled surface was not measured: nothing there
     };
     const onMove = (e: PointerEvent) => {
       if (down && (e.buttons & 1) === 1) return; // orbiting
@@ -97,7 +99,7 @@ export function useSurfacePick(
       el.removeEventListener("pointermove", onMove);
       el.removeEventListener("pointerleave", onLeave);
     };
-  }, [enabled, gl, camera, target, invalidate]);
+  }, [enabled, gl, camera, target, invalidate, allowFilled]);
 
   return { hover, overFilled };
 }

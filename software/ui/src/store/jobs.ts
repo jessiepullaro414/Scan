@@ -10,7 +10,7 @@ import { api } from "../api/http";
 import type { Job, ProcessQuality } from "../api/types";
 import { QUALITY_TEXT, jobQuality, normalizeQuality } from "../lib/quality";
 import { isWholeRun, makeMeshEnded } from "../lib/making";
-import { isStudioJob } from "../lib/stages";
+import { isStressJob, isStudioJob } from "../lib/stages";
 import { useConnection } from "./connection";
 import { paths, navigate } from "../lib/router";
 import { storage } from "../lib/util";
@@ -62,6 +62,7 @@ export function jobScanRef(job: Job): { pid: string; sid: string } | null {
 function linkFromResult(job: Job): ScanJobLink | null {
   if (isStudioJob(job.kind)) return null; // not a "Make mesh": no "Mesh ready" toast after every edit
   if (isAlignJob(job.kind)) return null; // nor these: a merge is told in its own words (`mergeFinished`)
+  if (isStressJob(job.kind)) return null; // nor the stress check (X5b): its result names the scan, its panel tells it
   const r = job.result;
   if (r && typeof r.project_id === "string" && typeof r.scan_id === "string") {
     const scan = r.scan as { quality?: unknown } | null | undefined; // "Make mesh" has the quality in its scan

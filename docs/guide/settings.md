@@ -151,6 +151,7 @@ The full list of settings, with what each one does, is in [software/README.md](.
 | **Show the tracking numbers** | Settings, While scanning | Shows the match numbers beside the tracking state. | Off |
 | **Thin walls and edges** | Settings, Making the mesh | Keeps thin walls, ribs and edges from coming out too thick. Needs a graphics card. | Automatic |
 | **Line lasers** | Settings, Line lasers | Two or four line lasers. | Two (standard) |
+| **Stress check and lighter parts** | Settings, For 3D printing | Shows the viewer's stress check and "Make it lighter" for 3D printing. See [Stress check and lighter parts](stress-check.md). | Off |
 | **Each laser has its own wire** | Settings, Line lasers (4 lasers) | Each laser gets its own brightness; the laser calibration lights them one at a time. | On |
 | **Brightness** | Settings, Line lasers (4 lasers) | Each laser's level within its family. | 100 % |
 | **Show the setup card on Home** | Setup overview, Reminder | Shows the **Set up your scanner** card on Home until the camera calibration is done. | On |
