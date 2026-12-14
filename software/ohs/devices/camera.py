@@ -56,6 +56,13 @@ Exposure and gain units are backend-native (``CameraParams.exposure`` / ``set_ex
   at the camera's start value; other drivers may ignore it under Media Foundation.
 * **Gain** (``CAP_PROP_GAIN``) is a raw driver value on every backend.
 
+A UVC camera keeps the last manual exposure across opens (seen on the ELP board under Media
+Foundation: after the setting was removed the pictures stayed dark). So without a configured
+``exposure`` the camera is switched to automatic exposure explicitly at every open (0.75; V4L2's
+menu value 3 when that is refused), and each send is logged with what the camera reports back.
+``apply_exposure(value | None)`` sets an exposure for a while without changing the configuration
+(the laser calibration step's own); ``restore_exposure()`` goes back to the configured state.
+
 :class:`ReplayCamera` plays a recording folder (``ohs.io.recording``) through the same
 ``open``/``read``/``info``/``close``/context-manager interface, so live mode can run without
 hardware. See its docstring for timing and end-of-recording behaviour.
@@ -93,6 +100,8 @@ log = logging.getLogger(__name__)
 _BACKENDS = {"dshow": cv2.CAP_DSHOW, "msmf": cv2.CAP_MSMF, "v4l2": cv2.CAP_V4L2, "any": cv2.CAP_ANY}
 _AUTO_EXPOSURE_MANUAL = 0.25
 _AUTO_EXPOSURE_MANUAL_V4L2_MENU = 1.0
+_AUTO_EXPOSURE_AUTO = 0.75
+_AUTO_EXPOSURE_AUTO_V4L2_MENU = 3.0
 
 
 # --------------------------------------------------------------------------- helpers
@@ -142,6 +151,14 @@ def _to_gray(img: np.ndarray) -> np.ndarray:
     return img
 
 
+def _reported(cap: Any) -> str:
+    """What the camera reports back for its exposure controls (for the log)."""
+    try:
+        return f"auto={cap.get(cv2.CAP_PROP_AUTO_EXPOSURE)} exposure={cap.get(cv2.CAP_PROP_EXPOSURE)}"
+    except Exception:  # a log line only
+        return "not readable"
+
+
 def _set_exposure(cap: Any, backend: str, value: float) -> bool:
     """Manual exposure in backend-native units (see the module docstring)."""
     if not cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, _AUTO_EXPOSURE_MANUAL) and backend.upper().startswith("V4L"):
@@ -149,7 +166,26 @@ def _set_exposure(cap: Any, backend: str, value: float) -> bool:
     ok = bool(cap.set(cv2.CAP_PROP_EXPOSURE, float(value)))
     if not ok:
         log.warning("%s backend rejected exposure %s", backend, value)
+    log.info("camera exposure %s sent (%s backend); the camera reports %s", value, backend, _reported(cap))
     return ok
+
+
+def _set_auto_exposure(cap: Any, backend: str) -> bool:
+    """Automatic exposure on (module docstring): 0.75 on every backend (DirectShow and Media
+    Foundation round it to "auto"), V4L2's menu value 3 (aperture priority) when 0.75 is refused.
+    Sent explicitly because a UVC camera keeps the last manual exposure across opens."""
+    ok = bool(cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, _AUTO_EXPOSURE_AUTO))
+    if not ok and backend.upper().startswith("V4L"):
+        ok = bool(cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, _AUTO_EXPOSURE_AUTO_V4L2_MENU))
+    if not ok:
+        log.warning("%s backend rejected automatic exposure", backend)
+    log.info("camera automatic exposure on sent (%s backend); the camera reports %s", backend, _reported(cap))
+    return ok
+
+
+def _apply_exposure(cap: Any, backend: str, value: float | None) -> bool:
+    """``value`` in backend-native units, or automatic exposure for None."""
+    return _set_auto_exposure(cap, backend) if value is None else _set_exposure(cap, backend, value)
 
 
 def _set_gain(cap: Any, backend: str, value: float) -> bool:
@@ -583,8 +619,7 @@ class StereoCamera:
                 caps.append(cap2)
             backend = _backend_name(caps[0], api)
             for c in caps:
-                if p.exposure is not None:
-                    _set_exposure(c, backend, p.exposure)
+                _apply_exposure(c, backend, p.exposure)  # automatic switched on when none is configured
                 if p.gain is not None:
                     _set_gain(c, backend, p.gain)
         except BaseException:
@@ -756,6 +791,26 @@ class StereoCamera:
         with self._cap_lock:
             for c in self._caps:
                 _set_exposure(c, self._backend, value)
+
+    def apply_exposure(self, value: float | None) -> bool:
+        """An exposure for a while (backend-native units; None = automatic), the configuration
+        unchanged: a re-open and :meth:`restore_exposure` go back to it (a calibration step's own).
+        False when not sent: the grab thread held the camera for 2 s (a camera stuck in ``grab()``,
+        as :meth:`close` allows for); the callers hold the server's locks, so it never waits longer."""
+        if not self._cap_lock.acquire(timeout=2.0):
+            log.warning("camera exposure %s not sent: the camera is stuck in grab()",
+                        "automatic" if value is None else value)
+            return False
+        try:  # a value the driver refuses is logged by _apply_exposure; sending it again would not help
+            for c in self._caps:
+                _apply_exposure(c, self._backend, None if value is None else float(value))
+            return True
+        finally:
+            self._cap_lock.release()
+
+    def restore_exposure(self) -> bool:
+        """Back to the configured exposure: ``params.exposure``, or automatic when none is set."""
+        return self.apply_exposure(self.params.exposure)
 
     def set_gain(self, value: float) -> None:
         self.params.gain = float(value)
@@ -938,6 +993,13 @@ class ReplayCamera:
 
     def set_exposure(self, value: float) -> None:
         log.debug("ReplayCamera ignores set_exposure(%s)", value)
+
+    def apply_exposure(self, value: float | None) -> bool:
+        log.debug("ReplayCamera ignores apply_exposure(%s)", value)
+        return True
+
+    def restore_exposure(self) -> bool:
+        return True
 
     def set_gain(self, value: float) -> None:
         log.debug("ReplayCamera ignores set_gain(%s)", value)

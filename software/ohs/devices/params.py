@@ -20,10 +20,13 @@ class CameraParams:
     height: int = 800
     fps: float = 60.0
     fourcc: str = "MJPG"
-    exposure: float | None = None  # backend-native units; None = leave camera default
+    exposure: float | None = None  # backend-native units; None = automatic exposure (switched on at open)
     gain: float | None = None
     swap_lr: bool = False
     second_index: int | None = None  # fallback: two separate (unsynced) UVC cameras
+    # the lasers / check calibration steps' exposure while they run (DirectShow / MSMF units, log2 s:
+    # -6 = 15.6 ms), stepped by the paper's level within [-8, -4]; None = leave the camera alone
+    calib_exposure: float | None = -6.0
 
 
 @dataclass

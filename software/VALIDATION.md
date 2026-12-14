@@ -9793,6 +9793,54 @@ was set at); no bound was changed.
 results (reviewer's note; the default depth type is 16 and nothing uses 8). The matcher checks the group-size
 limit, not the local-memory total (about 11 KB of 64 KB here).
 
+## The app sets the camera's exposure itself (FEATURE_PLAN X4d, 2026-12-14)
+
+**What was found on the real scanner.** The camera keeps a manual exposure. On 2026-12-13 the line
+`exposure = -6` was put into the settings for the laser step and taken out again before scanning; the app was
+restarted, and the pictures stayed as dark as at -6: on the static set-up of that night (a concrete wall, a spool,
+a box) the left picture's median was 47 with no exposure configured, 46 to 50 at a manual -6, and 141 once
+automatic exposure was switched on by hand. The owner's scans of that evening (median 23 to 32) were made in
+that state. On the same static set-up the dark pictures cost mostly the *filtered* depth the tracker uses
+(processor matcher, full size): 9.2 % of the pixels at median 47, 16.7 % at 141, 1.5 % at 32, 0.9 % at 25.
+
+**The change.**
+- At every camera open and re-open, with no `camera.exposure` configured, the app switches automatic exposure
+  on explicitly (0.75 on Media Foundation and DirectShow, the menu value 3 on V4L2); a configured exposure is
+  set as before.
+- The lasers and check steps set `camera.calib_exposure` (new, default -6, `"off"` leaves the camera alone; not
+  used with V4L2) while they capture, one step shorter when the paper is above 140 of 255, one longer when it is
+  below 50, between -8 and -4, at most once a second, never during a one-at-a-time burst; without the board in
+  view only a picture below 25 makes it longer. The frames after a change are not judged. At the longest
+  exposure and still dark the step says to switch on more light.
+- Every way the step ends (saved, cancelled, device lost, app closing, the solve, an error inside the end)
+  puts the configured state back; a restore the camera did not take is tried again at the next attach, and every
+  open sends the configured state anyway. The stereo and motion-sensor steps send nothing.
+- `emitters.auto_level` (X4b's laser dimming) is off by default: on this build the 10 kHz dimming disturbs the
+  board's USB link.
+
+**Reviewed before it ran on the real camera** (independent reviewer, reading only): safe, six points, of which
+five were mended with a test each (a late callback could shorten the exposure again after the step had ended;
+lock waits without a timeout; the first frames after a change were judged; a plain wall without the board made
+the exposure longer; the end's restore skipped when an earlier call raised). Left as a note: at an exposure
+longer than -6 the steady rule allows more smear in one exposure (about 1.5 px at -6, 3 px at -5, 6 px at -4);
+the burst's own blur check still refuses a smeared frame.
+
+**On the real camera** (camera only, no board, no lasers, the static set-up; left picture's median of 20 frames):
+
+| Step | Median | Note |
+|---|---|---|
+| Open with -6 configured | 47 | leaves the camera in manual, as on 2026-12-13 |
+| Open again with no exposure configured | 142 | automatic exposure on, sent at open |
+| The step's exposure -6 | 47 | |
+| One step shorter, -7 | 33 | |
+| Restore | 142 | 67 ms |
+
+The camera's own read-back is of no use on this camera and backend: it reported `auto=0.0 exposure=-6.0` after
+every send, whatever state it was in; the app logs it and does not rely on it. Not yet tried by a person: the
+lasers and check steps themselves with the board in hand (the next run of the laser step is the test).
+
+**Checks.** From a frozen copy of the index, fifteen test files: 402 passed and 1 deselected (a hardware test) on the graphics card and the same on the processor, ruff clean, guide check 0 problems, no driver timeout (5 before, 5 after).
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

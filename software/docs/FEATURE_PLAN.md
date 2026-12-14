@@ -1553,7 +1553,8 @@ calibrated. that way I can use it as a test to ensure its working before the sof
   too faint, never above the profile level, never during a capture, nothing saved. It acts only while the board's
   own levels are the ones it sent; after the board switches off by itself or a change by hand it stops for the
   step. New reason at the ceiling: too much light on the board. Each view records its level.
-- **Setting:** `[emitters] auto_level` (on). Off: the lasers stay at the profile level, as before.
+- **Setting:** `[emitters] auto_level` (on when built; **off by default since X4d, 2026-12-14**: the dimming
+  disturbs the board's USB link on the owner's build). Off: the lasers stay at the profile level, as before.
 - **Reviews:** two independent reviews before any real run: a relight after the board's own stop, then a deadlock
   in the fix's lock; both proved with stand-ins and mended with tests. See VALIDATION.md.
 - **Guide:** setup.md (Step 5), troubleshooting.md; the Settings page labels the key.
@@ -1581,7 +1582,7 @@ me in software"), after the guide found all four lines and refused every capture
   calibration on the real scanner. See VALIDATION.md.
 - **Left:** X4d, X4f, the doubled "Not captured" in the panel.
 
-### [ ] X4d. The laser and check steps set the camera's exposure themselves (M)
+### [x] X4d. The laser and check steps set the camera's exposure themselves (M)
 *Found 2026-12-13 on the owner's scanner (VALIDATION.md, "The laser step on the real scanner").*
 - **Why:** under automatic exposure the white paper clips and a laser line on it cannot be read; a short exposure
   (-6 with the room lights on) makes it readable, but left in the settings it makes scans nearly black. Dimming
@@ -1590,6 +1591,15 @@ me in software"), after the guide found all four lines and refused every capture
   to 120 of 255) and put the automatic exposure back when they end (works on this camera); "switch on more
   light" when the board would no longer be found; X4b's laser dimming goes. Then the same idea for scanning.
 - **Also open:** why dimmed (10 kHz) emitters disturb the board's link on this build.
+- **Done 2026-12-14** (VALIDATION.md, "The app sets the camera's exposure itself"): automatic exposure is
+  switched on at every camera open when none is configured (the camera keeps a manual value: that made the
+  scans of 2026-12-13 nearly black); `camera.calib_exposure` (-6, stepped between -8 and -4 by the paper's level)
+  while the lasers and check steps capture, the configured state back at every end; `emitters.auto_level` off by
+  default (the option stays). On the real camera: 142 after an open that followed a manual -6, 47 at the step's
+  -6, 142 again 67 ms after the restore.
+- **Left:** the same idea for scanning (an exposure chosen for the scan, and a warning when the picture is too
+  dark: with the no-dots work, X4i); a tighter steady rule at exposures longer than -6; the laser and check
+  steps with the board in hand on the real scanner.
 
 ### [ ] X4f. A laser's channel is a setting the laser step learns (M)
 *Found 2026-12-13: on the owner's build channels v and h draw horizontal lines, v2 and h2 vertical ones.*

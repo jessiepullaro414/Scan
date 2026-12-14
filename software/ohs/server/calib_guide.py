@@ -151,6 +151,15 @@ LEVEL_SETTLE_S = 0.5  # no new change until this long after the last one
 LEVEL_STILL = 1.08  # the levels where a line was too bright and too faint this close: the level stays
 TOO_MUCH_LIGHT = "the laser lines are too faint against the paper: there is too much light on the board"
 TOO_MUCH_LIGHT_HINT = "Dim the room lights or shade the board."
+# the camera exposure of the laser / check steps (ohs.server.calibration, X4d): the paper's level
+EXPOSURE_PAPER_BRIGHT_DN = 140.0  # above: one step shorter
+EXPOSURE_PAPER_DARK_DN = 50.0  # below: one step longer
+# the board not found: one step longer only when the whole picture is below this (really dark; a plain
+# wall reads about 47 at -6, and a longer exposure blurs a hand-held scanner)
+EXPOSURE_SCENE_DARK_DN = 25.0
+MORE_LIGHT = "Too dark: switch on more light"  # the live reason when the longest exposure is not enough
+MORE_LIGHT_NOTICE = ("The board is too dark even at the longest exposure the laser step uses. Switch on more light in "
+                     "the room.")
 FOCUS_ONLY_HINT = f"Focus the laser: {FOCUS_HINT}"
 
 
@@ -221,6 +230,10 @@ class Detection:
     exposure: dict | None = None
     # set by the session while it sets the laser brightness: {family: {"level", "floor", "ceiling"}}
     auto_level: dict | None = None
+    # lasers / check: the median picture value on the blank page around the board (None: no board pose),
+    # and of the whole left picture (for a board lost in the dark); the session's camera exposure follows them
+    paper: float | None = None
+    scene: float | None = None
 
     @property
     def common(self) -> int:
@@ -353,8 +366,14 @@ class BoardDetector:
             d.line_points = dict.fromkeys(self.names, 0)
             d.lines_found = {fam: [] for fam in self._fams}
             d.line_uv, d.line_sep, d.meet_mm = {}, {}, dict(self._meet)
+            img = np.asarray(left)
+            if img.ndim == 2 and img.size:
+                d.scene = float(np.median(img[::8, ::8]))
             if d.T_cb is not None:
                 d.page = self._page_outline(d.T_cb, K)
+                if img.ndim == 2:
+                    R, t = d.T_cb[:3, :3], d.T_cb[:3, 3]
+                    d.paper = self._paper_level(img, np.asarray(K, np.float64) @ np.column_stack([R[:, 0], R[:, 1], t]))
                 for fam in ("vertical", "horizontal"):
                     members = self._fams.get(fam, [])
                     if len(members) > 1:

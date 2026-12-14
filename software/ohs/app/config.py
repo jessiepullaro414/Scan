@@ -16,8 +16,9 @@
   settings): a line-based edit of ``key = value`` under ``[section]`` that keeps every comment
   and every other line, checked by parsing the result before it replaces the file atomically.
 
-TOML has no null value. For an optional setting, write ``"auto"`` (or ``"none"``) or leave the key
-out. Emitter profiles are ``[vertical, horizontal, dots]`` levels in percent. Profiles from the file
+TOML has no null value. For an optional setting, write ``"auto"`` (or ``"none"``, ``"off"``) or leave
+the key out (an optional setting whose default is a value, ``camera.calib_exposure``, is written as
+``"off"`` when switched off, so that it reads back as off). Emitter profiles are ``[vertical, horizontal, dots]`` levels in percent. Profiles from the file
 are added to the built-in ones or replace them; the built-in profile names always exist.
 """
 from __future__ import annotations
@@ -95,7 +96,7 @@ DEFAULT_PROFILES: dict[str, tuple[float, float, float]] = {
     "check": (100.0, 100.0, 0.0),  # ohs calibrate check
 }
 
-_NONE_WORDS = {"none", "auto", "null", ""}
+_NONE_WORDS = {"none", "auto", "null", "off", ""}
 _BARE_KEY = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
@@ -145,8 +146,9 @@ class AppConfig:
 class EmitterConfig:
     markers_dot_level: float = 25.0
     profiles: dict[str, tuple[float, float, float]] = field(default_factory=lambda: dict(DEFAULT_PROFILES))
-    # the laser / check calibration step dims the lasers when the lines are overexposed (ohs.server.calibration)
-    auto_level: bool = True
+    # the laser / check calibration step dims the lasers when the lines are overexposed (ohs.server.calibration);
+    # off by default: the dimming can disturb the control board's USB link on some builds (X4d)
+    auto_level: bool = False
 
     def levels(self, profile: str) -> tuple[float, float, float]:
         """Levels of a profile, or :class:`ConfigError` naming the known profiles."""
@@ -582,9 +584,17 @@ _KEY_DOCS = {
     "camera.width": "Side-by-side frame size (both sensors together) and frame rate requested from the camera.",
     "camera.fourcc": "Pixel format. The 2560x800 modes need MJPG over USB 2.",
     "camera.exposure": (
-        "Manual exposure in backend units; leave it out (or \"auto\") to keep the camera's own setting.\n"
+        "Manual exposure in backend units; leave it out (or \"auto\") for automatic exposure, which the\n"
+        "app switches on at every open (the camera would otherwise keep the last manual value).\n"
         "DirectShow / MSMF: log2 of seconds, -7 = 1/128 s, -10 = ~1 ms. V4L2: 100 us units, 50 = 5 ms.\n"
         "`ohs preview` keys +/- try values live."
+    ),
+    "camera.calib_exposure": (
+        "Exposure of the laser calibration and the calibration check while they run (DirectShow /\n"
+        "MSMF units: -6 = 15.6 ms), so that the laser lines stand out on the white paper. The step\n"
+        "makes it one step shorter when the paper is too bright and one longer when it is too dark,\n"
+        "between -8 and -4, and puts the camera back to camera.exposure when it ends. \"off\" leaves\n"
+        "the camera alone. Not used with V4L2 (other units)."
     ),
     "camera.gain": "Raw driver gain value, or leave it out.",
     "camera.swap_lr": "true if the camera sends right|left. Check with `ohs preview` (key s).",
@@ -600,7 +610,9 @@ _KEY_DOCS = {
         "true: during the app's laser calibration and calibration check, the app lowers the line\n"
         "lasers' brightness while the lines are overexposed (too wide to measure), and raises it again\n"
         "when they get too faint, never above the step's profile level (lasers / check). Only for that\n"
-        "step: nothing is saved. false: the lasers stay at the profile level."
+        "step: nothing is saved. false (the default): the lasers stay at the profile level and the step\n"
+        "sets a short camera exposure instead (camera.calib_exposure). The dimming switches the lasers\n"
+        "on and off very fast, which can disturb the control board's USB link on some builds."
     ),
     "emitters.markers_dot_level": (
         "Dot projector level during LIVE marker-mode scans. AprilTags are not detected at the\n"
@@ -754,7 +766,9 @@ def _emit_table(obj: Any, path: str, lines: list[str], comments: bool) -> None:
             continue
         if comments:
             _comment(lines, _KEY_DOCS.get(p))
-        if v is None:
+        if v is None and f.default is not None and f.default is not dataclasses.MISSING:
+            lines.append(f'{_toml_key(f.name)} = "off"')  # switched off: a left-out key would read as the default
+        elif v is None:
             if comments and p in _EXAMPLES:
                 lines.append(f"# {_toml_key(f.name)} = {_toml_value(_EXAMPLES[p])}")
             else:

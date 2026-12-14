@@ -304,6 +304,7 @@ class DeviceManager:
         self.drift_check = drift_check
         self.sim_calib_path = Path(sim_calib_path) if sim_calib_path is not None else None
         self._lock = threading.RLock()  # short critical sections (state, sink)
+        self._exposure_left: Any = None  # the connection whose camera a calibration step left off its exposure
         self._op_lock = threading.Lock()  # serialises connect / disconnect (long)
         self._imu_lock = threading.Lock()
         self._recent_imu: collections.deque = collections.deque(maxlen=8192)
@@ -419,6 +420,52 @@ class DeviceManager:
             return int(info.get("index", self.cfg.camera.index))
         except (TypeError, ValueError):
             return int(self.cfg.camera.index)
+
+    def set_camera_exposure(self, value: float | None) -> bool:
+        """An exposure for a while on a real camera (backend units; None = automatic), the settings
+        unchanged (``StereoCamera.apply_exposure``). False when not sent: no real camera (the replay
+        and the simulator ignore it), a camera without it, or it failed (logged)."""
+        c = self._conn
+        fn = getattr(c.camera, "apply_exposure", None) if c is not None and c.source == "camera" else None
+        if fn is None:
+            return False
+        self._exposure_left = c  # this connection's camera may now be off its configured exposure
+        try:
+            return fn(value) is not False
+        except Exception as e:
+            log.warning("the camera exposure could not be set to %s: %s", value, e)
+            return False
+
+    def restore_exposure(self) -> bool:
+        """The real camera back to its configured exposure (``StereoCamera.restore_exposure``). False
+        when it was not sent (the camera stuck in ``grab()``, or an error): then the next :meth:`attach`
+        (a scan or a calibration step) tries again, and a new connection's open sends it anyway."""
+        c = self._conn
+        fn = getattr(c.camera, "restore_exposure", None) if c is not None and c.source == "camera" else None
+        if fn is None:
+            return True
+        try:
+            ok = fn() is not False
+        except Exception:
+            log.exception("putting the camera exposure back failed")
+            ok = False
+        if not ok:
+            log.warning("the camera exposure was not put back; it is tried again at the next start")
+            return False
+        if getattr(self, "_exposure_left", None) is c:
+            self._exposure_left = None
+        return True
+
+    def _retry_exposure(self) -> None:
+        """A restore that failed is sent again (from :meth:`attach`); a new connection needs none."""
+        c = getattr(self, "_exposure_left", None)
+        if c is None:
+            return
+        if c is not self._conn:
+            self._exposure_left = None
+            return
+        log.info("putting the camera exposure back, which failed before")
+        self.restore_exposure()
 
     def camera_info(self) -> dict:
         c = self._conn
@@ -866,6 +913,7 @@ class DeviceManager:
         conn = self._conn
         if conn is None:
             raise ApiError(409, "No scanner is connected.", "Connect the camera, a replay or the simulator first.")
+        self._retry_exposure()  # a calibration step's exposure that could not be put back: again now
         with self._imu_lock:
             t_ref = conn.last_frame_t
             hist = list(self._recent_imu)

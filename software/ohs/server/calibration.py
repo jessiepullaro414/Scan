@@ -73,6 +73,25 @@ delete, auto, imu start / stop, solve (the ``calibrate`` job via ``capture.run_f
 capturing, off while solving and after every exit. The simulator switches to the kind's virtual
 board on start and back to the scan demo on save or cancel.
 
+**Camera exposure** (lasers, check; a real camera with DirectShow / Media Foundation units; X4d):
+under automatic exposure the white page sits near 220 and a laser line on it cannot be read. The
+step sets ``camera.calib_exposure`` (default -6, 15.6 ms; "off": the step leaves the camera alone) at
+its start and while capturing steps it by the page's level (``Detection.paper``): one step shorter
+above :data:`~ohs.server.calib_guide.EXPOSURE_PAPER_BRIGHT_DN`, one longer below
+:data:`~ohs.server.calib_guide.EXPOSURE_PAPER_DARK_DN` (or the whole picture that dark, the board
+lost), within :data:`EXPOSURE_RANGE`, at most every :data:`EXPOSURE_STEP_S`, never during a burst,
+and a frame taken before a change is neither judged nor captured. At the longest and still too
+dark it says to switch on more light (once a session, and as the live reason while the board is
+lost). Every end (save, cancel, lost device, app closing, the solve) puts the camera back to its
+configured state (``DeviceManager.restore_exposure``: ``camera.exposure``, or automatic); capturing
+again after a solve sets the step's exposure again, but never once the step has ended (checked under
+``_emit_lock``, like the emitters). After every send the next ``settle_frames`` frames are neither
+judged nor captured. Without the board only a really dark picture (below
+:data:`~ohs.server.calib_guide.EXPOSURE_SCENE_DARK_DN`) lengthens it. A camera stuck in ``grab()``
+gets no send (2 s limit); a restore that was not sent is tried again at the next ``attach``, and
+every camera open sends the configured state. The stereo and motion-sensor steps leave the
+exposure alone.
+
 Locking: lifecycle changes run under ``Studio._lock`` (so a scan and a calibration never start
 together). ``CalibrationSession._lock`` guards the session's own state and is never held while
 calling out (hub, devices, recorder close); ``_cap_lock`` serialises captures and deletes.
@@ -80,6 +99,7 @@ calling out (hub, devices, recorder close); ``_cap_lock`` serialises captures an
 from __future__ import annotations
 
 import collections
+import contextlib
 import csv
 import io
 import json
@@ -366,6 +386,11 @@ def _replace(tmp: Path, dst: Path) -> None:
             time.sleep(0.02)
 
 
+# the lasers / check steps' camera exposure (DirectShow / MSMF units, log2 s): within this range (on the real
+# scanner the board is no longer found at -8 and shorter; -6 = 15.6 ms reads the lines on 95 DN paper), changed by
+# one step at most this often (frame time)
+EXPOSURE_RANGE = (-8.0, -4.0)
+EXPOSURE_STEP_S = 1.0
 BURST_SETTLE_FRAMES = {"camera": 3, "sim": 1}  # frames to let pass after a laser switch before one is kept
 # the board may drift this much (90th percentile of its corners against the judged frame, at 1280 px width, scaled
 # with the picture width) while the lasers take turns: the laser solve uses each one-laser frame on its own, so a
@@ -497,7 +522,8 @@ class CalibrationSession:
                  light: Callable[[Any], None] | None = None, settle_frames: int = 3,
                  on_view: Callable[[int | None, str], None] | None = None, budget: dict | None = None,
                  set_levels: Callable[[dict], bool] | None = None, ceiling: dict | None = None,
-                 board_levels: Callable[[], dict | None] | None = None) -> None:
+                 board_levels: Callable[[], dict | None] | None = None,
+                 set_exposure: Callable[[float], bool] | None = None, exposure: float | None = None) -> None:
         if kind not in KINDS:
             raise ValueError(f"unknown calibration kind {kind!r}")
         from ohs.app.live import LatestSlot
@@ -595,6 +621,89 @@ class CalibrationSession:
         self._level_armed = False  # the board was seen at the expected levels while capturing
         self._level_done = False  # the board's levels changed behind the session: it sends nothing more
         self._level_unsure: dict | None = None  # an EMIT went unanswered: {"old", "t_retry", "wait"}
+        # the camera exposure (module docstring, X4d): set_exposure(value) on a real camera, lasers / check only
+        self._set_exposure = (set_exposure if kind in ("lasers", "check") and exposure is not None else None)
+        self._exp: float | None = (min(EXPOSURE_RANGE[1], max(EXPOSURE_RANGE[0], float(exposure)))
+                                   if self._set_exposure is not None else None)
+        # the frames up to this index were taken at an older exposure (none is judged before the first send)
+        self._exp_after = (1 << 62) if self._set_exposure is not None else -1
+        self._exp_first = False  # sent before the first frame: _saw_frame sets _exp_after from it
+        self._t_exp: float | None = None  # frame time of the last change
+        self._too_dark = False  # the longest exposure is not enough (the live reason says so)
+        self._dark_told = False
+
+    @property
+    def exposure_controlled(self) -> bool:
+        """Does this session set the camera's exposure (the manager puts the configured state back at its end)?"""
+        return self._set_exposure is not None
+
+    def apply_exposure(self) -> None:
+        """Send the session's exposure (the step's start, and capturing again after a solve). Nothing
+        once the step has ended or is solving: the solve's end and ``continue_`` call it outside
+        ``Studio._lock``, and an end in between has put the configured exposure back (under this lock)."""
+        if self._set_exposure is None:
+            return
+        with self._emit_lock:
+            if not self._capturing():
+                return
+            ok = safe_call("setting the camera exposure", lambda: self._set_exposure(self._exp)) is True
+            self._t_exp = None
+            self._exp_settle()
+        log.info("camera exposure for the %s step: %s%s", self.kind, self._exp, "" if ok else " (not taken)")
+
+    def _exp_settle(self) -> None:
+        """After a send, the next ``settle_frames`` frames still show the old exposure (the camera takes a
+        few frames): not judged, not captured. Before the first frame the device's indices are unknown,
+        so every frame is held back until :meth:`_saw_frame` sees the first one."""
+        with self._lock:
+            if self._seen_index < 0:
+                self._exp_first = True
+                self._exp_after = 1 << 62
+            else:
+                self._exp_after = self._seen_index + self._settle
+
+    def _saw_frame(self, index: int) -> None:
+        """A frame the device delivered (``on_frame``)."""
+        with self._lock:
+            self._seen_index = max(self._seen_index, int(index))
+            if self._exp_first:
+                self._exp_first = False
+                self._exp_after = int(index) + self._settle - 1
+
+    def _step_exposure(self, frame: Any, d: guide.Detection) -> None:
+        """One step shorter when the page is too bright, one longer when it is too dark (or, the board
+        lost, when the whole picture is really dark: below :data:`~ohs.server.calib_guide.EXPOSURE_SCENE_DARK_DN`,
+        so that a plain wall does not lengthen it), within :data:`EXPOSURE_RANGE`, at most every
+        :data:`EXPOSURE_STEP_S` (frame time), never during a burst, judged only on frames taken after the
+        last change had settled."""
+        if self._set_exposure is None or self._burst is not None or int(frame.index) <= self._exp_after:
+            return
+        level = d.paper if d.T_cb is not None else d.scene
+        if level is None:
+            return
+        lo, hi = EXPOSURE_RANGE
+        dark = level < (guide.EXPOSURE_PAPER_DARK_DN if d.T_cb is not None else guide.EXPOSURE_SCENE_DARK_DN)
+        new = self._exp
+        if d.T_cb is not None and level > guide.EXPOSURE_PAPER_BRIGHT_DN:
+            new = max(lo, self._exp - 1.0)
+        elif dark:
+            new = min(hi, self._exp + 1.0)
+        self._too_dark = bool(dark and new == self._exp)
+        if self._too_dark and not self._dark_told:
+            self._dark_told = True
+            self._notify("warn", guide.MORE_LIGHT_NOTICE)
+        if new == self._exp or (self._t_exp is not None and float(d.t) - self._t_exp < EXPOSURE_STEP_S):
+            return
+        with self._emit_lock:
+            if self._burst is not None or not self._capturing():
+                return
+            ok = safe_call("setting the camera exposure", lambda: self._set_exposure(new)) is True
+            log.info("camera exposure %s -> %s (paper %.0f%s)%s", self._exp, new, level,
+                     "" if d.T_cb is not None else ", board not found", "" if ok else " (not taken, tried again)")
+            self._t_exp = float(d.t)  # not taken: tried again a step time later
+            if ok:
+                self._exp = new
+                self._exp_settle()
 
     @property
     def laser_level(self) -> dict | None:
@@ -631,7 +740,8 @@ class CalibrationSession:
                     "guidance": guidance(self.kind, self.lines) + (ONE_AT_A_TIME_TEXT if self.one_at_a_time else ""),
                     "emitters": self.emitters, "job_id": self.job_id,
                     "result": self.result, "recording": str(self.recording) if self.recording is not None else None,
-                    "saved": self.saved, "lasers": list(self.lines), "one_at_a_time": self.one_at_a_time}
+                    "saved": self.saved, "lasers": list(self.lines), "one_at_a_time": self.one_at_a_time,
+                    "camera_exposure": self._exp}
 
     # ------------------------------------------------------------------ lifecycle
     def start(self, timeout: float = 30.0) -> None:
@@ -678,7 +788,7 @@ class CalibrationSession:
     def on_frame(self, frame: Any, t_recv: float) -> None:
         with self._lock:
             self._last_frame_t = float(frame.t_host)
-            self._seen_index = max(self._seen_index, int(frame.index))
+            self._saw_frame(int(frame.index))
             rec = self._imu_rec if self.state == "recording" else None
             if rec is not None and self._imu_skip > 0:
                 self._imu_skip -= 1  # rendered before the simulator's restart took effect
@@ -783,6 +893,8 @@ class CalibrationSession:
             except Exception:  # never stops the live frames or the captures
                 d.auto_level = None
                 log.exception("setting the laser brightness failed")
+        if self._set_exposure is not None and state == "capturing":
+            safe_call("stepping the camera exposure", lambda: self._step_exposure(frame, d))
         unusable = guide.usable_reason(d)
         reason = None
         capture = False
@@ -791,7 +903,7 @@ class CalibrationSession:
             new, close = guide.novelty(d, views) if unusable is None else (False, None)
             cooled = self._t_last_capture is None or d.t - self._t_last_capture >= guide.COOLDOWN_S
             if unusable is not None:
-                reason = unusable[:1].upper() + unusable[1:]
+                reason = guide.MORE_LIGHT if self._too_dark else unusable[:1].upper() + unusable[1:]
             elif not new:
                 reason = (f"Too close to view {close.index + 1}: move or tilt the board" if close is not None
                           else "Move the board to a new place")
@@ -801,8 +913,9 @@ class CalibrationSession:
                 reason = "Hold still"
             elif not cooled:
                 reason = "Hold still"
-            elif int(frame.index) <= self._level_after or self._level_unsure is not None:
-                reason = "Hold still"  # still lit at the old laser brightness, or not sure at which
+            elif (int(frame.index) <= self._level_after or self._level_unsure is not None
+                  or int(frame.index) <= self._exp_after):
+                reason = "Hold still"  # still lit at the old laser brightness (or not sure at which), or the old exposure
             capture = auto and reason is None and frame.index != self._last_capture_frame
             if auto and (reason == "Hold still" or (reason is None and not capture)):
                 outcome = "wait"
@@ -1343,6 +1456,9 @@ class CalibrationSession:
             if int(latest[0].index) <= self._level_after or self._level_unsure is not None:
                 raise ApiError(409, "Not captured: the laser brightness was just changed.",
                                "Hold the scanner and the board still for a moment, then capture again.")
+            if int(latest[0].index) <= self._exp_after:
+                raise ApiError(409, "Not captured: the camera exposure was just changed.",
+                               "Hold the scanner and the board still for a moment, then capture again.")
             if self._light is None:
                 view = self._store(latest[0], d, auto=False, laser_level=self.laser_level)
                 self._steady_reset = True
@@ -1609,9 +1725,14 @@ class CalibrationManager:
         return self.st.cfg.emitters.levels(PROFILE[kind])
 
     def _emitters_on(self, s: CalibrationSession) -> None:
+        """The step's emitters on, unless it has ended or is solving: the solve's end and ``continue_`` call
+        this outside ``Studio._lock``, and an end in between switched them off (under ``_emit_lock``)."""
         dev = self.st.devices
         if dev.source == "camera" and dev.has_pico and any(self._levels(s.kind)):
-            dev.emitters_to(s.emitter_levels(self._levels(s.kind)))  # the session's own laser levels, if it set them
+            with getattr(s, "_emit_lock", None) or contextlib.nullcontext():  # (a test's stand-in has none)
+                if not getattr(s, "active", True) or getattr(s, "state", "capturing") in ("solving", "result"):
+                    return
+                dev.emitters_to(s.emitter_levels(self._levels(s.kind)))  # the session's own laser levels, if it set them
 
     def _auto_level(self, kind: str, source: str) -> tuple[Any, dict | None, Any]:
         """``(set_levels, ceiling, board_levels)`` when the session sets the laser brightness itself
@@ -1658,6 +1779,28 @@ class CalibrationManager:
                 raise RuntimeError("the control board did not take the new levels")
 
         return light, None
+
+    def _calib_exposure(self, kind: str, source: str) -> float | None:
+        """The camera exposure the lasers / check step sets while it runs (``camera.calib_exposure``), on a
+        real camera with DirectShow / Media Foundation units only; None: the step leaves the exposure alone."""
+        value = getattr(getattr(self.st.cfg, "camera", None), "calib_exposure", None)
+        if kind not in ("lasers", "check") or source != "camera" or value is None:
+            return None
+        backend = str(self.st.devices.camera_info().get("backend") or "")
+        if backend.upper().startswith("V4L"):
+            log.info("camera.calib_exposure is not used with the %s backend (other exposure units)", backend)
+            return None
+        return float(value)
+
+    def _exposure_on(self, s: CalibrationSession) -> None:
+        """The session's short exposure (its start, and capturing again after a solve)."""
+        if getattr(s, "exposure_controlled", False):
+            s.apply_exposure()
+
+    def _exposure_back(self, s: CalibrationSession) -> None:
+        """The camera back to its configured exposure, when the session set its own."""
+        if getattr(s, "exposure_controlled", False):
+            self.st.devices.restore_exposure()
 
     def _emitters_text(self, kind: str, source: str, has_pico: bool) -> str:
         lines = any(self._levels(kind))
@@ -1732,6 +1875,7 @@ class CalibrationManager:
                 if kind in ("lasers", "check"):
                     meta["lasers"] = list(lines)
                 set_levels, ceiling, board_levels = self._auto_level(kind, source)
+                exposure = self._calib_exposure(kind, source)
                 box: dict = {}  # the session, once made: one laser at a time lights at its levels
                 current = None
                 if set_levels is not None:
@@ -1756,16 +1900,20 @@ class CalibrationManager:
                     on_view=safe_call("looking for a simulated operator",
                                       getattr(dev, "view_listener", lambda: None)),
                     budget=recorder_budget(st.cfg), set_levels=set_levels, ceiling=ceiling,
-                    board_levels=board_levels)
+                    board_levels=board_levels,
+                    set_exposure=dev.set_camera_exposure if exposure is not None else None, exposure=exposure)
                 box["s"] = s
                 s.start()
                 self._emitters_on(s)
-                dev.attach(s)
+                dev.attach(s)  # first: it tries again an earlier step's exposure restore that had failed
+                self._exposure_on(s)
             except BaseException:
                 dev.detach()
                 if s is not None:
                     safe_call("stopping the failed calibration", s.stop)
                 safe_call("switching the emitters off", dev.emitters_off)
+                if s is not None and s.exposure_controlled:
+                    dev.restore_exposure()
                 if source == "sim":
                     safe_call("switching the simulator back", lambda: dev.set_sim_scene("demo"))
                 raise
@@ -1780,10 +1928,16 @@ class CalibrationManager:
     def _end(self, s: CalibrationSession, keep: bool = False) -> None:
         """Detach, stop, emitters off, cancel a solve, simulator back to the demo (under ``Studio._lock``)."""
         st = self.st
-        st.devices.detach()
-        s.stop()
-        with s._emit_lock:  # a brightness level being sent lands first: the off comes last
-            safe_call("switching the emitters off", st.devices.emitters_off)
+        try:
+            try:
+                st.devices.detach()
+            finally:  # stopped even when detach raised, so the session sends nothing more
+                s.stop()
+        finally:  # off and the configured exposure even when detach or stop raised
+            with s._emit_lock:  # a brightness level being sent lands first: the off comes last
+                safe_call("switching the emitters off", st.devices.emitters_off)
+                if getattr(s, "exposure_controlled", False):  # every end (save, cancel, lost device, app closing)
+                    safe_call("putting the camera exposure back", st.devices.restore_exposure)
         job = self._job
         if job is not None and job.active:
             safe_call("cancelling the calibration job", lambda: st.jobs.cancel(job.id))
@@ -1922,6 +2076,7 @@ class CalibrationManager:
                 raise
         try:
             safe_call("switching the emitters off", st.devices.emitters_off)
+            self._exposure_back(s)  # the result is shown in the configured exposure; capturing again sets the short one
         finally:
             s._emit_lock.release()
         kind = s.kind
@@ -1993,6 +2148,7 @@ class CalibrationManager:
                 s.solve_aborted(job.error or "The calibration failed.")
             if s.active and s.state == "capturing":
                 safe_call("switching the emitters on", lambda: self._emitters_on(s))
+                safe_call("setting the camera exposure", lambda: self._exposure_on(s))
             if job.state == "done":
                 self.st.notify("info", f"{s.result['headline']}: {s.result['verdict']}" if s.result else "Calibrated")
             elif job.state == "failed":
@@ -2013,6 +2169,7 @@ class CalibrationManager:
             s.continue_()
         if s.kind != "imu":
             safe_call("switching the emitters on", lambda: self._emitters_on(s))
+            safe_call("setting the camera exposure", lambda: self._exposure_on(s))
         self.publish()
         return s.to_dict()
 
