@@ -10269,6 +10269,33 @@ Tests (frozen copy of the index; fakes for the board and the camera, `-m "(slow 
 - Independent safety review (read only), two looks: no path found that lights a laser by itself, leaves one lit or lights two; no change to the other calibration steps. Its mends are all applied.
 - Assumed, not measured: the real camera shows a switched laser within 0.3 s and 3 pictures. If it takes longer, the cost is a few "no line" readings; the best so far is kept.
 
+## The warm-up measured overnight (FEATURE_PLAN X4l, night of 2026-12-14)
+
+The owner's scanner (rev1), fixed about 280 mm from the calibration paper (not mounted, so not flat), the room light on, lasers lit a third of a second each per sample and off otherwise. Every sample found the paper's 60 corners in both pictures and compared them through the calibration of the evening: the rows' tilt (left against right, px per 1000 px of picture height), the size and the distance it reads. Three parts: the camera on for 60 minutes (a restart after a few minutes off, the room cooling); off for 75 minutes (opened for seconds every 3 minutes); on again for 45 minutes, a cold start. Scratch scripts `D:\OpenHandScan-work\scratch\hw\thermal2.py`, numbers in `warm_fixture.txt` there.
+
+The cold start (means of 5 samples):
+
+| minutes on | board | rows' tilt | size read | distance read |
+|---|---|---|---|---|
+| 0 to 5 | 22.1 °C | +0.22 | -2.12 % | 281.0 mm |
+| 5 to 10 | 22.8 °C | +0.51 | -2.18 % | 280.6 mm |
+| 10 to 15 | 23.7 °C | +0.76 | -2.26 % | 280.2 mm |
+| 15 to 20 | 24.3 °C | +0.90 | -2.30 % | 280.0 mm |
+| 20 to 25 | 24.6 °C | +0.96 | -2.33 % | 279.9 mm |
+| 25 to 30 | 25.0 °C | +0.93 | -2.35 % | 279.9 mm |
+| 30 to 35 | 25.1 °C | +0.96 | -2.36 % | 279.8 mm |
+| 35 to 45 | 25.3 °C | +1.00 | -2.38 % | 279.7 mm |
+
+(The -2 % itself means nothing: one view of a paper that is not flat. The changes are what count.)
+
+- **The camera is a heat source the board feels.** With the camera closed the board settled at 21.9 °C; with it running, at 25.3 °C: 3.3 °C from the camera alone, most of it within 30 minutes. The first 4 minutes read flat (22.0 °C): the board's sensor lags the cameras.
+- **Cold to warm, the rows tilt by 0.9 px per 1000 px**, settled within 0.1 after 15 to 20 minutes. The constant part of the row error moved 0.1 to 0.25 px. X4p found the same tilt (+0.3 to +0.9) in the evening's scans, whose calibration was made cold.
+- **Warm, the scanner reads 0.26 % smaller and 0.45 % nearer** than cold; the size settles within 0.03 % after 30 minutes. Same direction as the evening's failed check (sizes -0.74 %, 16 minutes after a cold calibration), about a third of its size. The paper is not rigid, so some of this may be the paper; a rigid target is needed to split them.
+- **The cameras cool within minutes.** After the camera closed the tilt fell from 0.95 to 0.68 in 3 minutes, 0.50 in 6, 0.2 in 15 and 0.03 after an hour. In the first part (a restart after a few minutes off) it started at 0.38 and needed 15 minutes to be back at 0.95, while the board's temperature did not rise at all (26.3 to 26.6, then falling with the room).
+- **The notice's rule, replayed on these temperatures** (one reading a second, the minute readings joined by lines): on the cold start it says warming from 4.5 to 29 minutes, which fits the table, so the limits (0.10 and 0.05 °C a minute) stay. Two holes: from 2 to 4.5 minutes of the cold start it says settled (the sensor's lag), and after the quick restart it says settled throughout. Both are the first 10 to 15 minutes after the camera starts; the mend is time-based (next entry of X4l).
+- **Laser lines** read about a third brighter with the scanner cold than warm, at one exposure (cause not separated). Whether the lines move with warmth this run cannot say: the simple line finder on the printed squares disagreed between the left and right picture by several pixels.
+- Not measured: the room's temperature (the owner's estimates only), a rigid target, more than one scanner, the lasers running for long.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with
