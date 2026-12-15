@@ -10456,6 +10456,18 @@ From the four calibrated sheets (n.X + d = 0 in the left camera's frame, baselin
 
 The same in every calibration since 2026-12-14. The build guide has each lens turned to suit its channel's name; with three leads on other channels than the guide's, that turns two lenses the wrong way. Calibration passed all four (line residuals 0.05 to 0.22 mm): it checks that a line fits a plane, not that the plane can measure. FEATURE_PLAN X4r-1.
 
+## A scan is recorded uncompressed (FEATURE_PLAN X4q-2, 2026-12-15)
+
+A scan made in the app is now written as `.pgm` frame files (the same pixels, no compression) while the drive has room: at least 84.5 GB free at the start (ten minutes of it at 2560 x 800 and 60 frames a second, plus 10 GiB), and it goes back to PNG for the frames that follow if free space falls under 10 GiB during the scan. Calibration recordings, command-line recordings and a scan with `[recording] uncompressed_while_scanning = false` are written exactly as before. `meta.json` says which (`frame_format`).
+
+- Replay of the owner's scan, first 30 s, with the processing-thread relief of X4q-1 as well: **10.65 frames a second** (whole frame 83.1 ms, depth 34.1 ms; the recorder 414 ms a second of one thread) against 7.94 with PNG and 7.20 before today.
+- Make mesh from the `.pgm` recording and from the PNG recording of the same frames: every result file and the report identical (`tests/test_recording_uncompressed.py`, 19 tests; 9 failed and 9 errored before the change).
+- Tests on a frozen copy, 18 files (recording, recorder budget, config, live, server basics, keep, disk, session, setup, the unchanged-result test, the words test): graphics-card path 331 passed and 4 skipped, processor path 335 passed.
+- Independent read: good to commit; everything that reads a recording goes through the names in `frames.csv`; the switch during a scan is on one thread.
+- **The cost:** about 123 MB for each second of scanning (the owner's 192 s scan: 22 to 24 GB against 8.2 GB). The job that compacts such a recording to PNG when the app is idle is written (`ohs.io.recording.compact_recording`, `RecordingCompactor`; `tests/test_recording_compact.py`, 14 tests) and **not connected yet**: its review asked for five mends first (room on the disk while it works, never rewriting `meta.json` from nothing, the replay device and the wall and hole readings, backing off after a failure, stopping inside its last step).
+- The stored report digests of `tests/test_app_process_unchanged.py` were out of date since X4l (2026-12-14), which added an empty `steps` entry to the report's temperature part: the reports of the two code states differ in that key only, every result file is identical. The digests follow it. The test runs on the processor path only, which is how it was missed.
+- Not checked on the real scanner: the camera writing 123 MB a second to the drive for a whole scan without "Saving is behind".
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

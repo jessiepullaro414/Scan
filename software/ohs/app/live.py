@@ -368,6 +368,32 @@ class Window:
 RECORD_MAX_BYTES = 1 << 30
 #: the same in seconds of frames (newest waiting frame's time minus the oldest's): it rules for smaller frames
 RECORD_MAX_SECONDS = 20.0
+#: what an uncompressed (``.pgm``) scan writes to the disk a second at the camera's largest mode: 2560 x 800 grey
+#: side-by-side frames, 60 a second (about 123 MB/s; PNG files take about a third of it)
+UNCOMPRESSED_BYTES_PER_S = 2560 * 800 * 60
+#: free space a drive keeps while a scan is recorded uncompressed: below it the frames that follow are PNG files
+UNCOMPRESSED_FLOOR_BYTES = 10 << 30
+#: free space the recording's drive needs at the start of a scan to record it uncompressed: 10 minutes of
+#: uncompressed frames and the floor (about 84 GB); with less, the scan records PNG files as before
+UNCOMPRESSED_MIN_FREE_BYTES = 600 * UNCOMPRESSED_BYTES_PER_S + UNCOMPRESSED_FLOOR_BYTES
+#: how often (s) a recorder writing uncompressed frames looks at the drive's free space
+DISK_CHECK_S = 1.0
+
+
+def _free_bytes(path: str | Path) -> int:
+    """Free bytes on the drive of ``path`` (its nearest folder that exists)."""
+    import shutil  # noqa: PLC0415
+
+    p = Path(path).absolute()
+    while not p.exists() and p.parent != p:
+        p = p.parent
+    return int(shutil.disk_usage(p).free)
+
+
+def is_app_scan(meta: dict | None) -> bool:
+    """A recording of a scan made by OpenHandScan Studio (``meta.json`` ``purpose`` "scan", ``app``): the one kind
+    recorded uncompressed (``.pgm`` frame files). Calibration recordings and the command line's are not."""
+    return bool(meta) and meta.get("purpose") == "scan" and meta.get("app") == "OpenHandScan Studio"
 
 
 def recorder_budget(cfg: Any) -> dict:
@@ -392,7 +418,12 @@ def recorder_budget(cfg: Any) -> dict:
 
     mb = pick("max_waiting_mb", MIN_WAITING_MB)
     seconds = pick("max_waiting_seconds", MIN_WAITING_SECONDS)
-    return {"max_bytes": None if mb is None else int(mb * (1 << 20)), "max_seconds": seconds}
+    out: dict[str, Any] = {"max_bytes": None if mb is None else int(mb * (1 << 20)), "max_seconds": seconds}
+    # ``[recording] uncompressed_while_scanning`` false: a scan's frames are PNG files, as before (the default, true,
+    # adds nothing: the Recorder records an app scan uncompressed by itself)
+    if getattr(getattr(cfg, "recording", None), "uncompressed_while_scanning", True) is False:
+        out["scan_frames"] = "png"
+    return out
 
 
 def _frame_bytes(frame: StereoFrame) -> int:
@@ -419,11 +450,32 @@ class Recorder:
     BACKLOG_WARN = 120  # frames waiting to be written before a warning (once): ~0.25 GB of grey pairs, ~2 s at 60 fps
 
     def __init__(self, path: str | Path, *, calib: ScannerCalibration | None = None, source: str = "camera",
-                 meta: dict | None = None, max_bytes: int | None = None, max_seconds: float | None = None) -> None:
+                 meta: dict | None = None, max_bytes: int | None = None, max_seconds: float | None = None,
+                 scan_frames: str | None = None) -> None:
+        """``scan_frames``: ``"png"`` records an app scan (:func:`is_app_scan`) with PNG files as before (``[recording]
+        uncompressed_while_scanning`` false, :func:`recorder_budget`); None records it uncompressed (``.pgm``) when its
+        drive has :data:`UNCOMPRESSED_MIN_FREE_BYTES` free, else PNG with a log line and ``meta.json``
+        ``frame_format_why``. Every other recording is written as before."""
         self.path = Path(path)
         self.max_bytes = int(RECORD_MAX_BYTES if max_bytes is None else max_bytes)
         self.max_seconds = float(RECORD_MAX_SECONDS if max_seconds is None else max_seconds)
-        self.writer = RecordingWriter(self.path, source=source, **(meta or {}))
+        fmt: str | None = None
+        extra: dict[str, Any] = {}
+        if is_app_scan(meta) and scan_frames != "png":
+            try:
+                free = _free_bytes(self.path)
+            except OSError as e:
+                free, extra["frame_format_why"] = 0, f"the free space could not be read: {e}"
+            if free >= UNCOMPRESSED_MIN_FREE_BYTES:
+                fmt = "pgm"
+            else:
+                fmt = "png"
+                extra.setdefault("frame_format_why", f"only {free / 1e9:.1f} GB free, {UNCOMPRESSED_MIN_FREE_BYTES / 1e9:.0f} GB "
+                                                     "needed to record uncompressed")
+                log.warning("recording %s: PNG frame files (slower live tracking): %s", self.path,
+                            extra["frame_format_why"])
+        self.writer = RecordingWriter(self.path, source=source, frame_format=fmt, **(meta or {}), **extra)
+        self._t_disk = time.monotonic()
         if calib is not None:
             self.writer.write_calibration(calib)
         self._q: queue.Queue = queue.Queue()  # bounded by the budget below (frames), IMU and events are small
@@ -544,6 +596,7 @@ class Recorder:
                             _, nb = self._held.popleft()
                             self._held_bytes -= nb
                     self._count_frame(x)
+                    self._check_disk()
                 elif kind == "s":  # the stop at the budget: every frame taken before is with the writer now
                     self.writer.update_meta(recording_stopped=x)
                     self.writer.write_event(Event(x["t_host"], "recorder",
@@ -560,6 +613,21 @@ class Recorder:
                 if self.error is None:
                     log.exception("writing to %s failed", self.path)
                 self.error = e
+
+    def _check_disk(self) -> None:
+        """Uncompressed frames: about once every :data:`DISK_CHECK_S`, the frames that follow become PNG files when the
+        drive has less than :data:`UNCOMPRESSED_FLOOR_BYTES` free (said in the log and in ``meta.json``)."""
+        if self.writer.frame_format == "png" or time.monotonic() - self._t_disk < DISK_CHECK_S:
+            return
+        self._t_disk = time.monotonic()
+        try:
+            free = _free_bytes(self.path)
+        except OSError:
+            return
+        if free < UNCOMPRESSED_FLOOR_BYTES:
+            log.warning("recording %s: only %.1f GB free on its drive: the frames that follow are PNG files", self.path,
+                        free / 1e9)
+            self.writer.use_png("disk space", free_bytes=int(free))
 
     def _count_frame(self, frame: StereoFrame) -> None:
         self.n_frames += 1

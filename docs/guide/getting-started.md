@@ -269,6 +269,8 @@ On simulated scans, the camera path without a graphics card is clearly weaker, m
 
 So 30 seconds of scanning make a recording of about 1.1 GB and a scan folder of about 1.3 GB. Recordings at another picture size or frame rate were not measured. The project page shows how much space each project takes, and how to free some: see [projects.md](projects.md).
 
+On the scanner (2560 × 800 pictures at 60 frames a second) a scan is recorded without compression, so that saving does not slow the tracking: about **123 MB for each second**, 7 GB a minute. That needs about 85 GB free on the drive when the scan starts. With less, the scan is recorded compressed as before (about 43 MB a second on a measured scan) and the tracking is slower.
+
 If the disk cannot keep up during a scan, the Scan page says **Saving is behind** (see [scanning.md](scanning.md#messages-on-this-page)).
 
 **Memory.** No minimum is stated. The one figure the app gives is in its thin-parts hint: scans made at a mesh detail of 0.5 mm, with 3.34 to 6.4 million triangles, took 7 to 11.9 GB of memory and 2.2 to 3 GB of the graphics card's shared memory. That was measured on simulated scans, on a mini PC with built-in graphics and 20 GB of memory. The memory a scan at the standard mesh detail (1 mm) needs is not stated. Making only the thin walls finer needs no more memory than the scan's mesh took, but about 7.8 MB of free disk for each frame while the mesh is made. See [make-mesh.md](make-mesh.md).

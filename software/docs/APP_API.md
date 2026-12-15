@@ -3197,3 +3197,9 @@ type LightSummary = {
   outer borders too), then run the check again."). Unknown materials, bad points, forces, ratios: 422 in words.
 - The stress is an estimate and the summary says so (`estimate`, `warnings`): linear elastic, small deflections,
   resolved to the cube pitch, printed plastic weaker across its layers, closed cavities that keep powder or resin.
+
+## A scan's recording: frame files (since 2026-12-15, FEATURE_PLAN X4q-2)
+
+- `recording/frames.csv`: the `file` of a frame may end in `.pgm` (uncompressed) or `.png`; readers take the name from the row.
+- `recording/meta.json`: `frame_format` is `"pgm"`, `"png"` or `"mixed"` on a scan the app recorded since this change and absent on every other recording (PNG). `frame_format_why` says why a scan was recorded as PNG after all (too little free space); `frame_format_switch` says where a scan went from `.pgm` to PNG. `compacted` (`frames`, `bytes_before`, `bytes_after`, `when`) is written when a recording has been turned into PNG afterwards.
+- `config.toml`: `[recording] uncompressed_while_scanning` (default true); false records every scan as PNG, as before.

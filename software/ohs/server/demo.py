@@ -148,7 +148,8 @@ def _trajectory(params: DemoParams):
 
 def _count_frames(folder: Path) -> int:
     try:
-        return sum(1 for _ in (folder / "frames").glob("*.png"))
+        # a frame file is a .png, or a .pgm (uncompressed, ohs.io.recording "Frame files")
+        return sum(1 for f in (folder / "frames").iterdir() if f.suffix.lower() in (".png", ".pgm"))
     except OSError:
         return 0
 

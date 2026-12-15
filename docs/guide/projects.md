@@ -157,7 +157,7 @@ Point at a scan's size in its row to see what it holds:
 | **Result** | The mesh files, laser points, camera path and report. |
 | **Other files** | Everything else: the processing record, the thumbnail, saved measurements and so on. |
 
-**Before you scan: how much space to expect.** Measured on simulated recordings at 1280 × 800 pixels for each camera and 30 frames a second, a recording took about 36 MB for each second of scanning, so about 2.1 GB a minute (1 GB counted as 1,024 MB, as the app shows it), and the recording was about 80 % of a scan's folder. The processing stages, the undo history and the result made up the rest (software/VALIDATION.md, "What a scan takes on disk"). A recording made at 60 frames a second holds twice as many frames; its size was not measured. When a mesh is made again, the scan holds two results for a while (see [make-mesh.md](make-mesh.md#make-the-mesh-again)).
+**Before you scan: how much space to expect.** Measured on simulated recordings at 1280 × 800 pixels for each camera and 30 frames a second, a recording took about 36 MB for each second of scanning, so about 2.1 GB a minute (1 GB counted as 1,024 MB, as the app shows it), and the recording was about 80 % of a scan's folder. The processing stages, the undo history and the result made up the rest (software/VALIDATION.md, "What a scan takes on disk"). On the scanner a scan is recorded without compression, about 123 MB for each second (see [getting-started.md](getting-started.md#disk-space-and-memory)). When a mesh is made again, the scan holds two results for a while (see [make-mesh.md](make-mesh.md#make-the-mesh-again)).
 
 ## Free space
 

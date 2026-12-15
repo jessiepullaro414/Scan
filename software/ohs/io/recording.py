@@ -31,10 +31,20 @@ can not leave a frame without its kind or a kind without its frame), the rows' c
 handling covers it as it is, and code that reads the rows by column name (``csv.DictReader``) or
 copies them whole (the server's thinning) keeps working. A writer without ``kinds`` writes the files
 exactly as before; :meth:`RecordingReader.kinds` reads a recording without the column as all ``both``.
+
+**Frame files** (:data:`FRAME_FORMATS`). Every frame's file is named in its ``frames.csv`` row and read with
+``cv2.imread``, whatever its extension, so a reader needs nothing to know the format. A writer made with
+``frame_format="pgm"`` writes ``000123.pgm`` (uncompressed, the same pixels bit for bit) and says so in ``meta.json``
+(``frame_format``); :meth:`RecordingWriter.use_png` switches it to PNG for the frames that follow (``frame_format``
+``mixed``, ``frame_format_switch`` says when and why). A writer made without ``frame_format`` writes PNG files and
+``meta.json`` as before. :func:`compact_recording` turns a recording's ``pgm`` files into PNG files afterwards
+(compression level 1, as a scan's PNG files are written); :class:`RecordingCompactor` runs it in the background.
 """
 from __future__ import annotations
 
+import contextlib
 import csv
+import io
 import json
 import logging
 import math
@@ -47,20 +57,28 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import wait as futures_wait
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterable, Iterator
+from typing import Callable, Iterable, Iterator
 
 import cv2
 import numpy as np
 
 from ohs.types import Event, ImuSample, ScannerCalibration, StereoFrame
 
-__all__ = ["RecordingWriter", "RecordingReader", "FORMAT_VERSION", "FRAME_KINDS", "recorded_frame_rate",
-           "effective_frame_step"]
+__all__ = ["RecordingWriter", "RecordingReader", "FORMAT_VERSION", "FRAME_KINDS", "FRAME_FORMATS", "recorded_frame_rate",
+           "effective_frame_step", "needs_compaction", "compact_recording", "find_uncompressed",
+           "RecordingCompactor", "COMPACT_WORKERS"]
 
 log = logging.getLogger(__name__)
 FORMAT_VERSION = 1
 #: what light a frame holds (module docstring); ``both`` is every frame of a recording without kinds
 FRAME_KINDS = ("both", "dots", "lasers", "mixed", "dark")
+#: the frame files a writer can write (module docstring, "Frame files"): ``png`` (compression level ``png_compression``,
+#: every recording before formats) and ``pgm`` (uncompressed: about a tenth of the processor time, 2.7 times the disk)
+FRAME_FORMATS = ("png", "pgm")
+#: ``cv2.imwrite`` parameters of a ``pgm`` frame file (binary P5, as OpenCV writes it by default)
+_PGM_PARAMS = [cv2.IMWRITE_PXM_BINARY, 1]
+#: the threads :func:`compact_recording` uses at most (each at a low priority)
+COMPACT_WORKERS = 2
 
 
 def recorded_frame_rate(frame_times: Iterable[float] | np.ndarray) -> float | None:
@@ -127,10 +145,14 @@ class RecordingWriter:
         workers: int | None = None,
         source: str = "camera",
         kinds: bool = False,
+        frame_format: str | None = None,
         **meta: object,
     ) -> None:
         """``kinds``: keep what light each frame holds (the ``kind`` column, module docstring); without it
-        the files are written as before and every frame is ``both``."""
+        the files are written as before and every frame is ``both``. ``frame_format``: ``png`` or ``pgm``
+        (module docstring, "Frame files"), noted in ``meta.json``; None writes PNG files and ``meta.json`` as before."""
+        if frame_format is not None and frame_format not in FRAME_FORMATS:
+            raise ValueError(f"unknown frame format {frame_format!r}; formats: {', '.join(FRAME_FORMATS)}")
         self.path = Path(path)
         if self.path.exists() and any(self.path.iterdir()) and not overwrite:
             raise FileExistsError(f"recording folder {self.path} is not empty")
@@ -161,6 +183,9 @@ class RecordingWriter:
             "n_frames": 0,
             **meta,
         }
+        self.frame_format = frame_format or "png"  # the format of the next frame's file
+        if frame_format is not None:
+            self.meta["frame_format"] = frame_format
         self._n = 0
         self._temps: list[float] = []  # temperature events (degC), for the meta.json summary
         self._closed = False
@@ -183,7 +208,9 @@ class RecordingWriter:
             raise ValueError(f"unknown frame kind {kind!r}; kinds: {', '.join(FRAME_KINDS)}")
         if self._kinds is None and kind != "both":
             raise ValueError(f"frame kind {kind!r} given to a recording writer made without kinds=True")
-        name = f"{frame.index:06d}.png"
+        fmt = self.frame_format
+        name = f"{frame.index:06d}.{fmt}"
+        params = self._png if fmt == "png" else _PGM_PARAMS
         while True:
             with self._lock:
                 self._write_done_rows()
@@ -194,7 +221,7 @@ class RecordingWriter:
         sbs = frame.to_sbs()
         if "image_size" not in self.meta:
             self.meta["image_size"] = list(frame.image_size)
-        fut = self._pool.submit(_imwrite, str(self.path / "frames" / name), sbs, self._png)
+        fut = self._pool.submit(_imwrite, str(self.path / "frames" / name), sbs, params)
         row = [frame.index, f"{frame.t_host:.6f}", name]
         with self._lock:
             if self._kinds is not None:
@@ -229,6 +256,17 @@ class RecordingWriter:
                 self._failed_fh.flush()
             except Exception as e:  # noqa: BLE001  (logged; close() still reports the frame write's error)
                 log.error("frame %s: frames_failed.csv could not be written either: %s", row[0], e)
+
+    def use_png(self, why: str, **info: object) -> None:
+        """Write the frames that follow as PNG files (module docstring, "Frame files"); the frames before keep
+        their files. ``meta.json`` gets ``frame_format`` ``mixed`` and ``frame_format_switch`` (``why``, the frame
+        count so far, ``info``). Nothing happens when the writer writes PNG files already."""
+        with self._lock:
+            if self.frame_format == "png":
+                return
+            self.frame_format = "png"
+            self.meta["frame_format"] = "mixed" if self._n else "png"
+            self.meta["frame_format_switch"] = {"why": str(why), "after_frames": int(self._n), **info}
 
     @property
     def n_handed(self) -> int:
@@ -560,3 +598,324 @@ class RecordingReader:
     def ground_truth_depth(self, index: int) -> np.ndarray | None:
         f = self.path / "ground_truth" / "depth" / f"{index:06d}.npy"
         return np.load(f) if f.exists() else None
+
+
+# --------------------------------------------------------------------------- compaction (pgm -> PNG)
+#: ``cv2.imwrite`` parameters of a compacted frame file: PNG at compression level 1, as a scan's PNG files are written
+COMPACT_PNG_PARAMS = [cv2.IMWRITE_PNG_COMPRESSION, 1]
+#: ``meta.json`` ``frame_format`` values of a recording that has (or had) ``pgm`` frame files to compact
+_UNCOMPRESSED = ("pgm", "mixed")
+
+
+def _lower_priority() -> None:
+    """Run the calling thread at a low priority (Windows: THREAD_PRIORITY_LOWEST; Linux: nice 10). Best effort."""
+    try:
+        if os.name == "nt":
+            import ctypes  # noqa: PLC0415
+
+            k32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+            k32.SetThreadPriority(k32.GetCurrentThread(), -2)
+        elif hasattr(os, "setpriority"):
+            os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)
+    except Exception as e:  # noqa: BLE001  (the work runs anyway, at the normal priority)
+        log.debug("could not lower the thread's priority: %s", e)
+
+
+def _replace_retry(tmp: Path, dst: Path) -> None:
+    for attempt in range(50):  # Windows: a reader (a virus scanner, the scan list) may hold the file a moment
+        try:
+            os.replace(tmp, dst)
+            return
+        except PermissionError:
+            if attempt == 49:
+                raise
+            time.sleep(0.02)
+
+
+def _write_atomic(dst: Path, data: bytes) -> None:
+    """``dst`` replaced whole: a temporary file beside it, flushed to the disk, then renamed over it."""
+    tmp = dst.with_name(dst.name + ".tmp")
+    with open(tmp, "wb") as fh:
+        fh.write(data)
+        fh.flush()
+        os.fsync(fh.fileno())
+    _replace_retry(tmp, dst)
+
+
+def _read_meta(rec: Path) -> dict | None:
+    try:
+        meta = json.loads((rec / "meta.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return meta if isinstance(meta, dict) else None
+
+
+def needs_compaction(path: str | Path) -> bool:
+    """A recording written with ``pgm`` frame files (``meta.json`` ``frame_format`` ``pgm`` or ``mixed``) that
+    :func:`compact_recording` has not finished. A recording without ``frame_format`` (every one written before
+    formats) or without ``frames.csv`` (its frames were freed) never needs it."""
+    rec = Path(path)
+    meta = _read_meta(rec)
+    return bool(meta) and meta.get("frame_format") in _UNCOMPRESSED and (rec / "frames.csv").is_file()
+
+
+def find_uncompressed(projects_dir: str | Path) -> list[Path]:
+    """The recordings under the app's projects folder (``<project>/scans/<scan>/recording``) that need compaction."""
+    root = Path(projects_dir)
+    try:
+        cands = sorted(root.glob("*/scans/*/recording"))
+    except OSError:
+        return []
+    return [p for p in cands if needs_compaction(p)]
+
+
+def _frame_rows(fcsv: Path) -> tuple[list[str], list[list[str]], int]:
+    lines = _complete_lines(fcsv)
+    if not lines:
+        return [], [], -1
+    rows = list(csv.reader(lines))
+    header = rows[0]
+    return header, rows[1:], header.index("file") if "file" in header else -1
+
+
+def _convert_one(src: Path) -> tuple[int, int]:
+    """``src`` (a pgm frame file) also as ``src.png``, the same pixels bit for bit: encoded, decoded again and
+    compared, written to a temporary name, flushed, then renamed. A PNG already there with the same pixels (a
+    conversion interrupted after its rename) is kept. Returns (pgm bytes, png bytes)."""
+    dst = src.with_suffix(".png")
+    img = cv2.imread(str(src), cv2.IMREAD_UNCHANGED)
+    if img is None:
+        raise OSError(f"could not read frame file {src.name}")
+    if dst.exists():
+        old = cv2.imread(str(dst), cv2.IMREAD_UNCHANGED)
+        if old is not None and old.shape == img.shape and old.dtype == img.dtype and np.array_equal(old, img):
+            return src.stat().st_size, dst.stat().st_size
+    ok, buf = cv2.imencode(".png", img, COMPACT_PNG_PARAMS)
+    if not ok:
+        raise OSError(f"could not encode frame file {src.name}")
+    back = cv2.imdecode(buf, cv2.IMREAD_UNCHANGED)
+    if back is None or back.shape != img.shape or not np.array_equal(back, img):
+        raise OSError(f"the PNG of {src.name} does not hold the same pixels")
+    _write_atomic(dst, buf.tobytes())
+    return src.stat().st_size, len(buf)
+
+
+def compact_recording(path: str | Path, should_stop: Callable[[], bool] = lambda: False,
+                      workers: int = COMPACT_WORKERS) -> dict:
+    """Turn the recording's ``pgm`` frame files into PNG files (level 1, the same pixels bit for bit).
+
+    Safe at every moment: each frame's PNG is written to a temporary name and renamed (``frames.csv`` still names
+    the pgm file, which stays); only when every listed pgm file has its PNG is ``frames.csv`` replaced whole
+    (temporary file, rename) with the PNG names, then the pgm files are deleted and ``meta.json`` gets
+    ``frame_format`` ``png`` and ``compacted`` (``frames``, ``bytes_before``, ``bytes_after``, ``when``). An
+    interrupted run leaves a recording that reads the same; the next run goes on (PNGs already made with the same
+    pixels are kept). ``should_stop()`` is asked before every frame and once more after ``frames.csv`` is replaced
+    (then the pgm files stay for the next run, so a reader that listed them before keeps them). At most ``workers``
+    threads (2 at most), each at a low priority.
+
+    Returns ``{"path", "done", "stopped", "frames", "bytes_before", "bytes_after", "error"}`` (bytes of the files
+    deleted and of their PNGs, when ``done``)."""
+    rec = Path(path)
+    out: dict = {"path": str(rec), "done": False, "stopped": False, "frames": 0, "bytes_before": 0, "bytes_after": 0,
+                 "error": None}
+    if not needs_compaction(rec):
+        return out
+    fdir, fcsv = rec / "frames", rec / "frames.csv"
+    header, rows, fi = _frame_rows(fcsv)
+    if fi < 0:
+        out["error"] = "frames.csv has no file column"
+        return out
+    todo = [r[fi] for r in rows if len(r) > fi and r[fi].lower().endswith(".pgm")]
+    workers = max(1, min(int(workers), COMPACT_WORKERS))
+    converted: set[str] = set()
+    failed: list[str] = []
+    pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="rec-compact", initializer=_lower_priority)
+    try:
+        pending: deque[tuple[str, Future]] = deque()
+
+        def drain(block_all: bool) -> None:
+            while pending and (block_all or len(pending) >= workers or pending[0][1].done()):
+                name, fut = pending.popleft()
+                if fut.cancelled():
+                    continue
+                try:
+                    fut.result()
+                    converted.add(name)
+                except Exception as e:  # noqa: BLE001  (that frame keeps its pgm file; the recording stays as it is)
+                    failed.append(name)
+                    log.warning("compacting %s: frame %s not converted: %s", rec, name, e)
+
+        for name in todo:  # one frame in hand per thread, so a stop waits for those only
+            if should_stop():
+                out["stopped"] = True
+                for _, fut in pending:
+                    fut.cancel()
+                break
+            pending.append((name, pool.submit(_convert_one, fdir / name)))
+            drain(False)
+        drain(True)
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)
+    if out["stopped"] or failed:
+        if failed:
+            out["error"] = f"{len(failed)} frame(s) could not be converted"
+        return out
+    # every pgm file listed has its PNG: frames.csv names the PNGs from now on (read again: it may have changed)
+    header, rows, fi = _frame_rows(fcsv)
+    listed = [r[fi] for r in rows if len(r) > fi and r[fi].lower().endswith(".pgm")]
+    if any(n not in converted for n in listed):
+        out["error"] = "frames.csv lists frames that were not converted"
+        return out
+    if listed:
+        buf = io.StringIO(newline="")
+        w = csv.writer(buf)
+        w.writerow(header)
+        for r in rows:
+            if len(r) > fi and r[fi].lower().endswith(".pgm"):
+                r = list(r)
+                r[fi] = r[fi][:-4] + ".png"
+            w.writerow(r)
+        _write_atomic(fcsv, buf.getvalue().encode("utf-8"))
+    if should_stop():  # a reader may have listed the pgm files just before: they stay until the next run
+        out["stopped"] = True
+        return out
+    # the pgm files whose PNG is listed now, and the temporary files a run that was cut off left
+    header, rows, fi = _frame_rows(fcsv)
+    now_listed = {r[fi] for r in rows if len(r) > fi}
+    before = after = n = 0
+    try:
+        entries = list(os.scandir(fdir))
+    except OSError:
+        entries = []
+    for e in entries:
+        nm = e.name
+        try:
+            if nm.lower().endswith(".pgm") and nm[:-4] + ".png" in now_listed and nm not in now_listed:
+                before += e.stat().st_size
+                after += (fdir / (nm[:-4] + ".png")).stat().st_size
+                os.remove(e.path)
+                n += 1
+            elif nm.lower().endswith(".png.tmp"):
+                os.remove(e.path)
+        except OSError as err:  # held open (Windows): the next run removes it
+            out["error"] = f"a frame file could not be removed yet: {err}"
+    if out["error"] is not None:
+        return out
+    meta = _read_meta(rec) or {}
+    prev = meta.get("compacted") if isinstance(meta.get("compacted"), dict) else {}
+    meta["frame_format"] = "png"
+    meta["compacted"] = {"frames": int(prev.get("frames", 0)) + n,
+                         "bytes_before": int(prev.get("bytes_before", 0)) + before,
+                         "bytes_after": int(prev.get("bytes_after", 0)) + after,
+                         "when": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+    _write_atomic(rec / "meta.json", json.dumps(meta, indent=2, default=str).encode("utf-8"))
+    out.update(done=True, frames=meta["compacted"]["frames"], bytes_before=meta["compacted"]["bytes_before"],
+               bytes_after=meta["compacted"]["bytes_after"])
+    return out
+
+
+class RecordingCompactor:
+    """Compacts the app's uncompressed recordings (:func:`compact_recording`) in thread ``ohs-compact`` while the app
+    has nothing else to do.
+
+    ``find()`` lists the recordings to look at (e.g. ``lambda: find_uncompressed(projects_dir)``); ``idle()`` says
+    whether the app is idle (no scan recording, no job queued or running). It is asked before every frame, so a
+    scan or a job that starts stops the work within one frame; the work goes on at the next idle moment (every
+    ``poll_s`` seconds, or at :meth:`kick`). Logs a line when a recording's compaction starts and when it ends,
+    with the GB saved. ``with compactor.paused():`` holds the work off while something else changes a recording (it
+    waits for the frame in hand, at most a moment)."""
+
+    def __init__(self, find: Callable[[], Iterable[Path]], idle: Callable[[], bool], *, poll_s: float = 30.0,
+                 workers: int = COMPACT_WORKERS) -> None:
+        self._find, self._idle = find, idle
+        self.poll_s = float(poll_s)
+        self.workers = max(1, min(int(workers), COMPACT_WORKERS))
+        self._stop = threading.Event()
+        self._wake = threading.Event()
+        self._holds = 0  # paused() calls in progress
+        self._holds_lock = threading.Lock()
+        self._work = threading.Lock()  # held while a recording is being compacted
+        self._thread: threading.Thread | None = None
+        self.current: Path | None = None  # the recording being compacted now
+        self.results: list[dict] = []  # each finished or interrupted run, newest last (the last 50)
+
+    def start(self) -> "RecordingCompactor":
+        if self._thread is None:
+            self._thread = threading.Thread(target=self._run, name="ohs-compact", daemon=True)
+            self._thread.start()
+        return self
+
+    def kick(self) -> None:
+        """Look for work now (e.g. when a scan or a job ended)."""
+        self._wake.set()
+
+    def close(self, timeout: float = 10.0) -> None:
+        self._stop.set()
+        self._wake.set()
+        if self._thread is not None:
+            self._thread.join(timeout)
+
+    @contextlib.contextmanager
+    def paused(self) -> Iterator[None]:
+        """No compaction inside this block: it starts once the work in hand stopped (within a frame)."""
+        with self._holds_lock:
+            self._holds += 1
+        try:
+            with self._work:
+                yield
+        finally:
+            with self._holds_lock:
+                self._holds -= 1
+        self._wake.set()
+
+    def _idle_now(self) -> bool:
+        if self._stop.is_set() or self._holds:
+            return False
+        try:
+            return bool(self._idle())
+        except Exception:  # noqa: BLE001
+            log.exception("compaction: could not tell whether the app is idle")
+            return False
+
+    def _run(self) -> None:
+        _lower_priority()
+        while not self._stop.is_set():
+            self._wake.wait(self.poll_s)
+            self._wake.clear()
+            if not self._idle_now():
+                continue
+            try:
+                recs = list(self._find())
+            except Exception:  # noqa: BLE001
+                log.exception("compaction: could not list the recordings")
+                continue
+            for rec in recs:
+                if not self._idle_now():
+                    break
+                try:
+                    self._one(Path(rec))
+                except Exception:  # noqa: BLE001  (the recording stays as it is; tried again later)
+                    log.exception("compacting the recording %s failed", rec)
+                finally:
+                    self.current = None
+
+    def _one(self, rec: Path) -> None:
+        if not needs_compaction(rec):
+            return
+        self.current = rec
+        try:
+            n_pgm = sum(1 for e in os.scandir(rec / "frames") if e.name.lower().endswith(".pgm"))
+        except OSError:
+            n_pgm = 0
+        log.info("compacting the recording %s (%d uncompressed frame files) while the app is idle", rec, n_pgm)
+        with self._work:
+            res = compact_recording(rec, should_stop=lambda: not self._idle_now(), workers=self.workers)
+        self.results = (self.results + [res])[-50:]
+        if res["done"]:
+            saved = (res["bytes_before"] - res["bytes_after"]) / 1e9
+            log.info("recording %s compacted: %d frames, %.2f GB saved (%.2f GB -> %.2f GB)", rec, res["frames"],
+                     saved, res["bytes_before"] / 1e9, res["bytes_after"] / 1e9)
+        elif res["stopped"]:
+            log.info("compacting the recording %s paused (the app is busy); it goes on later", rec)
+        elif res["error"]:
+            log.warning("compacting the recording %s: %s; tried again later", rec, res["error"])

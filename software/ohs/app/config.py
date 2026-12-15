@@ -184,6 +184,13 @@ MIN_WAITING_SECONDS = 1.0
 
 
 @dataclass
+class RecordingConfig:
+    """How the app records a scan (ENGINE_PLAN X4q): uncompressed frame files while scanning, compacted later."""
+
+    uncompressed_while_scanning: bool = True
+
+
+@dataclass
 class ProcessConfig:
     voxel_mm: float | None = None  # None = pipeline default for the resolution (1 mm at 1280x800)
     frame_step: int = 1
@@ -318,6 +325,7 @@ class Config:
     pico: PicoParams = field(default_factory=PicoParams)
     emitters: EmitterConfig = field(default_factory=EmitterConfig)
     live: LiveConfig = field(default_factory=LiveConfig)
+    recording: RecordingConfig = field(default_factory=RecordingConfig)
     process: ProcessConfig = field(default_factory=ProcessConfig)
     board: BoardConfig = field(default_factory=BoardConfig)
     markers: MarkersConfig = field(default_factory=MarkersConfig)
@@ -537,6 +545,7 @@ _SECTION_DOCS = {
         "stereo / lasers / imu / check: the matching `ohs calibrate` step. Add your own profiles here."
     ),
     "live": "Live (preview-quality) processing during `ohs scan`. The recording is always at full resolution.",
+    "recording": "How OpenHandScan Studio records a scan's frames.",
     "process": "Offline processing of the final mesh (`ohs process`, `ohs scan --process`, the app's Make mesh).",
     "board": "ChArUco calibration board. `ohs printables` prints it; it must match the printed board.",
     "markers": "AprilTag stickers (tag36h11) for marker mode.",
@@ -631,6 +640,13 @@ _KEY_DOCS = {
         "1024 = 1 GB, at least 64). Past it the recording stops and keeps every frame written so far."
     ),
     "live.max_waiting_seconds": "The same in seconds of frames waiting to be written (at least 1).",
+    "recording.uncompressed_while_scanning": (
+        "true: a scan's frames are written uncompressed while it runs (the PNG compression would take\n"
+        "processor time from the live tracking; about 120 MB a second, 2.7 times the PNG files), and\n"
+        "turned into PNG files, the same pixels, when the app is idle. A drive with less than about\n"
+        "84 GB free at the start (10 minutes uncompressed and a margin) records PNG files as before.\n"
+        "false: PNG files while scanning, as before."
+    ),
     "process.voxel_mm": (
         "Voxel size of the final model (mm); `ohs process --voxel` overrides it. Leave it out (\"auto\")\n"
         "for 1 mm at 1280x800 (coarser for smaller images). Smaller is finer, slower and needs more RAM."
