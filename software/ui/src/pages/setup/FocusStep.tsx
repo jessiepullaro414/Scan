@@ -4,7 +4,11 @@
  * turn, and a tone whose pitch rises as the line gets thinner (turning the lens while listening, not looking).
  *
  * A hand crossing the beam reads "Line hidden", never an error. There is no pass/fail width. Every way out of the
- * running screen ends the step (cancel), so no laser stays lit: leaving the page, closing the window, Finish.
+ * running screen ends the step (cancel), so no laser stays lit: leaving the page, closing the window, Stop. A stop is
+ * sent whatever else is in flight and tried again when it fails (lib/focusStop). The laser lit is the session's (the
+ * engine's answer to a pick or Next); a live reading counts only for that laser and only since it was lit.
+ * The screen never says by itself that the lasers are off: it shows the engine's ending notice, which says so only
+ * when the control board confirmed it.
  * The engine's own notice says how the step ended and whether the board confirmed the lasers are off.
  */
 import { ArrowRight, Check, Crosshair, Play, RotateCcw, SkipForward, Square, TriangleExclamationPoint, Volume2, VolumeX, Zap } from "lucide-react";
@@ -19,7 +23,9 @@ import { navigate, paths } from "../../lib/router";
 import { STEP_META } from "../../lib/setup";
 import { playFocusTone, unlockAudio } from "../../lib/sound";
 import { cn, storage, useHotkeys } from "../../lib/util";
+import { endingNotice } from "../../lib/focusStop";
 import { isSessionActive, useCalib } from "../../store/calib";
+import { useConnection } from "../../store/connection";
 import { useDevice } from "../../store/device";
 import { isLive, useSession } from "../../store/session";
 import { useSetup } from "../../store/setup";
@@ -41,16 +47,27 @@ const AFTER = [
 
 const TONE_KEY = "ohs.focusTone";
 
-/** Set while the running screen is mounted; a cleanup cancels only if no new mount took over (React's dev remount). */
+/** Set while the running screen is mounted; a cleanup stops only if no new mount took over (React's dev remount). */
 let mounts = 0;
-/** Each laser's direction once a reading said it ("horizontal": a level line), for the session `seenFor`. */
-const seen: { seenFor: string | null; families: Record<string, string> } = { seenFor: null, families: {} };
+/** Set while the Focus page is mounted: a start answered after the page was left is stopped at once. */
+let pageMounts = 0;
+/** Each laser's direction once a reading said it ("horizontal": a level line), and when this window first saw the
+ * session `seenFor` (the ending notice is looked for from then on). */
+const seen: { seenFor: string | null; since: number; families: Record<string, string> } = { seenFor: null, since: 0, families: {} };
 function familiesOf(id: string | null | undefined): Record<string, string> {
   if (seen.seenFor !== (id ?? null)) {
     seen.seenFor = id ?? null;
+    seen.since = Date.now();
     seen.families = {};
   }
   return seen.families;
+}
+
+/** Start focusing; when the answer comes after the page was left, stop it again (no laser lit without its screen). */
+async function startFocusing(): Promise<void> {
+  unlockAudio();
+  const ok = await useCalib.getState().start("focus");
+  if (ok && pageMounts === 0) void useCalib.getState().focusStop();
 }
 
 // ------------------------------------------------------------------ before it starts
@@ -60,7 +77,6 @@ function Intro({ other }: { other: CalibSession | null }) {
   const startError = useCalib((s) => (s.startError?.kind === "focus" ? s.startError.err : null));
   const clearError = useCalib((s) => s.clearStartError);
   const action = useCalib((s) => s.action);
-  const start = useCalib((s) => s.start);
   const scanning = useSession((s) => isLive(s.session));
   const connected = !!device?.connected;
   const replay = device?.source === "replay";
@@ -131,7 +147,7 @@ function Intro({ other }: { other: CalibSession | null }) {
             The width never changes here. Try the step on the real scanner.
           </Callout>
         ) : null}
-        {startError ? <ErrorCallout title="Couldn't start focusing" err={startError} here="focus" onRetry={() => void start("focus")} onDismiss={clearError} /> : null}
+        {startError ? <ErrorCallout title="Couldn't start focusing" err={startError} here="focus" onRetry={() => void startFocusing()} onDismiss={clearError} /> : null}
       </div>
 
       <div className="mt-5 flex flex-wrap items-center gap-3 rounded-xl border border-line bg-surface p-5 shadow-sm">
@@ -141,10 +157,7 @@ function Intro({ other }: { other: CalibSession | null }) {
           icon={Play}
           loading={action === "start"}
           disabled={blocked}
-          onClick={() => {
-            unlockAudio();
-            void start("focus");
-          }}
+          onClick={() => void startFocusing()}
         >
           Start focusing
         </Button>
@@ -213,39 +226,40 @@ function FocusScreen({ onEndedEarly }: { onEndedEarly: (lasers: FocusLaserSummar
   const action = useCalib((s) => s.action);
   const focusLaser = useCalib((s) => s.focusLaser);
   const focusNext = useCalib((s) => s.focusNext);
-  const cancel = useCalib((s) => s.cancel);
+  const focusStop = useCalib((s) => s.focusStop);
+  const stopping = useCalib((s) => s.focusStopping);
   const [tone, setTone] = useToneSetting();
-  // The last reading per laser (a picture that was not measured carries none: the last one stays) and each laser's
-  // direction once a reading said it.
-  const lastReading = useRef<Record<string, FocusReading>>({});
   const families = familiesOf(session?.id);
   const [, bump] = useState(0);
 
-  const lasers: FocusLaserSummary[] = focusLive?.lasers ?? session?.focus?.lasers ?? [];
-  const current = focusLive?.laser ?? session?.focus?.laser ?? null;
+  // The laser lit is the session's: the engine's answer to a pick or Next. A live message about another laser (sent
+  // before the switch) is not this laser's.
+  const current = session?.focus?.laser ?? null;
+  const liveHere = !!focusLive && !!current && focusLive.laser === current;
+  const lasers: FocusLaserSummary[] = (liveHere ? focusLive?.lasers : null) ?? session?.focus?.lasers ?? [];
   const index = Math.max(0, lasers.findIndex((l) => l.name === current));
   const summary = lasers.find((l) => l.name === current) ?? null;
-  const reading = current ? (lastReading.current[current] ?? null) : null;
-  const look = readingLook(reading);
   const last = isLastLaser(lasers, current);
 
-  // Each live message: keep its reading, and sound the tone for a width.
+  // This visit of the lit laser: its last reading (a picture that was not measured carries none: the last one stays)
+  // and its last width read. Lighting a laser starts a new visit, so nothing of an earlier one shows.
+  const visit = useRef<{ laser: string | null; reading: FocusReading | null; width: number | null }>({ laser: current, reading: null, width: null });
+  if (visit.current.laser !== current) visit.current = { laser: current, reading: null, width: null };
+  const reading = visit.current.reading;
+  const look = readingLook(reading);
+
+  // Each live message for the lit laser: keep its reading, and sound the tone for a width.
   useEffect(() => {
     const r = focusLive?.reading;
     const name = focusLive?.laser;
-    if (!r || !name) return;
-    lastReading.current[name] = r;
+    const lit = useCalib.getState().session?.focus?.laser ?? null;
+    if (!r || !name || name !== lit || visit.current.laser !== lit) return;
+    visit.current.reading = r;
+    if (r.found && r.width_px !== null) visit.current.width = r.width_px;
     if (r.family) familiesOf(useCalib.getState().session?.id)[name] = r.family;
     bump((n) => n + 1);
     if (tone && r.found && r.width_px !== null && !r.flooded) playFocusTone(toneHz(r.width_px));
   }, [liveT]);
-
-  // A new laser was lit: its old reading is stale until a new one comes.
-  const prevLaser = useRef(current);
-  useEffect(() => {
-    if (prevLaser.current !== current && current) delete lastReading.current[current];
-    prevLaser.current = current;
-  }, [current]);
 
   // Every way out ends the step: leaving the page (unless React mounts it again at once), or closing the window.
   useEffect(() => {
@@ -258,14 +272,14 @@ function FocusScreen({ onEndedEarly }: { onEndedEarly: (lasers: FocusLaserSummar
       window.removeEventListener("pagehide", onHide);
       const mine = --mounts;
       setTimeout(() => {
-        if (mounts === 0 && mine === 0 && useCalib.getState().session?.state === "focusing") void useCalib.getState().cancel();
+        if (mounts === 0 && mine === 0 && useCalib.getState().session?.state === "focusing") void useCalib.getState().focusStop();
       }, 0);
     };
   }, []);
 
   const finishNow = async () => {
     const snap = lasers;
-    if (await cancel()) onEndedEarly(snap);
+    if (await focusStop()) onEndedEarly(snap);
   };
   const next = () => {
     unlockAudio();
@@ -276,6 +290,7 @@ function FocusScreen({ onEndedEarly }: { onEndedEarly: (lasers: FocusLaserSummar
 
   const family = current ? (families[current] ?? reading?.family ?? null) : null;
   const width = reading && reading.found ? reading.width_px : null;
+  const shownWidth = width ?? visit.current.width; // a hidden line keeps the last width of this visit, dimmed
   const best = summary?.best_px ?? reading?.best_px ?? null;
 
   return (
@@ -306,7 +321,7 @@ function FocusScreen({ onEndedEarly }: { onEndedEarly: (lasers: FocusLaserSummar
             <div className="mt-4 rounded-xl border border-line bg-surface p-4" aria-live="polite">
               <div className="text-xs font-medium text-subtle">Width now</div>
               <div className={cn("flex items-baseline gap-2 font-mono tnum", look.kind === "width" ? "text-fg" : "text-subtle")}>
-                <span className="text-7xl font-semibold leading-none tracking-tight">{fmtWidth(width ?? summary?.last_px ?? null)}</span>
+                <span className="text-7xl font-semibold leading-none tracking-tight">{fmtWidth(shownWidth)}</span>
                 <span className="text-lg">px</span>
               </div>
               <div className="mt-2 flex items-baseline gap-4 text-sm text-muted">
@@ -371,7 +386,7 @@ function FocusScreen({ onEndedEarly }: { onEndedEarly: (lasers: FocusLaserSummar
             <Button variant="primary" size="lg" className="w-full" icon={last ? Check : SkipForward} loading={action === "focus_next"} onClick={next}>
               {last ? "Finish" : "Next laser"}
             </Button>
-            <Button variant="ghost" className="w-full" icon={Square} loading={action === "cancel"} onClick={() => void finishNow()}>
+            <Button variant="ghost" className="w-full" icon={Square} loading={stopping} onClick={() => void finishNow()}>
               Stop: every laser off
             </Button>
             <p className="text-center text-xs text-subtle">The trigger does the same as Next laser. Enter: next, Esc: stop.</p>
@@ -383,18 +398,44 @@ function FocusScreen({ onEndedEarly }: { onEndedEarly: (lasers: FocusLaserSummar
 }
 
 // ------------------------------------------------------------------ after
+/** The engine's ending notice, as it said it: "The lasers are off." only when the control board confirmed it. */
+function OffNotice() {
+  const logs = useConnection((s) => s.logs);
+  const notice = endingNotice(logs, seen.since);
+  if (!notice)
+    return (
+      <Callout tone="neutral" icon={Zap} title="Check that the lasers are off" className="mb-5">
+        The scanner's word on it has not reached this window yet. If a laser still shines, unplug the scanner's USB cable.
+      </Callout>
+    );
+  return notice.confirmed ? (
+    <Callout tone="ok" icon={Check} title="The scanner confirmed the lasers are off" className="mb-5">
+      {sentence(notice.text)}
+    </Callout>
+  ) : (
+    <Callout tone="danger" icon={TriangleExclamationPoint} title="The lasers may still be on" className="mb-5">
+      {sentence(notice.text)}
+    </Callout>
+  );
+}
+
 function Done({ lasers, families, stopped }: { lasers: FocusLaserSummary[]; families: Record<string, string>; stopped: boolean }) {
-  const cancel = useCalib((s) => s.cancel);
-  const start = useCalib((s) => s.start);
+  const focusStop = useCalib((s) => s.focusStop);
   const action = useCalib((s) => s.action);
+  const stopping = useCalib((s) => s.focusStopping);
   // An ended session is only kept for this summary: clear it on the way out.
   const close = async () => {
     const st = useCalib.getState().session?.state;
-    if (st === "finished" || st === "stopped") await cancel();
+    if (st === "finished" || st === "stopped") await focusStop();
   };
   return (
     <StepPage>
-      <StepHeader page="focus" title={stopped ? "Focusing stopped" : "The lasers are focused"} why={stopped ? "Every laser is switched off. What was reached so far is below." : "Every laser is switched off."} />
+      <StepHeader
+        page="focus"
+        title={stopped ? "Focusing stopped" : "Focusing is over"}
+        why={stopped ? "What was reached so far is below." : "Each laser's first and best width is below."}
+      />
+      <OffNotice />
       <div className="rounded-xl border border-line bg-surface shadow-sm">
         <table className="w-full text-sm">
           <thead>
@@ -451,11 +492,11 @@ function Done({ lasers, families, stopped }: { lasers: FocusLaserSummary[]; fami
         <Button
           variant="secondary"
           icon={RotateCcw}
-          loading={action === "start" || action === "cancel"}
+          loading={action === "start" || stopping}
           onClick={async () => {
             unlockAudio();
             await close();
-            await start("focus");
+            await startFocusing();
           }}
         >
           Focus again
@@ -477,6 +518,13 @@ export function FocusStep() {
   useEffect(() => {
     if (mine && st === "focusing") setEarly(null);
   }, [mine, st]);
+
+  useEffect(() => {
+    pageMounts++;
+    return () => {
+      pageMounts--;
+    };
+  }, []);
 
   if (!loaded) {
     return (

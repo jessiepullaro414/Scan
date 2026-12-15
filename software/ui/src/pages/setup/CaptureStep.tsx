@@ -133,17 +133,21 @@ function OtherSession({ other, kind }: { other: CalibSession; kind: CalibKind })
   const action = useCalib((s) => s.action);
   const [confirm, setConfirm] = useState(false);
   const ok = other.kind ?? "stereo";
+  const focusing = ok === "focus"; // laser focusing: stopping it loses nothing (every laser off)
+  const focusStop = useCalib((s) => s.focusStop);
   const result = other.state === "result";
   // A result that can't be saved (a check) is just closed: nothing is lost.
   const closable = result && !!other.result && !other.result.can_save;
   const name = lcFirst(STEP_META[ok].title);
-  const title = closable
+  const title = focusing
+    ? "Laser focusing is running"
+    : closable
     ? `The ${name} result is still open`
     : result
       ? `Your ${name} result isn't saved yet`
       : `The ${name} calibration is in progress`;
   const switchOver = async () => {
-    if (!(await cancel())) return false; // U6: the dialog stays open when the session could not end
+    if (!(await (focusing ? focusStop() : cancel()))) return false; // U6: the dialog stays open when the session could not end
     await start(kind); // a refused start shows on the step itself
   };
   return (
@@ -155,20 +159,22 @@ function OtherSession({ other, kind }: { other: CalibSession; kind: CalibKind })
       actions={
         <>
           <Button size="sm" variant={closable ? "secondary" : "primary"} onClick={() => navigate(paths.setup(ok))}>
-            {result ? "Review it" : `Continue ${STEP_META[ok].title}`}
+            {result ? "Review it" : focusing ? "Open it" : `Continue ${STEP_META[ok].title}`}
           </Button>
           <Button
             size="sm"
             variant={closable ? "primary" : "ghost"}
             loading={action === "cancel" || action === "start"}
-            onClick={() => (closable ? void switchOver() : setConfirm(true))}
+            onClick={() => (closable || focusing ? void switchOver() : setConfirm(true))}
           >
-            {closable ? `Close it and start ${STEP_META[kind].title}` : `Discard it and start ${STEP_META[kind].title}`}
+            {focusing ? `Stop it and start ${STEP_META[kind].title}` : closable ? `Close it and start ${STEP_META[kind].title}` : `Discard it and start ${STEP_META[kind].title}`}
           </Button>
         </>
       }
     >
-      {closable
+      {focusing
+        ? "One step runs at a time. Stopping it switches every laser off; the focus you set stays."
+        : closable
         ? "One calibration runs at a time. Closing it loses nothing: its verdict is kept in Setup."
         : result
           ? "Save it or discard it first: one calibration runs at a time."

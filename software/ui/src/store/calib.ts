@@ -10,6 +10,7 @@
 import { create } from "zustand";
 import { ApiError, api, sentence } from "../api/http";
 import type { CalibLive, CalibSession, CalibSessionKind, CalibView, PreviewHeader, SaveReply } from "../api/types";
+import { stopFocusing } from "../lib/focusStop";
 import { isActive, useJobs } from "./jobs";
 import type { PreviewFrame } from "./live";
 import { useSetup } from "./setup";
@@ -76,6 +77,11 @@ type CalibStore = {
   focusLaser: (name: string) => Promise<void>;
   /** Laser focusing: this laser is done, the next one is lit (after the last one the step ends). */
   focusNext: () => Promise<void>;
+  /** Laser focusing: stop it (every laser off). Sent whatever else is in flight, tried again when it fails; a reply
+   * of a Next, a laser pick or a start that comes back after it is ignored. */
+  focusStop: () => Promise<boolean>;
+  /** True while a focusing stop is being sent. */
+  focusStopping: boolean;
 };
 
 const asApiError = (e: unknown, path: string) =>
@@ -95,6 +101,8 @@ function retire(camera: CalibCamera, url: string) {
 
 /** Set while this window cancels, so the "session ended" notice is only for outside causes. */
 let cancelling = false;
+/** Counts focusing stops: a laser pick, Next or start reply from before the latest stop is not applied. */
+let focusStops = 0;
 
 export const useCalib = create<CalibStore>((set, get) => {
   const run = async <T>(action: CalibAction, fn: () => Promise<T>, failTitle: string | null): Promise<T | null> => {
@@ -121,6 +129,7 @@ export const useCalib = create<CalibStore>((set, get) => {
     action: null,
     startError: null,
     refusal: null,
+    focusStopping: false,
     captureSeq: 0,
     lastCapture: null,
 
@@ -179,9 +188,15 @@ export const useCalib = create<CalibStore>((set, get) => {
     start: async (kind) => {
       if (get().action) return false;
       set({ action: "start", startError: null });
+      const stops = focusStops;
       try {
         const s = await api.calibStart(kind);
         set({ action: null });
+        if (kind === "focus" && stops !== focusStops) {
+          // Stopped while the start was on its way: the stop may have reached the engine first, so stop once more.
+          void get().focusStop();
+          return false;
+        }
         get().applySession(s);
         return true;
       } catch (e) {
@@ -305,13 +320,34 @@ export const useCalib = create<CalibStore>((set, get) => {
     },
 
     focusLaser: async (name) => {
+      const stops = focusStops;
       const s = await run("focus_laser", () => api.calibFocusLaser(name), "Couldn't switch to that laser");
-      if (s) get().applySession(s);
+      if (s && stops === focusStops) get().applySession(s);
     },
 
     focusNext: async () => {
+      const stops = focusStops;
       const s = await run("focus_next", api.calibFocusNext, "Couldn't go to the next laser");
-      if (s) get().applySession(s);
+      if (s && stops === focusStops) get().applySession(s);
+    },
+
+    focusStop: async () => {
+      focusStops++;
+      cancelling = true;
+      set({ focusStopping: true });
+      try {
+        const s = await stopFocusing({ send: api.calibCancel });
+        if (s) get().applySession(s);
+        else
+          toast.error("Couldn't stop laser focusing", {
+            detail: "The app could not reach the engine to switch the lasers off.",
+            hint: "Unplug the scanner's USB cable to be sure the lasers are off.",
+          });
+        return !!s;
+      } finally {
+        cancelling = false;
+        set({ focusStopping: false });
+      }
     },
   };
 });
