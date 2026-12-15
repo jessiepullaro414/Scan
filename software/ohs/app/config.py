@@ -175,6 +175,8 @@ class LiveConfig:
     # ENGINE_PLAN R2-8: the recorder's budget of frames waiting for the disk (ohs.app.live.RECORD_MAX_BYTES / _SECONDS)
     max_waiting_mb: int = 1024
     max_waiting_seconds: float = 20.0
+    # ENGINE_PLAN X4q-4b (2026-12-15): the live mesh snapshot is made in a worker process (ohs.server.mesh_worker)
+    mesh_worker: bool = True
 
 
 #: the smallest recorder budget the settings allow (``[live] max_waiting_mb`` / ``max_waiting_seconds``): 64 MB is
@@ -640,6 +642,11 @@ _KEY_DOCS = {
         "1024 = 1 GB, at least 64). Past it the recording stops and keeps every frame written so far."
     ),
     "live.max_waiting_seconds": "The same in seconds of frames waiting to be written (at least 1).",
+    "live.mesh_worker": (
+        "true: the live mesh shown while scanning is made in a second process, so making it does not\n"
+        "stop the tracking and the camera (the same mesh; about 220 MB more memory while scanning).\n"
+        "false: made in the app's own process, as before 2026-12-15."
+    ),
     "recording.uncompressed_while_scanning": (
         "true: a scan's frames are written uncompressed while it runs (the PNG compression would take\n"
         "processor time from the live tracking; about 120 MB a second, 2.7 times the PNG files), and\n"

@@ -26,7 +26,12 @@ or has just relocalised (``MESH_SETTLE_FRAMES``). Open3D's extraction holds Pyth
 whole run (every thread of the app stops, the camera's included), so a snapshot also waits until
 the scanner is nearly still (``MESH_STILL_MM`` / ``MESH_STILL_DEG`` of motion expected during one,
 from the tracker's last step), but at most ``MESH_MAX_WAIT_S`` after the last one (or its duty
-period plus ``MESH_STILL_LOOK_S``, if longer). The live stats
+period plus ``MESH_STILL_LOOK_S``, if longer). With ``[live] mesh_worker`` (default on, X4q-4b) the
+processing thread only copies the grid's blocks (:func:`ohs.server.mesh_worker.copy_grid`, ~20 ms at the
+owner's scan size, Python's lock held a few ms of it) and a worker process started with the recording
+extracts the mesh (the same mesh, up to order); the duty limit and the still-moment rule then go by the
+copy's time. Until the worker is ready, and for the rest of the scan once it fails, snapshots are
+made in place as above. The live stats
 (and the recording's ``live_stats``) count the snapshots, those put off, and the longest wait.
 
 **Live laser points** are looked for on one processed frame in ``LIVE_LASER_EVERY`` (the
@@ -74,6 +79,7 @@ from typing import Any, Callable
 import numpy as np
 
 from ohs.server.imaging import PreviewPublisher, ViewTools, central_distance, encode_jpeg, left_view
+from ohs.server.mesh_worker import copyable
 from ohs.server.meshing import CoverageGrid, decimate, dilate_on_mesh, quality_colors
 from ohs.server.protocol import ApiError, ghost_message, mesh_message, pose_message
 from ohs.server.util import LatestWorker, RateMeter, join_thread, safe_call
@@ -101,6 +107,11 @@ MESH_MAX_WAIT_S = 5.0
 #: 2026-12-15 (X4q-4a review): a slow snapshot's duty period (ex / MESH_DUTY: 6 s at 0.6 s) may outlast
 #: MESH_MAX_WAIT_S: the snapshot then still waits up to this long past its duty period for a still moment
 MESH_STILL_LOOK_S = 2.0
+#: 2026-12-15 (X4q-4b): a mesh worker (ohs.server.mesh_worker) that has not answered this long (or 8 times its last
+#: round trip, if longer: the grid grows, the computer may be loaded) is killed and the scan's snapshots are made in
+#: place from then on (20000 blocks, far past the owner's scan, take 2.2 s in the worker). While the worker makes a
+#: snapshot, no other is taken, in place neither: the next one is due once this one is shown
+MESH_WORKER_TIMEOUT_S = 20.0
 #: 2026-12-15 (X4q): the live laser lines are looked for on one processed frame in this many (was every frame, ~11 %
 #: of the live rate with four lasers). The live points only feed the laser count and the preview overlay; Make mesh
 #: finds them again from the recording, which keeps every frame
@@ -291,6 +302,14 @@ class ScanSession:
         self._previews = PreviewPublisher(hub, self.depth_range)
         self._preview_worker: LatestWorker | None = None
         self._mesh_worker: LatestWorker | None = None
+        # the worker process the mesh snapshots are made in ([live] mesh_worker; ohs.server.mesh_worker): started with
+        # the recording, stopped with the scan; None: off, or not started
+        self._use_mesh_process = bool(getattr(cfg.live, "mesh_worker", True))
+        self._mesh_copyable = False  # the pipeline's reconstruction can be copied for the worker (set by ohs-scan)
+        self._mesh_remote: Any = None
+        self._remote_busy = False  # a copy is with the mesh thread / the worker: no second copy meanwhile
+        self._mesh_force_next = False  # a forced snapshot (rewind) that the worker did not make: made at once in place
+        self._model_counts = {"vertices": 0, "triangles": 0}  # of the last snapshot shown (set by either thread)
         # recording bookkeeping
         self.n_recorded = 0
         self._t_first_rec: float | None = None
@@ -381,6 +400,7 @@ class ScanSession:
         s["dropped_frames"] = int(self._slot.dropped)
         s["camera_skipped"] = int(self.camera_skipped)
         s["gpu_fallback"] = self._gpu_fallback
+        s["model"] = dict(self._model_counts)  # the last snapshot shown (also while paused, and after a rewind)
         s.update(self._mesh_counts())
         return s
 
@@ -423,6 +443,12 @@ class ScanSession:
 
         self._preview_worker = LatestWorker("ohs-scan-preview", self._encode_preview)
         self._mesh_worker = LatestWorker("ohs-scan-mesh", self._encode_mesh)
+        # starts in the background (~1.5 s); until it is ready snapshots are made in place. Not for a reconstruction
+        # it could never copy (on a graphics card)
+        if self._use_mesh_process and self._mesh_copyable:
+            from ohs.server.mesh_worker import MeshWorker
+
+            self._mesh_remote = safe_call("starting the live mesh worker", MeshWorker)
         safe_call("switching the emitters on", self._emitters_on)
         if self._has_emitters:
             time.sleep(0.08)  # let the exposure in flight finish before the first recorded frame
@@ -456,6 +482,7 @@ class ScanSession:
     def _abort_start(self) -> None:
         self._stop_evt.set()
         join_thread(self._thread, 15.0)
+        self._close_mesh_remote()  # first: the mesh thread may be waiting for it
         for w in (self._preview_worker, self._mesh_worker):
             if w is not None:
                 w.close()
@@ -528,6 +555,7 @@ class ScanSession:
         safe_call("switching the emitters off", self._emitters_off)
         self._stop_evt.set()
         join_thread(self._thread, 20.0)
+        self._close_mesh_remote()  # first: the mesh thread may be waiting for it (a busy worker is terminated)
         for w in (self._preview_worker, self._mesh_worker):
             if w is not None:
                 w.close(timeout=5.0)
@@ -558,6 +586,12 @@ class ScanSession:
             self._summary = summary
         log.info("scan %s stopped: %d frames, %.1f s", self.scan_id, summary["n_frames"], summary["duration_s"])
         return dict(summary)
+
+    def _close_mesh_remote(self) -> None:
+        """Stop the mesh worker process (stop, a failed start): asked to end, then terminated. Idempotent."""
+        w, self._mesh_remote = self._mesh_remote, None
+        if w is not None:
+            safe_call("stopping the live mesh worker", w.close)
 
     def _write_thumbnail(self) -> str | None:
         last = self._last_left
@@ -647,6 +681,7 @@ class ScanSession:
             self._start_error = e
             self._ready.set()
             return
+        self._mesh_copyable = copyable(getattr(pipe, "markerless", None))
         self._ready.set()
         try:
             self._loop(pipe, tools)
@@ -785,7 +820,7 @@ class ScanSession:
             "distance_mm": central_distance(res.depth),
             "laser_points": int(self._laser_total),
             "laser_points_frame": n_laser if lasers or not ok else self._laser_frame,
-            "model": self._stats.get("model", {"vertices": 0, "triangles": 0}),
+            "model": dict(self._model_counts),  # the last snapshot shown (set where it was made: here or the mesh thread)
             "latency_ms": latency,
             "process_ms": round(float(res.timings_ms.get("total", 0.0)), 1),
         }
@@ -852,6 +887,9 @@ class ScanSession:
 
     def _maybe_mesh(self, pipe: Any, force: bool = False) -> None:
         now = time.monotonic()
+        if self._mesh_force_next:  # a rewind's snapshot that the worker did not make: now, in place
+            self._mesh_force_next = False
+            force = True
         if not force:
             if now - self._t_mesh < self._mesh_period:
                 return
@@ -862,6 +900,8 @@ class ScanSession:
                 return
             if self._mesh_hold > 0:  # lost, or just relocalised: the next frame must not wait for a snapshot
                 self._put_off_since = None
+                return
+            if self._remote_busy:  # the worker still makes the last one: no second copy (it would wait anyway)
                 return
             # the extraction holds Python's lock (every thread stops): only while the scanner is nearly still,
             # or once the last snapshot is old (MESH_MAX_WAIT_S, and never before a still moment was looked for)
@@ -875,7 +915,19 @@ class ScanSession:
         if self._mesh_worker is None:
             return
         t0 = time.perf_counter()
-        V, F, N = pipe.mesh(ordered=False)  # only drawn: Open3D's own order, without the sort's cost
+        remote = self._mesh_remote
+        copy = None
+        if remote is not None and remote.ready:
+            # X4q-4b: only the grid's blocks are copied here (a few ms of Python's lock); the worker process extracts
+            copy = remote.copy(getattr(pipe, "markerless", None))
+        if copy is not None:
+            V = F = N = None
+        else:  # in place (no worker, not ready yet, failed, or a model it cannot or should not copy)
+            remote = None
+            V, F, N = pipe.mesh(ordered=False)  # only drawn: Open3D's own order, without the sort's cost
+        snap = self._coverage.snapshot()  # also holds Python's lock (a sort of the coverage cells): counted
+        # what this snapshot cost the processing thread (the copy or the extraction, and the coverage): the duty limit
+        # and the still-moment rule go by it
         ex = time.perf_counter() - t0
         if self._put_off_since is not None:
             self.n_mesh_put_off += 1
@@ -887,14 +939,44 @@ class ScanSession:
         self._mesh_dirty = False
         self._mesh_period = max(MESH_PERIOD_S, ex / MESH_DUTY)
         self._mesh_seq += 1
-        self._stats = {**self._stats, "model": {"vertices": int(len(V)), "triangles": int(len(F))}}
+        if copy is None:
+            self._model_counts = {"vertices": int(len(V)), "triangles": int(len(F))}
         # the guide reads the kept frames on the mesh thread: the ring list as it is (appended to,
         # replaced by a rewind) and how many of its frames this snapshot has
         job = None if self._guide is None else (self._ring, len(self._ring), self._last_good)
-        self._mesh_worker.submit((self._mesh_seq, V, F, N, self._coverage.snapshot(), job))
+        remote_job = None
+        if copy is not None:
+            self._remote_busy = True
+            # the copy in a holder the mesh thread empties: freed when the worker has answered, not kept while the
+            # mesh is thinned and sent (nor by the mesh thread's last item when the next copy is made)
+            remote_job = (remote, [copy])
+            del copy
+        self._mesh_worker.submit((self._mesh_seq, V, F, N, snap, job, remote_job, force))
 
     def _encode_mesh(self, item: tuple) -> None:
-        seq, V, F, N, snap, job = item
+        # the mesh thread handles one item at a time, the newest: snapshots are shown in the order they were taken
+        seq, V, F, N, snap, job, remote_job, forced = item
+        if remote_job is not None:  # made in the worker process (X4q-4b)
+            remote, holder = remote_job
+            try:
+                copy = holder.pop()
+                mesh = remote.extract(copy, MESH_WORKER_TIMEOUT_S)
+                del copy
+            finally:
+                self._remote_busy = False
+            if mesh is None:
+                # not made (the worker failed, or the scan stops): the processing thread makes the next one in place,
+                # at once after a rewind (the client must not keep the mesh from before it)
+                if remote.failed:
+                    self._t_mesh = 0.0
+                if forced:
+                    self._mesh_force_next = True
+                self._mesh_dirty = True
+                return
+            V, F, N = mesh
+            self._model_counts = {"vertices": int(len(V)), "triangles": int(len(F))}
+        else:
+            self._remote_busy = False
         n_raw = int(len(F))
         V2, F2, N2, _ = decimate(V, F, N, None, MAX_TRIANGLES)
         if N2 is None or len(N2) != len(V2):

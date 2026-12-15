@@ -10524,6 +10524,29 @@ A background thread turns a recording's `.pgm` frames into PNG files (the same p
 
 **Not measured.** How long a real scan takes to compress on this PC (22 GB for the owner's three minutes), and whether the work is felt during a plain camera preview, which does not count as busy. Open: `paused()` has no time limit (an unplugged drive would block a delete), and every 30 s the idle app reads each scan's `meta.json`.
 
+## The preview mesh is made outside the app's process (FEATURE_PLAN X4q-4b, 2026-12-15)
+
+**Before.** A preview snapshot still stopped the tracker and the camera's thread for its whole run when it came (Open3D's extraction holds Python's lock): 111 ms median, 195 ms at most on the owner's scan.
+
+**Changed** (`ohs/server/session.py`, new `ohs/server/mesh_worker.py`, `[live] mesh_worker` in the settings, default on): the scan thread copies the reconstruction grid's blocks (18 to 22 ms at 2,500 blocks, the lock held 2 to 5 ms; 150 to 177 ms at 20,000) into shared memory and a small worker process kept for the scan extracts the mesh from the copy. The mesh is the same: same vertices and triangles as the in-place extraction on the same model (tested, also after the model grew and after a rewind). The worker starts with the scan (1.3 to 1.6 s, 220 MB), runs below normal priority, and ends with the scan, on Stop at once, or when the app goes away.
+
+**When it cannot.** A copy above 1 GiB, too little free memory (6 times the copy plus 2 GiB), a worker that died or did not answer (20 s, or 8 times its last round trip): the snapshot is made in place as before, a log line says why once a scan, and nothing of the model is dropped. A snapshot the person asked for (rewind, pause) that the worker could not make is made in place on the next pass.
+
+**The whole scan replayed** (192 s, graphics-card path; the PC was loaded by other test runs during both of today's late replays, so the frame rate is compared with the replay run under the same load, not with the 14.5 a second of the unloaded one):
+
+| | in place (unloaded PC) | in place (loaded PC) | worker (loaded PC) |
+|---|---|---|---|
+| snapshot, time the scan thread is held: median, max | 111 ms, 195 ms | 126 ms, 221 ms | 26.6 ms, 51 ms |
+| snapshots made | 50 | 45 | 97 |
+| stalls of the app over 20 ms, over 50 ms | 59, 40 | 52, 38 | 13, 4 |
+| frames handled a second | 14.5 | 12.13 | 12.62 |
+| depth, whole frame (median) | 23.2 ms, 60.4 ms | 32.0 ms, 72.8 ms | 30.0 ms, 68.8 ms |
+
+- Tests on a frozen copy, 20 files (the new `tests/test_server_mesh_worker.py` 27, session live load, capture, rewind, hints, live, settings, error words and the server's basics): 368 passed on each compute path; no driver timeout.
+- Two independent reads: the first asked for five mends (Stop must not wait for a busy worker, a memory guard, a failed snapshot must be made again, the copy freed at once, the coverage snapshot inside the measured time), all in; the second: good to commit.
+- Not covered: the packaged exe (a spawned child process, no console window) is not checked yet. Left: a cap on the adaptive time limit (one slow answer of 19 s would let the next wait 152 s), a test that the free-memory reading is plausible.
+- This replay also shows what X4q-3 is for: without the re-lock rule it re-locked wrong twice (55 mm for 0.7 s at 95 s; 93 mm from 159 s to the end).
+
 ## The live mesh snapshot froze the app; it now waits for a still moment (FEATURE_PLAN X4q-4a, 2026-12-15)
 
 **Found.** Open3D's mesh extraction holds Python's lock for its whole run: a heartbeat thread beside it stops for 44 of 44 ms, while integrating a frame stops it for 2 ms (`D:\OpenHandScan-work\scratch\x4q\t4\gil_probe.py`). Late in the owner's scan a snapshot took 144 to 165 ms, every 1.5 s. During it the tracker and the camera's thread stand still: the recording's 149 holes of 3, 6 or 9 camera frames come about every 1.5 s, and both wrong re-locks of the first replay follow a snapshot (143.6 ms before frame 57081, 164.9 ms before 59792).
