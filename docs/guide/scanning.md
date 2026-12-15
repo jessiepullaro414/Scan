@@ -109,7 +109,7 @@ At the top of the view, a chip shows **REC** with the time and the number of fra
 
 *A scan in progress with the simulator.*
 
-The view shows the model as it grows. It is a rough live preview at half resolution, only for feedback. The final mesh is made later from the full recording.
+The view shows the model as it grows. It is a rough live preview at half resolution, only for feedback. While you move, the model in the view is brought up to date every few seconds, and at once when you hold the scanner still for a moment: updating it stops the tracking for an instant, so the app waits for a moment when that costs nothing. The final mesh is made later from the full recording.
 
 - **Colours**: the model is yellow where few frames have seen it, and green where many have. Sweep over yellow areas again.
 - **The scanner**: drawn where it is now, with a line to the surface. The line and its dot are coloured by distance: green is good, amber is a little close or far, red is too close or too far.

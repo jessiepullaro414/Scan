@@ -224,8 +224,15 @@ def clock(monkeypatch):
     return c
 
 
-def _frame(s, pipe, ok: bool):
-    res = SimpleNamespace(track=TrackResult(np.eye(4), ok, dict(_OK if ok else _LOST)), depth=None, t=0.0,
+def _frame(s, pipe, ok: bool, x_mm: float = 0.0, z_deg: float = 0.0, dt: float = 0.1):
+    """One processed frame ``dt`` s of camera time after the last, at ``x_mm`` along x turned ``z_deg`` about z
+    (X4q-4a: frames 0.1 s apart; until then every frame had t = 0, which a still scanner also is)."""
+    s._test_t = getattr(s, "_test_t", 0.0) + dt
+    T = np.eye(4)
+    a = np.radians(z_deg)
+    T[:2, :2] = [[np.cos(a), -np.sin(a)], [np.sin(a), np.cos(a)]]
+    T[0, 3] = x_mm
+    res = SimpleNamespace(track=TrackResult(T, ok, dict(_OK if ok else _LOST)), depth=None, t=s._test_t,
                           laser_points={}, timings_ms={"total": 10.0}, left_r=None, lines=None)
     s._after(pipe, res, 0.0)
 
@@ -294,3 +301,252 @@ def test_a_rewind_still_shows_its_snapshot_at_once(tmp_path, clock):
     _frame(s, pipe, False)  # lost, as after a rewind
     s._maybe_mesh(pipe, force=True)
     assert pipe.n == 1
+
+
+# ---------------------------------------------------------------------------------------------- X4q-4a: when still
+def test_a_snapshot_is_put_off_while_the_scanner_moves_or_turns(tmp_path, clock):
+    """Open3D's extraction holds Python's lock for its whole run (144-165 ms late in the owner's scan): the camera and
+    the tracker stop meanwhile. A snapshot waits until the motion expected during one (the tracker's last step rate x
+    the last snapshot's time) is at most 2 mm and 0.5 degrees."""
+    s = _session(tmp_path, use_lasers=False, hub=_Hub(mesh=True))
+    pipe = _MeshPipe(clock, ex=0.144)
+    _frame(s, pipe, True)
+    t0 = clock.t
+    s._maybe_mesh(pipe)  # the first: nothing put off yet
+    assert pipe.n == 1
+    for x in (10.0, 20.0, 30.0):  # 100 mm/s: 14 mm during a snapshot
+        _frame(s, pipe, True, x_mm=x)
+    clock.t = t0 + 2.0  # due
+    s._maybe_mesh(pipe)
+    assert pipe.n == 1, "a snapshot while the scanner moves 100 mm/s"
+    for z in (1.0, 2.0, 3.0):  # standing, turning 10 deg/s: 1.4 deg during a snapshot
+        _frame(s, pipe, True, x_mm=30.0, z_deg=z)
+    clock.t = t0 + 2.5
+    s._maybe_mesh(pipe)
+    assert pipe.n == 1, "a snapshot while the scanner turns 10 deg/s"
+    for x in (30.1, 30.2):  # 1 mm/s and no turning: 0.14 mm during a snapshot
+        _frame(s, pipe, True, x_mm=x, z_deg=3.0)
+    clock.t = t0 + 3.0
+    s._maybe_mesh(pipe)
+    assert pipe.n == 2, "no snapshot while the scanner is nearly still"
+    st = s.live_stats()
+    assert st["mesh_snapshots"] == 2 and st["mesh_put_off"] == 1
+    assert st["mesh_put_off_max_s"] == pytest.approx(1.0)  # put off from t0 + 2.0 to t0 + 3.0
+    import ohs.server.session as session_mod
+
+    assert (session_mod.MESH_STILL_MM, session_mod.MESH_STILL_DEG) == (2.0, 0.5)
+
+
+def test_a_snapshot_is_not_put_off_for_ever(tmp_path, clock):
+    import ohs.server.session as session_mod
+
+    wait = getattr(session_mod, "MESH_MAX_WAIT_S", 5.0)
+    s = _session(tmp_path, use_lasers=False, hub=_Hub(mesh=True))
+    pipe = _MeshPipe(clock, ex=0.144)
+    _frame(s, pipe, True)
+    t0 = clock.t
+    s._maybe_mesh(pipe)
+    x = 0.0
+    for dt_wall in (2.0, wait - 0.1):  # moving 100 mm/s all along
+        x += 10.0
+        _frame(s, pipe, True, x_mm=x)
+        clock.t = t0 + dt_wall
+        s._maybe_mesh(pipe)
+        assert pipe.n == 1, f"a snapshot while moving, {dt_wall} s after the last"
+    x += 10.0
+    _frame(s, pipe, True, x_mm=x)
+    clock.t = t0 + wait
+    s._maybe_mesh(pipe)
+    assert pipe.n == 2, f"still no snapshot {wait} s after the last"
+    st = s.live_stats()
+    assert st["mesh_put_off"] == 1 and st["mesh_put_off_max_s"] == pytest.approx(wait - 2.0)
+    assert session_mod.MESH_MAX_WAIT_S == 5.0
+
+
+def test_not_even_the_longest_wait_takes_a_snapshot_while_lost(tmp_path, clock):
+    s = _session(tmp_path, use_lasers=False, hub=_Hub(mesh=True))
+    pipe = _MeshPipe(clock, ex=0.144)
+    _frame(s, pipe, True)
+    t0 = clock.t
+    s._maybe_mesh(pipe)
+    _frame(s, pipe, True, x_mm=10.0)
+    _frame(s, pipe, False)
+    clock.t = t0 + 60.0
+    s._maybe_mesh(pipe)
+    assert pipe.n == 1
+
+
+def test_the_snapshot_counts_go_into_the_recording(tmp_path, clock):
+    """meta.json live_stats: how many snapshots were taken, how many put off and the longest wait (a scan shows it)."""
+    s = _session(tmp_path, use_lasers=False, hub=_Hub(mesh=True))
+    pipe = _MeshPipe(clock, ex=0.144)
+    _frame(s, pipe, True)
+    t0 = clock.t
+    s._maybe_mesh(pipe)
+    _frame(s, pipe, True, x_mm=10.0)
+    _frame(s, pipe, True, x_mm=20.0)
+    clock.t = t0 + 2.0
+    s._maybe_mesh(pipe)  # put off
+    _frame(s, pipe, True, x_mm=20.0)
+    clock.t = t0 + 2.5
+    s._maybe_mesh(pipe)  # still: taken
+    closed = {}
+
+    class _Rec:
+        def close(self, **meta):
+            closed.update(meta)
+            return {"n_frames": 0, "duration_s": 0.0, "error": None}
+
+    s._recorder = _Rec()
+    s._last_left = None  # no picture: no thumbnail
+    s.stop()
+    ls = closed["live_stats"]
+    assert (ls["mesh_snapshots"], ls["mesh_put_off"]) == (2, 1)
+    assert ls["mesh_put_off_max_s"] == pytest.approx(0.5)
+
+
+# ---------------------------------------------------------------------------------------------- X4q-4a review mends
+def _moving_then_due(s, pipe, clock):
+    """A first snapshot at t0, then the scanner moves 100 mm/s and the next one is due and put off at t0 + 2."""
+    _frame(s, pipe, True)
+    t0 = clock.t
+    s._maybe_mesh(pipe)
+    for x in (10.0, 20.0):
+        _frame(s, pipe, True, x_mm=x)
+    clock.t = t0 + 2.0
+    s._maybe_mesh(pipe)
+    assert pipe.n == 1
+    return t0
+
+
+def test_a_lost_stretch_is_no_wait_for_the_hand(tmp_path, clock):
+    """Review (a): a put-off that began before the tracker was lost does not count the lost stretch as waiting."""
+    s = _session(tmp_path, use_lasers=False, hub=_Hub(mesh=True))
+    pipe = _MeshPipe(clock, ex=0.144)
+    t0 = _moving_then_due(s, pipe, clock)
+    _frame(s, pipe, False)
+    clock.t = t0 + 3.0
+    s._maybe_mesh(pipe)  # held: lost
+    clock.t = t0 + 20.0
+    for _ in range(3):
+        _frame(s, pipe, True, x_mm=20.0)
+    s._maybe_mesh(pipe)
+    assert pipe.n == 2
+    st = s.live_stats()
+    assert (st["mesh_put_off"], st["mesh_put_off_max_s"]) == (0, 0.0), st
+
+
+def test_a_forced_snapshot_is_not_counted_as_put_off(tmp_path, clock):
+    """Review (a): a rewind's forced snapshot takes no pending put-off with it."""
+    s = _session(tmp_path, use_lasers=False, hub=_Hub(mesh=True))
+    pipe = _MeshPipe(clock, ex=0.144)
+    t0 = _moving_then_due(s, pipe, clock)
+    clock.t = t0 + 2.5
+    s._maybe_mesh(pipe, force=True)  # taken while moving: forced
+    assert pipe.n == 2
+    st = s.live_stats()
+    assert (st["mesh_snapshots"], st["mesh_put_off"], st["mesh_put_off_max_s"]) == (2, 0, 0.0), st
+
+
+def test_no_one_wanting_meshes_is_no_wait_for_the_hand(tmp_path, clock):
+    """Review (a): while no client wants meshes nothing is waiting."""
+    hub = _Hub(mesh=True)
+    s = _session(tmp_path, use_lasers=False, hub=hub)
+    pipe = _MeshPipe(clock, ex=0.144)
+    t0 = _moving_then_due(s, pipe, clock)
+    hub.mesh = False
+    clock.t = t0 + 2.2
+    s._maybe_mesh(pipe)
+    hub.mesh = True
+    for _ in range(2):
+        _frame(s, pipe, True, x_mm=20.0)  # still
+    clock.t = t0 + 4.0
+    s._maybe_mesh(pipe)
+    assert pipe.n == 2
+    assert s.live_stats()["mesh_put_off"] == 0
+
+
+def test_a_slow_snapshot_is_put_off_too(tmp_path, clock):
+    """Review (b): an extraction of 0.6 s makes the duty period 6 s, longer than MESH_MAX_WAIT_S: a still moment is
+    still looked for first, until the duty period plus MESH_STILL_LOOK_S."""
+    import ohs.server.session as session_mod
+
+    look = getattr(session_mod, "MESH_STILL_LOOK_S", 2.0)
+    s = _session(tmp_path, use_lasers=False, hub=_Hub(mesh=True))
+    pipe = _MeshPipe(clock, ex=0.6)
+    _frame(s, pipe, True)
+    t0 = clock.t
+    s._maybe_mesh(pipe)
+    x = 0.0
+    for dt_wall in (6.1, 6.0 + look - 0.1):
+        x += 10.0
+        _frame(s, pipe, True, x_mm=x)
+        clock.t = t0 + dt_wall
+        s._maybe_mesh(pipe)
+        assert pipe.n == 1, f"a 0.6 s snapshot while moving, {dt_wall} s after the last"
+    x += 10.0
+    _frame(s, pipe, True, x_mm=x)
+    # clearly past the latest moment: the fake clock measures the 0.6 s extraction as 0.6000000000000227 s, so the
+    # duty period plus MESH_STILL_LOOK_S is 8.000000000000227 s, and t0 + 8.0 itself is still just before it
+    clock.t = t0 + 6.0 + look + 0.05
+    s._maybe_mesh(pipe)
+    assert pipe.n == 2
+    assert session_mod.MESH_STILL_LOOK_S == 2.0
+
+
+def test_a_pause_is_no_step_of_the_hand(tmp_path, clock):
+    """Review (c): the first step after a pause spans the pause: it says nothing about the hand's speed."""
+    s = _session(tmp_path, use_lasers=False, hub=_Hub(mesh=True))
+    pipe = _MeshPipe(clock, ex=0.144)
+    for x in (0.0, 10.0, 20.0):  # moving 100 mm/s
+        _frame(s, pipe, True, x_mm=x)
+    s._state = "paused"
+    s._slot = _Slot(s, [(0, 0.0, False)])  # a frame while paused: only viewed
+    s._loop(pipe, SimpleNamespace(view=lambda f: SimpleNamespace(left=None, lines=None, depth=None)))
+    _frame(s, pipe, True, x_mm=30.0, dt=10.0)  # resumed 10 s later, 10 mm on: "1 mm/s"
+    s._mesh_ex = 0.144
+    assert not s._still_for_mesh()
+
+
+def test_equal_frame_times_keep_no_stale_motion(tmp_path, clock):
+    """Review (c): a frame with the same (or an earlier) time as the last gives no step; the old rate is dropped."""
+    s = _session(tmp_path, use_lasers=False, hub=_Hub(mesh=True))
+    pipe = _MeshPipe(clock, ex=0.144)
+    for _ in range(2):
+        _frame(s, pipe, True)  # still
+    _frame(s, pipe, True, x_mm=50.0, dt=0.0)
+    s._mesh_ex = 0.144
+    assert not s._still_for_mesh()
+
+
+def test_the_first_snapshot_comes_with_no_motion_known(tmp_path, clock):
+    s = _session(tmp_path, use_lasers=False, hub=_Hub(mesh=True))
+    pipe = _MeshPipe(clock, ex=0.144)
+    _frame(s, pipe, True)  # one frame: no step yet
+    s._maybe_mesh(pipe)
+    assert pipe.n == 1 and s.live_stats()["mesh_put_off"] == 0
+
+
+def test_a_still_scanner_keeps_the_period(tmp_path, clock):
+    s = _session(tmp_path, use_lasers=False, hub=_Hub(mesh=True))
+    pipe = _MeshPipe(clock, ex=0.144)
+    _frame(s, pipe, True)
+    t0 = clock.t
+    s._maybe_mesh(pipe)
+    for _ in range(2):
+        _frame(s, pipe, True)
+    clock.t = t0 + 1.49
+    s._maybe_mesh(pipe)
+    assert pipe.n == 1
+    clock.t = t0 + 1.5
+    s._maybe_mesh(pipe)
+    assert pipe.n == 2 and s.live_stats()["mesh_put_off"] == 0
+
+
+def test_force_takes_a_snapshot_while_moving(tmp_path, clock):
+    s = _session(tmp_path, use_lasers=False, hub=_Hub(mesh=True))
+    pipe = _MeshPipe(clock, ex=0.144)
+    for x in (0.0, 10.0, 20.0):
+        _frame(s, pipe, True, x_mm=x)
+    s._maybe_mesh(pipe, force=True)
+    assert pipe.n == 1 and s.live_stats()["mesh_put_off"] == 0

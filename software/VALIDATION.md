@@ -10468,6 +10468,45 @@ A scan made in the app is now written as `.pgm` frame files (the same pixels, no
 - The stored report digests of `tests/test_app_process_unchanged.py` were out of date since X4l (2026-12-14), which added an empty `steps` entry to the report's temperature part: the reports of the two code states differ in that key only, every result file is identical. The digests follow it. The test runs on the processor path only, which is how it was missed.
 - Not checked on the real scanner: the camera writing 123 MB a second to the drive for a whole scan without "Saving is behind".
 
+## The live mesh snapshot froze the app; it now waits for a still moment (FEATURE_PLAN X4q-4a, 2026-12-15)
+
+**Found.** Open3D's mesh extraction holds Python's lock for its whole run: a heartbeat thread beside it stops for 44 of 44 ms, while integrating a frame stops it for 2 ms (`D:\OpenHandScan-work\scratch\x4q\t4\gil_probe.py`). Late in the owner's scan a snapshot took 144 to 165 ms, every 1.5 s. During it the tracker and the camera's thread stand still: the recording's 149 holes of 3, 6 or 9 camera frames come about every 1.5 s, and both wrong re-locks of the first replay follow a snapshot (143.6 ms before frame 57081, 164.9 ms before 59792).
+
+**Changed** (`ohs/server/session.py`): a snapshot is taken while the scanner is nearly still (the motion expected during one snapshot at most 2 mm and 0.5 degrees, from the tracker's last step and the last snapshot's measured time) and at the latest 5 s after the last one (or the duty period plus 2 s when a snapshot is that slow); never while lost or within three tracked frames of a re-lock; a rewind's snapshot as before. A scan's notes count `mesh_snapshots`, `mesh_put_off` and `mesh_put_off_max_s`.
+
+- Tests on a frozen copy (session live load 24, capture, rewind, hints, pipeline features, server basics): 108 passed on each compute path. Nine of the new tests failed before their change. A first run after the review's mends failed one new test on both paths: the test checked exactly on a time edge its clock rounds past; the check moved past the edge, the assertion unchanged.
+- Independent read: good with three mends, all in (the wait counter cleared on every other reason not to snapshot; slow snapshots put off too; no speed from a step across a pause).
+
+**The whole scan replayed with every fix of the day** (X4q-1, the uncompressed recording, this one before its mends; 192 s, graphics-card path):
+
+| | this morning | now |
+|---|---|---|
+| frames handled a second | 7.50 | 11.12 |
+| whole frame, depth (median) | 113.6 ms, 69.5 ms | 80.9 ms, 35.1 ms |
+| handed frames tracked / lost | 1343 / 91 | 1983 / 153 |
+| re-locks, of them wrong | 12, 2 (58 mm for 0.7 s, 94 mm for 4.9 s) | 8, none (the two that can be checked: 2.4 and 0.5 mm) |
+| mesh snapshots | 123 | 45 (41 waited for a still moment, 7.0 s at most before the mends) |
+| live pose against the Make mesh pose, 14 moments | 0.6 to 2.6 mm, 93.8 mm at 141 s | 0.4 to 2.6 mm |
+
+- Left: four tracked frames at 95.0 to 95.2 s step 11 to 41 mm away from the Make mesh path and are back by 95.4 s: a slide where the view barely holds the position (translation strength 0.009). A snapshot still takes 155 ms when it comes (221 ms at most); late in a scan only a near-pause counts as still, so most come at the 5 s limit. Taking the stall away needs the extraction outside the app's process.
+- The replay is harder than the scan was: the recording already misses the frames the first scan's snapshots cost, and the replay's own snapshots come on top.
+
+## What tells a wrong re-lock from a right one (FEATURE_PLAN X4q-3, 2026-12-15)
+
+A tool replays the live run frame for frame (states 1447 of 1447 as the first replay, poses 0.00 mm apart) and, before the tracker handles a labelled frame, scores candidate poses against the tracking model (`D:\OpenHandScan-work\scratch\x4q\t3\oracle.py`, `oracle_full\oracle.txt`). The share of compared pixels where the frame puts a surface into space the model has seen as empty:
+
+| | share |
+|---|---|
+| 20 ordinary tracked frames | median 0.45 %, nine in ten under 1.0 %, largest 6.3 % |
+| the five right re-locks | 0.1, 0.3, 0.6, 1.4, 2.3 % |
+| the two wrong re-locks | 25.4 %, 27.7 % |
+
+- At 59792 the registration started from the accelerometer's prediction lands 2.1 mm from the true pose (fitness 0.66, 1.4 %); from the pose at rest and from the carried velocity it lands 94 mm off (0.377, 25 %): the tracker took the first start that passed.
+- At 57081 every start, the true pose included, slides 58 to 68 mm off (27 %), and the true pose itself has fitness 0.19: nothing can be registered there, and staying lost for that frame is right.
+- Fitness, the agreeing share and "the frame sees through a model surface" do not separate (a right re-lock with 31 % of the last).
+- The accelerometer alone, measured against the Make mesh path at 300 places per gap length (bias fitted on the scan): start error 2.5 / 5.0 / 12 mm (median / nine in ten / largest) after 0.13 s against 8.6 / 16 / 27 mm standing still; 18.5 / 32.5 / 50 mm after 0.55 s; no use beyond 0.8 s. A start, not a judge.
+- Being built: a re-lock above 12 % is refused, several starts are compared and the least contradicted wins; the fitness lines and the hold of the first build go.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

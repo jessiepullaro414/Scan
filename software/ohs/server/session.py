@@ -22,7 +22,12 @@ Threads (all daemon threads, stopped and joined by :meth:`ScanSession.stop`):
 **Mesh snapshots** are extracted from ``pipeline.mesh()`` in ``ohs-scan`` every 1.5 s (or every
 10x the extraction time, whichever is longer, so extraction takes at most ~10 % of the thread,
 ``MESH_DUTY``) when the model changed and a client wants meshes; none while the tracker is lost
-or has just relocalised (``MESH_SETTLE_FRAMES``).
+or has just relocalised (``MESH_SETTLE_FRAMES``). Open3D's extraction holds Python's lock for its
+whole run (every thread of the app stops, the camera's included), so a snapshot also waits until
+the scanner is nearly still (``MESH_STILL_MM`` / ``MESH_STILL_DEG`` of motion expected during one,
+from the tracker's last step), but at most ``MESH_MAX_WAIT_S`` after the last one (or its duty
+period plus ``MESH_STILL_LOOK_S``, if longer). The live stats
+(and the recording's ``live_stats``) count the snapshots, those put off, and the longest wait.
 
 **Live laser points** are looked for on one processed frame in ``LIVE_LASER_EVERY`` (the
 recording keeps every frame; Make mesh finds the points again from it): the laser count adds the
@@ -84,6 +89,18 @@ MESH_DUTY = 0.10
 #: 2026-12-15 (X4q): no mesh snapshot while the tracker is lost, nor until this many frames in a row tracked after a
 #: lost one (a relocalisation and the frames just after it): the next frame matters most then
 MESH_SETTLE_FRAMES = 3
+#: 2026-12-15 (X4q-4a): Open3D's mesh extraction holds Python's lock for its whole run (144-165 ms late in the owner's
+#: scan): no other thread of the app runs meanwhile, so the camera loses frames and the tracker the hand's motion (both
+#: wrong re-locks of that scan came right after a snapshot). A snapshot is taken when the scanner is nearly still: the
+#: motion expected during one snapshot (the tracker's last step rate times the last snapshot's time) at most
+#: MESH_STILL_MM and MESH_STILL_DEG
+MESH_STILL_MM = 2.0
+MESH_STILL_DEG = 0.5
+#: 2026-12-15 (X4q-4a): ... but not put off for ever: this long after the last snapshot it is taken anyway
+MESH_MAX_WAIT_S = 5.0
+#: 2026-12-15 (X4q-4a review): a slow snapshot's duty period (ex / MESH_DUTY: 6 s at 0.6 s) may outlast
+#: MESH_MAX_WAIT_S: the snapshot then still waits up to this long past its duty period for a still moment
+MESH_STILL_LOOK_S = 2.0
 #: 2026-12-15 (X4q): the live laser lines are looked for on one processed frame in this many (was every frame, ~11 %
 #: of the live rate with four lasers). The live points only feed the laser count and the preview overlay; Make mesh
 #: finds them again from the recording, which keeps every frame
@@ -298,6 +315,13 @@ class ScanSession:
         self._mesh_period = MESH_PERIOD_S
         self._mesh_seq = 0
         self._mesh_hold = 0  # tracked frames still to come before a snapshot (lost / just relocalised)
+        self._mesh_ex = 0.0  # the last snapshot's extraction time (s)
+        self._prev_step: tuple[float, np.ndarray] | None = None  # (t, T_wc) of the last processed frame if tracked
+        self._motion: tuple[float, float] | None = None  # (mm/s, deg/s) of the tracker's last step; None: not known
+        self._put_off_since: float | None = None  # when the snapshot due now was first put off for motion
+        self.n_mesh = 0  # snapshots taken
+        self.n_mesh_put_off = 0  # of those, put off for motion first
+        self.mesh_put_off_max_s = 0.0  # the longest such wait
         self._laser_turn = 0  # processed frames since the lasers were last looked for
         self._laser_lines: Any = None  # the lines of the last frame the lasers were looked for in (overlay)
         self._laser_frame = 0  # its laser point count (shown until the next one)
@@ -357,7 +381,13 @@ class ScanSession:
         s["dropped_frames"] = int(self._slot.dropped)
         s["camera_skipped"] = int(self.camera_skipped)
         s["gpu_fallback"] = self._gpu_fallback
+        s.update(self._mesh_counts())
         return s
+
+    def _mesh_counts(self) -> dict:
+        """Live mesh snapshots taken, how many were put off for the scanner's motion first, the longest such wait (s)."""
+        return {"mesh_snapshots": int(self.n_mesh), "mesh_put_off": int(self.n_mesh_put_off),
+                "mesh_put_off_max_s": round(float(self.mesh_put_off_max_s), 3)}
 
     # ------------------------------------------------------------------ lifecycle (Studio, under its lock)
     def start(self, timeout: float = 120.0) -> None:
@@ -507,7 +537,8 @@ class ScanSession:
         if rec is not None:
             s = safe_call("closing the recording", lambda: rec.close(
                 mode=self.mode, live_stats={"processed": self.n_processed, "tracked": self.n_tracked,
-                                            "lost": self.n_lost, "laser_points": self._laser_total},
+                                            "lost": self.n_lost, "laser_points": self._laser_total,
+                                            **self._mesh_counts()},
                 cuts=[list(c) for c in self._cuts], active_s=round(self._active_s, 3)))
             if s:  # the frames that could not be written are not counted as recorded
                 summary.update(n_frames=int(s.get("n_written", s["n_frames"])), duration_s=float(s["duration_s"]),
@@ -646,6 +677,8 @@ class ScanSession:
             if imu:
                 pipe.add_imu(imu)
             if not recorded or self._state != "scanning" or self.disabled:
+                # not tracked (paused, ...): the next tracked frame's step would span this stretch
+                self._prev_step = self._motion = None
                 try:
                     self._view(tools, frame, t_recv)
                 except Exception:
@@ -719,6 +752,7 @@ class ScanSession:
         lines = self._laser_lines
         if ok:
             self._mesh_hold = max(0, self._mesh_hold - 1)
+            self._track_motion(float(res.t), T)
             self.n_tracked += 1
             self._last_good = T.copy()
             # a frame placed by the pictures' detail alone (ohs.app.pipeline, "Feature odometry") keeps no depth and
@@ -743,6 +777,7 @@ class ScanSession:
         else:
             self.n_lost += 1
             self._mesh_hold = MESH_SETTLE_FRAMES
+            self._prev_step = self._motion = None  # the next tracked frame's step is no motion of the hand
         trk = self._weak_hint.apply(tracking_state(track, self.mode))
         latency = round(1e3 * (time.perf_counter() - t_recv), 1)
         stats = {
@@ -769,6 +804,27 @@ class ScanSession:
             self._gpu_fallback = dict(pipe.gpu_fallbacks)  # a second stage failed later: shown, not announced again
         if self._previews.due() and self._preview_worker is not None:
             self._preview_worker.submit((res.left_r, lines, res.depth))
+
+    def _track_motion(self, t: float, T: np.ndarray) -> None:
+        """The hand's speed (mm/s) and turning rate (deg/s) from the tracker's step between this tracked frame and the
+        processed frame before it, if that one was tracked too (its camera times; the poses are already there)."""
+        prev = self._prev_step
+        if prev is not None and t > prev[0]:
+            from ohs.geometry import invert_se3, rotation_angle_deg
+
+            D = invert_se3(prev[1]) @ T
+            dt = t - prev[0]
+            self._motion = (float(np.linalg.norm(D[:3, 3])) / dt, float(rotation_angle_deg(D[:3, :3])) / dt)
+        elif prev is not None:  # the same or an earlier time: no step to go by, and the old rate is no longer known
+            self._motion = None
+        self._prev_step = (t, T.copy())
+
+    def _still_for_mesh(self) -> bool:
+        """The motion expected during one snapshot (the last step's rates x the last snapshot's time) is small."""
+        if self._motion is None:
+            return False
+        mm_s, deg_s = self._motion
+        return mm_s * self._mesh_ex <= MESH_STILL_MM and deg_s * self._mesh_ex <= MESH_STILL_DEG
 
     def _is_keyframe(self, t: float, T: np.ndarray) -> bool:
         if self._last_kf is None:
@@ -797,15 +853,36 @@ class ScanSession:
     def _maybe_mesh(self, pipe: Any, force: bool = False) -> None:
         now = time.monotonic()
         if not force:
-            if not self._mesh_dirty or now - self._t_mesh < self._mesh_period or not self.hub.wants("mesh"):
+            if now - self._t_mesh < self._mesh_period:
+                return
+            # mesh_put_off counts only waiting for the hand to be still: nothing waits while the model is unchanged,
+            # no one wants meshes, or the tracker is lost / just relocalised
+            if not self._mesh_dirty or not self.hub.wants("mesh"):
+                self._put_off_since = None
                 return
             if self._mesh_hold > 0:  # lost, or just relocalised: the next frame must not wait for a snapshot
+                self._put_off_since = None
                 return
+            # the extraction holds Python's lock (every thread stops): only while the scanner is nearly still,
+            # or once the last snapshot is old (MESH_MAX_WAIT_S, and never before a still moment was looked for)
+            latest = max(MESH_MAX_WAIT_S, self._mesh_period + MESH_STILL_LOOK_S)
+            if now - self._t_mesh < latest and not self._still_for_mesh():
+                if self._put_off_since is None:
+                    self._put_off_since = now
+                return
+        else:
+            self._put_off_since = None  # a forced snapshot (rewind) is no wait for the hand
         if self._mesh_worker is None:
             return
         t0 = time.perf_counter()
         V, F, N = pipe.mesh(ordered=False)  # only drawn: Open3D's own order, without the sort's cost
         ex = time.perf_counter() - t0
+        if self._put_off_since is not None:
+            self.n_mesh_put_off += 1
+            self.mesh_put_off_max_s = max(self.mesh_put_off_max_s, now - self._put_off_since)
+            self._put_off_since = None
+        self.n_mesh += 1
+        self._mesh_ex = ex
         self._t_mesh = now
         self._mesh_dirty = False
         self._mesh_period = max(MESH_PERIOD_S, ex / MESH_DUTY)
@@ -893,6 +970,7 @@ class ScanSession:
         kfs = [e for e in keep if e.depth is not None]
         self._last_kf = (kfs[-1].t, kfs[-1].T.copy()) if kfs else None
         self._last_good = keep[-1].T.copy() if keep else None
+        self._prev_step = self._motion = None  # the tracker restarts from the last kept pose: no step to go by
         with self._lock:
             if self._recorder is not None:
                 self._recorder.put_event(Event(float(t1), "cut", f"{t0:.6f},{t1:.6f}"))
