@@ -11,6 +11,7 @@ On this page:
 - [Step 3: Print targets](#step-3-print-targets)
 - [How the calibration steps work](#how-the-calibration-steps-work)
 - [Step 4: Cameras](#step-4-cameras)
+- [Focus the lasers (optional)](#focus-the-lasers-optional)
 - [Step 5: Lasers](#step-5-lasers)
 - [Step 6: Motion sensor (IMU)](#step-6-motion-sensor-imu)
 - [Step 7: Calibration check](#step-7-calibration-check)
@@ -223,6 +224,35 @@ You need the printed board, glued flat to glass. The lasers and dots stay off.
 
 > Saving a new camera calibration resets the lasers and the motion sensor. They are measured from the cameras, so they are dropped when you save a new one. Redo those two steps afterwards (about 4 minutes).
 
+## Focus the lasers (optional)
+
+Sharp, thin laser lines measure better. This page helps you turn each laser's lens until its line is as thin as it gets. In the step list it sits between **Cameras** and **Lasers** as **Focus the lasers**, marked **Optional**: it has no number and is not one of the seven steps. The Lasers step also offers it, in the note **Lines thick or fuzzy? Focus the lasers first**.
+
+You need the real scanner with its control board, a sheet of plain paper and your fingers on each laser's lens. No calibration is needed first. Allow about 1 minute a laser. Do it before the Lasers step, or redo the Lasers step afterwards: focusing moves the lines a little.
+
+> **Laser safety.** The lasers switch on, one at a time. They are Class 3R: aim the scanner at a plain matte surface about 30 cm away, never at eyes or anything shiny.
+
+1. Lay a sheet of plain white paper flat, or use a matte wall, about 30 cm in front of the scanner. Hold the scanner still and keep the paper where it is. The paper must be blank: on a printed pattern, such as the calibration board, the app reads no width and says **The surface is not plain: aim the line at blank white paper**.
+2. Press **Start focusing**. One laser lights, and the panel says which, for example **Laser 2 of 4, a level line** (or **an upright line**). The name tells you the direction the line draws, so you can find the laser that makes it.
+3. Turn the lens at the front of that laser slowly. **Width now** shows the width of its line in pixels of the camera's picture, with **Best** and **First** under it. Watch the width, or just listen: a tone rises as the line gets thinner. **Mute the tone** switches it off.
+4. When the panel says you passed the best, turn back a little. Then press **Next laser**, or the trigger. To go back to a laser, click it in the list **The lasers**.
+5. On the last laser the button reads **Finish**. The end screen, **Focusing is over**, lists each laser's **First** and **Best** width and how much thinner it got. A note under the title says what the scanner reported about its lasers: normally **The scanner confirmed the lasers are off**.
+6. Do the two things under **Before you scan**: fix each focus ring so it can't turn (a small dab of hot glue or nail polish where the lens meets the laser), then redo the [Lasers step](#step-5-lasers).
+
+There is no width to reach: the thinnest line your lasers give is the goal. As an example, on one scanner the lines went from 11 to 14 px wide to about 4 px.
+
+While the step runs:
+
+- A hand in the beam shows **Line hidden**. That is not an error; the width comes back when the line is on the paper again.
+- The picture is dark, as in the Lasers step, so the line stands out. If the line floods the picture the camera is turned down by itself: give it a moment.
+- **Stop: every laser off**, the Esc key, leaving the page and closing the app all end the step with every laser off. Left alone for 10 minutes it ends by itself (**Laser focusing ended by itself after 10 minutes without a press.**).
+- Enter does the same as **Next laser**.
+- Opening another calibration step meanwhile shows **Laser focusing is running**, with **Open it** and **Stop it and start** the other step. One step runs at a time; stopping switches every laser off, and the focus you set stays.
+
+If the end screen says **The lasers may still be on** or **Check that the lasers are off**, or stopping fails with **Couldn't stop laser focusing**, look at the scanner. If a laser still shines, flip the kill toggle on the back cover or unplug the scanner's USB cable.
+
+With the simulator the page opens, but the simulator draws every line at one width, so the width never changes there. Try the step on the real scanner.
+
 ## Step 5: Lasers
 
 The laser calibration finds where each laser line lies, so its points can be measured in millimetres. It needs the camera calibration.
@@ -245,7 +275,7 @@ The app can also dim the lasers when the lines are overexposed, but this is off 
 If no view is taken, the app may name the cause instead of the margin:
 
 - **2 vertical laser lines are in view, but the app is set up for 1**: your scanner has more lasers than the setting says. If it has four line lasers, set **Line lasers** to **Four** in [Settings](settings.md#line-lasers), then start this step again.
-- **The vertical laser line is too wide to measure: out of focus** (with `auto_level = true`): the line stays wide even at the lowest brightness, or it is wide without being overexposed. Focus the laser: turn its focus ring until its line on a wall 25 cm away is thinnest (build guide, step 14).
+- **The vertical laser line is too wide to measure: out of focus** (with `auto_level = true`): the line stays wide even at the lowest brightness, or it is wide without being overexposed. Focus the laser with [Focus the lasers](#focus-the-lasers-optional), or by eye: turn its focus ring until its line on a wall 25 cm away is thinnest (build guide, step 14).
 - **The laser lines are too faint against the paper: there is too much light on the board** (with `auto_level = true`): the lasers are at their full level and the paper is nearly white in the picture, so the lines cannot stand out. Dim the room lights or shade the board.
 - With `auto_level = false` (the default), a wide line is **too wide to measure: too bright or out of focus**. Cancel this step, lower the laser's **Brightness** in [Settings](settings.md#line-lasers) (4-laser build; it cannot change during a calibration), then start the step again. If the line stays wide, focus the laser as above.
 

@@ -10326,6 +10326,16 @@ The owner's scanner (rev1, firmware 1.4.0), fixed about 280 mm from the calibrat
 - The settings names do not say which way a line runs on this build ("vertical" and "horizontal" both draw across); the step reports the direction it sees. For the screen, and for X4f.
 - Not done: turning a focus ring while the step runs (the owner's hands), the screen, the trigger as "next" on the real board.
 
+## The focus screen and its review (FEATURE_PLAN X4m, 2026-12-15)
+
+The screen (interface session, commits 02381fb and 95488b7) was read by an independent reviewer before it went on the real scanner. UI tests: 100 pass, `tsc` clean, the build passes (the interface session's runs); the build for the owner is made from a clean copy of the commit, not from the working tree.
+
+- **First read, four faults, all in the screen (the engine switched the lasers off in every case within its 10-minute idle limit):** (1) Stop, Esc and leaving the page went through the store's one-action-at-a-time guard, so a stop pressed while a "next" was still in flight was dropped without a word; (2) a start answered after the page was left lit the first laser with no screen; (3) the lit laser's name came from the last live message, not the session, so it could lag; (4) the end screen said "Every laser is switched off" whether or not the board had confirmed it.
+- **Mended in 95488b7:** stops skip the guard and retry (4 sends, 0.4 s apart, then a notice to unplug the cable); a start that returns after the page was left is stopped; the lit laser comes from the session only and a live reading counts only for that laser; the end screen shows the engine's own ending notice.
+- **Second read:** all four closed end to end; nothing starts or advances without a click or key; no other step's calibration is cancelled; the seven steps' counting and navigation unchanged. One narrow race left (a retried stop after a network failure could end a session started within 0.4 s: a lost session, not a lit laser).
+- **A readout on a printed pattern (2026-12-15, morning, with the owner's yes):** the scanner faced the calibration board's pattern; in 4 x 6 s the step gave 1 width out of about 190 readings and said "The surface is not plain: aim the line at blank white paper" for nearly all the rest. Correct, and the screen and the guide say to use blank paper. Every laser off after, stored levels 0.
+- Not done: the screen on the real scanner in the owner's hands.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with
