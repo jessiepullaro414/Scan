@@ -222,6 +222,10 @@ from what the pictures show.
   sends `HB` every 0.4 s while an emitter is on, so a crashed or unplugged PC turns them off, and
   every 3 s while everything is off (longer than the 1.5 s watchdog, so a board lit behind the PC's
   back still goes dark; shorter than the test light's 10 s).
+  Since 2026-12-14 the PC client sends no 0.4 s `HB` after an all-off `EMIT` whose reply was lost, until an
+  `EMIT` succeeds again. Before, a lost reply left the client believing the emitters were on, its `HB` kept
+  feeding the watchdog, and the emitters could stay lit for as long as the program ran. The watchdog is fed
+  by any line from the PC, so a clock re-sync in that moment can delay the switch-off by a second or two.
 * Each of these also stops the switching in turn (1.3.0+), with everything off. The watchdog stops
   a running switching even with every level at 0 and logs `L emitters-off watchdog`, so the PC
   learns it has stopped; the PC client keeps sending `HB` while the switching runs.

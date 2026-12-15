@@ -10243,6 +10243,20 @@ Tests (frozen copy of the index; `tests/test_tools_lasers_from_recording.py`, 18
 - Guards: fed the first review's cases, the first version answered "sufficient" to each; 4 of the second round's tests failed on the version before it.
 - Independent review, two rounds (read only): first "not safe as is", then safe with mends, all applied. Known and left: no gate on the line's own width, and the board is detected a second time inside the step's own code.
 
+## A lost laser-off is left to the board's cut-off (2026-12-14)
+
+Found by the safety review of the focus step, in code that was there before: `Pico.set_emitters` updated what it believed was lit only after the board's reply. When the reply to an all-off command was lost, the client went on believing the emitters were on and kept sending its heartbeat every 0.4 s. The firmware's 1.5 s cut-off is fed by any line from the PC, so it never fired: lasers could stay lit for as long as the app ran. Not seen on the owner's scanner; found by reading.
+
+The mend (`ohs/devices/pico.py`, the PC side only, no firmware change): once an all-off command has been sent, no fast heartbeat goes out until a later command succeeds; one command at a time, so a second thread's command cannot clear that state in between.
+
+Tests (frozen copy of the index; the board is the test suite's simulated one, never the real one):
+
+- `tests/test_devices_pico_off_lost.py`: with the all-off line lost once, the simulated board's lasers stayed lit on the code before the mend (the test failed: "condition not reached") and go dark within 2.5 s after it.
+- graphics-card path: 136 passed (3.2 min, 8 test files: the board client's, the focus step's, the trigger, the devices); no driver timeout
+- processor path (`OHS_COMPUTE=cpu`): 136 passed (3.2 min)
+- Independent review (read only), two looks: no case found where a wanted light goes out (a scan with emitters on, the lasers taking turns, the alternating schedule, the aim light, a command that switches off some channels only). The idle heartbeat (every 3 s) comes too late to feed the cut-off; a clock re-sync (every 5 s) can delay it to about 2 to 3.5 s, once.
+- Not covered by this: a lit command whose reply was lost (the client keeps its old belief), and a board whose own firmware or wiring is stuck. Not tested on the real board.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

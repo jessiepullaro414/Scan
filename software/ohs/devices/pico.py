@@ -11,7 +11,8 @@ Threads
   The ``OK IMU`` scale factors are taken by the reader itself, so samples that follow the reply
   immediately are already converted correctly.
 * **maintenance** (``pico-maint``) sends ``HB`` every ``heartbeat_s`` while any emitter is
-  non-zero (the firmware turns emitters off 1.5 s after the last host line), ``HB`` at least every
+  non-zero (the firmware turns emitters off 1.5 s after the last host line), with no fast heartbeat after an off
+  whose reply was lost, until an EMIT succeeds (the lost off is left to that watchdog), ``HB`` at least every
   ``IDLE_HEARTBEAT_S`` (3 s) while everything is off (firmware 1.4.0 lights a test light on a trigger
   press after 10 s without a host line), and re-syncs the clock every ``resync_s``.
 
@@ -381,6 +382,11 @@ class Pico:
         self._temp_c: float | None = None
         self._levels: tuple[int, int, int] = (0, 0, 0)
         self._channels: tuple[int, int, int, int, int] = (0, 0, 0, 0, 0)
+        # an all-off EMIT was sent and no EMIT has succeeded since (it stays True only after an off whose reply was
+        # lost): no fast heartbeat after an off whose reply was lost, until an EMIT succeeds, so the firmware's 1.5 s
+        # watchdog can switch them off; the idle HB (every 3 s) and an alternating schedule's heartbeats still go out
+        self._off_requested = False
+        self._emit_call_lock = threading.Lock()  # one set_emitters at a time: its flag set, request and clear
         self._warned_old_firmware = False
         self._alt: AltSchedule | None = None
         self._t_tx = 0.0  # perf_counter() of the last line written
@@ -438,6 +444,7 @@ class Pico:
         _drain(self._evt_q)
         self._scales, self._imu_rate, self._levels, self._error = None, 0, (0, 0, 0), None
         self._channels = (0, 0, 0, 0, 0)
+        self._off_requested = False
         self._alt = None
         self._temp_c = None
         self._imu_stopped = False
@@ -678,19 +685,23 @@ class Pico:
         def echoes_request(reply: str) -> bool:  # the firmware echoes the levels it was sent
             return reply.split()[2:2 + n] == want
 
-        line, _, _ = self._request("EMIT " + " ".join(want), "OK EMIT", accept=echoes_request)
-        try:
-            got = tuple(int(x) for x in line.split()[2:2 + n])
-        except ValueError:
-            raise PicoError(f"malformed reply {line!r}") from None
-        if len(got) != n:
-            raise PicoError(f"malformed reply {line!r}")
-        if n == 3:
-            got = got + (got[0], got[1])
-        if got != req:
-            log.warning("firmware set emitters to %s (requested %s)", got, req)
-        self._channels = got  # type: ignore[assignment]
-        self._levels = fam if got == req else got[:3]  # type: ignore[assignment]
+        with self._emit_call_lock:  # so that another call's success cannot clear this off's _off_requested
+            if not any(req):
+                self._off_requested = True  # no fast heartbeat until an EMIT succeeds (see _maint_loop)
+            line, _, _ = self._request("EMIT " + " ".join(want), "OK EMIT", accept=echoes_request)
+            try:
+                got = tuple(int(x) for x in line.split()[2:2 + n])
+            except ValueError:
+                raise PicoError(f"malformed reply {line!r}") from None
+            if len(got) != n:
+                raise PicoError(f"malformed reply {line!r}")
+            if n == 3:
+                got = got + (got[0], got[1])
+            if got != req:
+                log.warning("firmware set emitters to %s (requested %s)", got, req)
+            self._channels = got  # type: ignore[assignment]
+            self._levels = fam if got == req else got[:3]  # type: ignore[assignment]
+            self._off_requested = False
 
     def all_off(self) -> None:
         self.set_emitters(0, 0, 0)
@@ -1089,7 +1100,8 @@ class Pico:
         while not self._stop.is_set():
             now = time.perf_counter()
             try:
-                if any(self._channels) or self._alt is not None:
+                # lit (and no off requested since the last good EMIT: _off_requested), or switching in turn
+                if (any(self._channels) and not self._off_requested) or self._alt is not None:
                     if now >= next_hb:
                         self._send("HB")
                         next_hb = now + p.heartbeat_s
