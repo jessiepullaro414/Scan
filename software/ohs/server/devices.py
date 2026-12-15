@@ -99,6 +99,8 @@ LAUNCH_FRAMES = 3  # idle frames for the launch check ...
 LAUNCH_SPACING_S = 0.3  # ... this far apart (frame clock)
 TEMP_PUBLISH_STEP_C = 0.5  # publish the device state again when the IMU temperature moves this much
 TEMP_STALE_S = 10.0  # no temperature for this long (IMU stopped): DeviceState.imu_temp_c is null
+TEMP_LOG_N = 900  # temperatures kept per connection for the warm-up notice: 15 minutes at the board's 1 Hz
+WARM_STATE_MAX_AGE_S = 120.0  # the warm-up's kept state counts for the hysteresis only while younger than this
 _LEVEL_NAMES = ("vertical", "horizontal", "dots")
 
 
@@ -231,6 +233,11 @@ class _Connection:
     temp_t: float = 0.0  # ... at this time.monotonic()
     temp_event: Any = None  # ... and its event (handed to a new scan, like the IMU history)
     temp_shown: float | None = None  # the temperature last published
+    # the temperatures of the last minutes, (time.monotonic(), degC), for the warm-up notice (X4l, ohs.calib.warmup)
+    temp_log: collections.deque = field(default_factory=lambda: collections.deque(maxlen=TEMP_LOG_N))
+    temp_lock: threading.Lock = field(default_factory=threading.Lock)
+    opened_t: float = field(default_factory=time.monotonic)  # when this connection was made
+    warm_state: tuple | None = None  # the warm-up's last ("warming" / "settled", time.monotonic()): its hysteresis
 
 
 def _firmware_stops(pico: Any) -> int:
@@ -379,6 +386,27 @@ class DeviceManager:
         if c is None or c.temp_c is None or time.monotonic() - c.temp_t >= TEMP_STALE_S:
             return None
         return float(c.temp_c)
+
+    def warmup(self) -> dict | None:
+        """Is the scanner still warming up? :func:`ohs.calib.warmup.assess` of this connection's temperatures of the
+        last minutes (``"unknown"`` with too few, ``"just_connected"`` with too few soon after connecting), with its
+        hysteresis kept per connection: the last "warming" / "settled" with its time, used only while younger than
+        :data:`WARM_STATE_MAX_AGE_S`. None unless the connection is the camera with its control board (a replay, the
+        simulator or a camera without the board never warns)."""
+        from ohs.calib import warmup
+
+        c = self._conn
+        if c is None or c.source != "camera" or c.pico is None:
+            return None
+        with c.temp_lock:
+            samples = list(c.temp_log)
+        now = time.monotonic()
+        kept = c.warm_state
+        previous = kept[0] if isinstance(kept, tuple) and now - kept[1] <= WARM_STATE_MAX_AGE_S else None
+        out = warmup.assess(samples, now=now, connected_s=now - c.opened_t, previous=previous)
+        if out["state"] in ("warming", "settled"):
+            c.warm_state = (out["state"], now)
+        return out
 
     def imu_available(self) -> bool:
         c = self._conn
@@ -1214,6 +1242,8 @@ class DeviceManager:
         if c is None or not math.isfinite(value):
             return
         c.temp_c, c.temp_t, c.temp_event = value, time.monotonic(), event
+        with c.temp_lock:
+            c.temp_log.append((c.temp_t, value))
         if c.temp_shown is None or abs(value - c.temp_shown) >= TEMP_PUBLISH_STEP_C:
             c.temp_shown = value
             self._on_change()

@@ -10,7 +10,10 @@ decides which of them to trust. The block (all lengths mm, angles degrees, pixel
   for a file from before them) and ``source`` (``"recording"``: its own copy, or ``"argument"``).
 * ``temperature_c``: the IMU chip during the scan (``scan``: the recording's ``meta.json`` summary,
   ``first`` / ``last`` / ``min`` / ``max`` / ``n``), at the calibration, and ``change`` (the scan's
-  ``min`` and ``max`` minus the calibration's).
+  ``min`` and ``max`` minus the calibration's). The calibration's own temperature is its last step's
+  (often the motion sensor's); ``steps`` (X4l) has each step's that has one (``stereo``, ``lasers``,
+  ``imu``: ``{calibration, change}``), empty for a calibration without them. The camera and laser
+  steps' are judged (:mod:`ohs.calib.health`, :data:`~ohs.calib.health.TEMPERATURE_C`).
 * ``row_error``: left and right features of a rectified pair should lie on the same row
   (:func:`ohs.calib.drift.row_error`); measured on every ``every``-th processed frame (counted from
   the first), in a thread beside the processing. ``median_px`` / ``p90_px`` of ``|dv|`` and the
@@ -43,7 +46,8 @@ import numpy as np
 
 from ohs.types import ScannerCalibration
 
-__all__ = ["HEALTH_VERSION", "ROW_ERROR_EVERY", "ScanHealth", "straighten_summary", "calibration_info"]
+__all__ = ["HEALTH_VERSION", "ROW_ERROR_EVERY", "ScanHealth", "straighten_summary", "calibration_info",
+           "step_temperatures"]
 
 log = logging.getLogger(__name__)
 
@@ -70,6 +74,23 @@ def calibration_info(calib: ScannerCalibration, source: str) -> dict:
             "steps": calib.steps, "source": source}
 
 
+def _change(scan: dict | None, cal: float | None) -> dict | None:
+    if scan is None or cal is None:
+        return None
+    return {"min": _r(scan["min"] - cal, 2), "max": _r(scan["max"] - cal, 2)}
+
+
+def step_temperatures(scan: dict | None, steps: Any) -> dict:
+    """``temperature_c["steps"]``: per calibration step with a temperature (``calibration.steps``), its
+    ``calibration`` temperature and the scan's ``change`` against it (None without the scan's)."""
+    out: dict = {}
+    for name, s in sorted((steps or {}).items()) if isinstance(steps, dict) else ():
+        cal = s.get("temperature_c") if isinstance(s, dict) else None
+        if isinstance(cal, (int, float)) and math.isfinite(float(cal)):
+            out[str(name)] = {"calibration": float(cal), "change": _change(scan, float(cal))}
+    return out
+
+
 def _temperatures(meta: dict, calib: ScannerCalibration) -> dict:
     t = meta.get("temperature_c")
     scan = None
@@ -77,10 +98,9 @@ def _temperatures(meta: dict, calib: ScannerCalibration) -> dict:
         scan = {k: t[k] for k in ("first", "last", "min", "max")}
         scan["n"] = int(t.get("n") or 0)
     cal = calib.temperature_c
-    change = None
-    if scan is not None and cal is not None:
-        change = {"min": _r(scan["min"] - cal, 2), "max": _r(scan["max"] - cal, 2)}
-    return {"scan": scan, "calibration": cal, "change": change}
+    # "calibration" / "change": the calibration's own temperature (its last step's), as before; "steps": each step's
+    return {"scan": scan, "calibration": cal, "change": _change(scan, cal),
+            "steps": step_temperatures(scan, calib.steps)}
 
 
 def straighten_summary(rep: dict | None) -> dict | None:

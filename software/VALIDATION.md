@@ -10131,6 +10131,33 @@ Tests (frozen copy of the index, 19 server test files that use the job runner or
 - Independent review (read only): safe to commit, no lock held across a waiting point that starting, pausing, rewinding or stopping a scan needs; its mends (a wake-up in `hold`, the last check after the work, the place count, the hold taken before the start) are in.
 - Limits: a job waits at its next progress step only; stretches without one (building the mesh after the last frame, solver steps, GPU phases of the fine-walls stage) finish first. With more than 18 jobs queued a mesh edit asked for during a scan waits in line.
 
+## The scanner says when it is still warming up (FEATURE_PLAN X4l, 2026-12-14)
+
+What was seen on the owner's scanner (rev1, 2026-12-14; temperatures from the control board's sensor):
+
+| when | temperature | rows, left against right |
+|---|---|---|
+| camera calibration, 18:42, just after connecting | 27.1 °C | the reference |
+| calibration check, 18:58 | about 30 °C | +0.34 px, sizes -0.74 %, "recalibrate" |
+| scans, 19:01 to 19:15 | 31 to 33 °C | 0.5 to 0.9 px |
+| a scan of the afternoon, calibrated and scanned at about 26 °C | 26 °C | 0.1 px |
+| control board with the camera closed, 21:55 | 23.8 °C | |
+| camera running for 20 minutes, lasers off (night measurement) | settles at 26.5 °C | see "Left" in the plan |
+
+So the running camera accounts for under 3 °C at the board's sensor; the 30 to 33 °C of the evening were with the lasers on.
+
+The scans' status stayed quiet about it: it compared with the calibration's last step (the motion sensor, 30.3 °C), not with the camera step (27.1 °C).
+
+The change: a notice when a camera step, a laser step or a check starts while the temperature still rises 0.10 °C a minute or more over 5 minutes (settled again under 0.05), or within 5 minutes of connecting with too few readings to tell; a scan's status compares with the camera step and the laser step, each on its own, and warns from 2.5 °C. Both limits are provisional: one scanner, one evening. About 0.1 to 0.15 px a degree was seen, so the scans' 0.3 px row limit is reached at 2 to 3 °C.
+
+Tests (frozen copy of the index, 14 test files: the warm-up, calibration health, scan health, device, report and message tests, `-m "(slow or not slow) and not hardware"`):
+
+- graphics-card path: 313 passed (4.8 min); no driver timeout
+- processor path (`OHS_COMPUTE=cpu`): 313 passed (8.0 min)
+- The guard tests failed on the code before the change: `tests/test_calib_warmup.py` could not import the module, 6 of `tests/test_calib_health_status.py` and 4 of `tests/test_server_calib_warmup.py` failed. Each test added for the review's mends failed on the code before its mend (just connected: no notice; an old kept state still decided; a replay warned; a bad reading stopped the step's start).
+- Independent review (read only): safe with mends, all applied: the notice just after connecting, the kept state forgotten after 2 minutes, no notice on a replay or the simulator, clearer sentences, and the notice can never stop a step from starting.
+- Not measured: the notice on the real scanner (the next calibration will show it), and whether the board's sensor follows the cameras closely enough for the rate limit.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

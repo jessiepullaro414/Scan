@@ -460,3 +460,100 @@ def test_calibration_key():
     from tools import calib_health_study as study  # noqa: PLC0415
 
     assert health.calibration_key(study.perturb(c, "laser_offset:vertical", 0.05)) != k
+
+
+# --------------------------------------------------------------------------- the temperature, per step (X4l)
+#: the owner's calibration of 2026-12-14: one temperature per step (the board's motion sensor chip, degC), and the
+#: calibration's own temperature_c, which is its last step's (the motion sensor's)
+STEPS_1214 = {"stereo": {"created": "2026-12-14T18:42:00+01:00", "temperature_c": 27.05},
+              "lasers": {"created": "2026-12-14T18:50:00+01:00", "temperature_c": 30.11},
+              "imu": {"created": "2026-12-14T18:55:00+01:00", "temperature_c": 30.27}}
+SCAN_1214 = {"first": 31.0, "last": 33.0, "min": 31.0, "max": 33.0, "n": 60}  # a scan of that evening, 31-33 degC
+WARMER_CAMERAS = ("warmer than when the cameras were calibrated. Calibrate the cameras again once the scanner has been "
+                  "on for 15 to 20 minutes.")
+
+
+def hot_block(row=0.062, steps=STEPS_1214, scan=SCAN_1214, calib_t=30.27, with_steps_block=True) -> dict:
+    """:func:`block` with the calibration's and the scan's temperatures, as ``ohs.calib.scan_health`` writes them
+    (``with_steps_block`` False: a block written before X4l, without ``temperature_c.steps``)."""
+    from types import SimpleNamespace
+
+    from ohs.calib import scan_health
+
+    b = block(row=row)
+    b["calibration"].update(temperature_c=calib_t, steps=steps)
+    t = scan_health._temperatures({"temperature_c": scan}, SimpleNamespace(temperature_c=calib_t, steps=steps))
+    if not with_steps_block:
+        t.pop("steps")
+    b["temperature_c"] = t
+    return b
+
+
+def test_the_health_block_keeps_its_temperature_fields_and_adds_each_step():
+    t = hot_block()["temperature_c"]
+    # the fields of before, for old readers: against the calibration's own temperature (its last step's)
+    assert t["scan"] == SCAN_1214 and t["calibration"] == 30.27
+    assert t["change"] == {"min": pytest.approx(0.73), "max": pytest.approx(2.73)}
+    # each step on its own
+    assert set(t["steps"]) == {"stereo", "lasers", "imu"}
+    assert t["steps"]["stereo"] == {"calibration": 27.05, "change": {"min": pytest.approx(3.95), "max": pytest.approx(5.95)}}
+    assert t["steps"]["lasers"]["change"] == {"min": pytest.approx(0.89), "max": pytest.approx(2.89)}
+    # no step temperatures (a file from before them), or a scan without readings
+    assert hot_block(steps=None)["temperature_c"]["steps"] == {}
+    assert hot_block(scan=None)["temperature_c"]["steps"]["stereo"] == {"calibration": 27.05, "change": None}
+
+
+@pytest.mark.parametrize("with_steps_block", [True, False])
+def test_a_scan_warmer_than_the_camera_calibration_warns_about_the_cameras(with_steps_block):
+    """The owner's 2026-12-14 numbers: cameras calibrated cold (27.05 degC), scanned at 31-33 degC. Before X4l the scan
+    compared itself with the calibration's last step (the motion sensor, 30.27 degC: 2.7 degC) and said nothing; a block
+    written before X4l (no ``steps`` in its temperatures) is read from its ``calibration.steps``."""
+    b = hot_block(with_steps_block=with_steps_block)
+    s = health.scan_status(b, tracking_model="gpu", lines=LINES)
+    assert s["state"] == "check" and s["part"] == "cameras", s["reason"]
+    assert s["reason"] == "The scanner was 6.0 °C " + WARMER_CAMERAS, s["reason"]  # 33.00 - 27.05 = 5.95
+    assert s["action"] == {"step": "stereo", "text": "Once the scanner has been on for 15 to 20 minutes, redo the camera "
+                                                     "calibration (then the lasers and the motion sensor again)"}
+    temp = [r for r in s["reasons"] if r["kind"] == "temperature"]
+    assert [(r["part"], r["state"]) for r in temp] == [("cameras", "check"), ("lasers", "check")]
+    assert temp[0]["value"] == pytest.approx(5.95) and temp[1]["value"] == pytest.approx(2.89)
+    assert temp[1]["reason"] == ("The scanner was 2.9 °C warmer than when the lasers were calibrated. Calibrate the "
+                                 "lasers again once the scanner has been on for 15 to 20 minutes.")
+    assert all(r["source"] == "scans" for r in s["reasons"])  # the values the app knows
+    json.dumps(s)
+    # the scans of that evening also read 0.5-0.9 px of row mismatch: that leads, the temperature says why
+    s = health.scan_status(hot_block(row=0.6316, with_steps_block=with_steps_block), tracking_model="gpu", lines=LINES)
+    assert s["state"] == "recalibrate" and s["part"] == "cameras" and s["reasons"][0]["kind"] == "rows"
+    assert any(r["kind"] == "temperature" and r["reason"].endswith(WARMER_CAMERAS) for r in s["reasons"])
+
+
+def test_a_scan_at_its_calibrations_temperature_does_not_warn():
+    same = {"stereo": {"created": None, "temperature_c": 31.6}, "lasers": {"created": None, "temperature_c": 32.1}}
+    s = health.scan_status(hot_block(steps=same, calib_t=32.1), tracking_model="gpu", lines=LINES)
+    assert s["state"] == "valid" and s["reasons"] == [], s["reasons"]
+    # just under the limit either way
+    lim = health.TEMPERATURE_C
+    near = {"stereo": {"created": None, "temperature_c": 33.0 - lim + 0.01},
+            "lasers": {"created": None, "temperature_c": 31.0 + lim - 0.01}}
+    assert health.temperature_findings(hot_block(steps=near)) == []
+
+
+def test_a_calibration_without_step_temperatures_behaves_as_before():
+    """Only the calibration's own temperature (a file stamped before the steps had theirs) or none: nothing is
+    judged, as before X4l."""
+    plain = health.scan_status(block(), tracking_model="gpu", lines=LINES)
+    for b in (hot_block(steps=None), hot_block(steps=None, calib_t=None), hot_block(scan=None)):
+        assert health.scan_status(b, tracking_model="gpu", lines=LINES) == plain
+    # an IMU step alone is not judged by the temperature
+    only_imu = {"imu": {"created": None, "temperature_c": 20.0}}
+    assert health.scan_status(hot_block(steps=only_imu), tracking_model="gpu", lines=LINES) == plain
+
+
+def test_a_scan_colder_than_its_calibration_says_to_warm_up_first():
+    warm = {"stereo": {"created": None, "temperature_c": 33.5}, "lasers": {"created": None, "temperature_c": 33.6}}
+    cold = {"first": 27.0, "last": 28.0, "min": 27.0, "max": 28.0, "n": 30}
+    s = health.scan_status(hot_block(steps=warm, scan=cold, calib_t=33.6), tracking_model="gpu", lines=LINES)
+    assert s["state"] == "check" and s["part"] == "cameras"
+    assert s["reason"] == ("The scanner was 6.5 °C colder than when the cameras were calibrated: let it warm up for 15 to "
+                           "20 minutes before you scan.")
+    assert s["action"]["step"] == "check"

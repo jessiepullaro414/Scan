@@ -144,6 +144,9 @@ PREVIEW_W = 640
 THUMB_W = 240
 MAX_LINE_POINTS = 200  # per laser line in the live message
 IMU_FLOW_FRAMES = 600  # the IMU flow uses at most about this many frames (step)
+#: the steps that warn when they start while the scanner is still warming up (X4l, ohs.calib.warmup): those whose
+#: result moves with the temperature (the motion sensor's is not judged by it)
+WARMUP_KINDS = ("stereo", "lasers", "check")
 GUIDANCE = {
     "stereo": ("Hold the board 200–500 mm from the scanner in 15–25 different views: cover the corners and edges of "
                "both pictures and tilt it 20–45° in different directions. Hold still for half a second at each view."),
@@ -1921,6 +1924,17 @@ class CalibrationManager:
         st.notify("info", f"{_KIND_TITLE[kind]} started" + (f" ({s.emitters})" if source == "camera" else ""))
         if warn:
             st.notify("warn", warn)
+        if kind in WARMUP_KINDS:  # X4l: a calibration made while the scanner warms up may not fit it warm (a warning)
+            try:  # never at the cost of the step: whatever fails here, the step has started
+                from ohs.calib import warmup
+
+                state = getattr(st.devices, "warmup", lambda: None)()
+                told = warmup.notice(state)
+                if told:
+                    log.info("the %s step started while the scanner warms up: %s", kind, state)
+                    st.notify("warn", told)
+            except Exception:
+                log.exception("the warm-up notice of the %s step failed", kind)
         self.publish()
         st.publish_device()
         return s.to_dict()

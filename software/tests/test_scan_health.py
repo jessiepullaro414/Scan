@@ -182,9 +182,11 @@ def test_the_health_block_has_every_key(rec, tmp_path):
                                 "source": "argument"}
     # the simulator's IMU warms up during the scan (ohs.sim.datasets)
     t = h["temperature_c"]
-    assert set(t) == {"scan", "calibration", "change"} and t["calibration"] == 24.0
+    assert set(t) == {"scan", "calibration", "change", "steps"} and t["calibration"] == 24.0
     assert set(t["scan"]) == {"first", "last", "min", "max", "n"} and t["scan"]["n"] >= 1
     assert t["change"] == {"min": pytest.approx(t["scan"]["min"] - 24.0), "max": pytest.approx(t["scan"]["max"] - 24.0)}
+    # X4l: each calibration step's own temperature (here the cameras' alone, at the same 24.0)
+    assert t["steps"] == {"stereo": {"calibration": 24.0, "change": t["change"]}}
     # the row error on frames 0, 3 and 6, in full-resolution pixels: a true calibration has none to speak of
     r = h["row_error"]
     assert set(r) == {"every", "frames", "matches", "median_px", "p90_px", "signed_px", "per_frame"}

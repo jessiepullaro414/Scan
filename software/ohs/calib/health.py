@@ -67,9 +67,14 @@ an option turned off) is judged by :data:`CPU_PATH` only: the row error, which d
 path (measured on the rectified images: the same 0.062 px on both). The rule reads what the scan
 recorded, never what this computer would do now: a scan kept from before keeps being read as it was.
 
-**Dropped from the status** (:data:`DROPPED`; they stay in the report). **Not judged here:** the
-temperature (the simulator has no warm-up, knocks or loose screws: H5, real hardware) and
-Straighten's correction (only the server's stages fill it in; not measured).
+**Dropped from the status** (:data:`DROPPED`; they stay in the report). **Not judged here:**
+Straighten's correction (only the server's stages fill it in; not measured). **The temperature**
+(X4l, 2026-12-14; not measured on the simulator, which has no warm-up) is judged by
+:func:`scan_status` only, apart from the limits above: a scan :data:`TEMPERATURE_C` or more warmer or
+colder than the camera step of its calibration, or than the laser step (each step's own temperature,
+``calibration.steps``, not the calibration's last one), is "Check recommended" for that part, with
+what to do (:func:`temperature_findings`). A calibration without step temperatures adds nothing.
+:func:`status` does not read it (the kept blocks carry no temperatures).
 
 **The status (H3)**: :func:`status` joins the launch check, the last 2-minute board check and the
 last scans' health blocks into ``"valid"`` / ``"check"`` / ``"recalibrate"`` (Valid, Check
@@ -128,7 +133,7 @@ __all__ = ["PARTS", "Limit", "LIMITS", "CPU_PATH", "DROPPED", "laser_family", "v
            "STATES", "STATE_LABELS", "STEPS", "BOARD_CHECK_MAX_AGE_DAYS", "SCANS_WINDOW", "SCANS_AGREE",
            "BOTH_LINES_RATIO", "LAUNCH_CHECK_PX", "MIN_FRAMES", "STATUS_VERSION", "read_scan", "scan_status", "status",
            "scan_item", "trim_block", "calibration_key", "lines_of_report", "cpu_path_case", "CPU_PATH_MIN_WIDTH",
-           "CPU_PATH_WEIGHT_THRESHOLD", "CPU_CASES"]
+           "CPU_PATH_WEIGHT_THRESHOLD", "CPU_CASES", "TEMPERATURE_C", "temperature_findings", "step_temperature_changes"]
 
 PARTS = ("cameras", "lasers", "imu")
 
@@ -178,7 +183,9 @@ DROPPED: dict[str, str] = {
     "tracking_rmse": "0.11-0.59 mm with the true calibration, by scene; moves only at faults that cost more "
                      "than 0.1 mm",
     "gyro_jump_p95": "follows the median, noisier",
-    "temperature": "not judged: the simulator has no warm-up, knocks or loose screws (H5, real hardware)",
+    "temperature": "not among these limits: the simulator has no warm-up, knocks or loose screws (H5, real hardware); "
+                   "since X4l the scan's own status warns on its own when the scan is TEMPERATURE_C or more warmer or "
+                   "colder than the camera or laser step",
     "straighten": "not measured: only the server's stages fill it in",
 }
 
@@ -244,6 +251,20 @@ LAUNCH_CHECK_PX = LIMITS["row_error"].recalibrate
 #: horizontal line read 0.04-0.11 mm off the mesh (30 frames: 0.03-0.08; 90 frames: 0.016), past both
 #: laser limits. The row error held on every piece (0.12-0.13 px) and is judged on any scan.
 MIN_FRAMES = 90
+
+#: a scan this many degC warmer or colder than the camera step or the laser step of its calibration (each on its own,
+#: the scan's warmest and coldest reading against the step's): "Check recommended" for that part, a warning only
+#: (X4l, 2026-12-14). There was no limit before: the temperature was not judged. Seen on the owner's scanner: cameras
+#: calibrated at 27.05 degC; the calibration check 16 minutes later failed (rows +0.34 px); scans at 31-33 degC (4-6
+#: degC warmer) read 0.5-0.9 px of row mismatch; a scan made at its calibration's temperature read 0.1 px. That is
+#: about 0.1-0.15 px a degree, so the scans' "recalibrate" row limit (0.3 px) is reached at about 2-3 degC; 2.5 degC
+#: is in that range and leaves room for a warmed-up scanner moving a degree or two with the room (assumed, not
+#: measured). Provisional: one scanner, one evening.
+TEMPERATURE_C = 2.5
+#: the steps whose temperature is judged: (step in ``calibration.steps``, part, words)
+_TEMP_STEPS = (("stereo", "cameras", "cameras"), ("lasers", "lasers", "lasers"))
+#: how long the scanner takes to warm up (the owner's scanner: 5-6 degC in its first 20 minutes)
+_WARM_UP = "15 to 20 minutes"
 
 #: the wizard step of each action (``SetupState.steps`` ids) and its words
 STEPS: dict[str, str] = {
@@ -430,6 +451,54 @@ def _scan_words(part: str, f: dict, subj: str, s: str) -> tuple[str, dict | None
     tail = "; it may start to mislead the tracking." if lv >= 2 else "."
     return (f"{subj} show{s} the motion sensor (IMU) turning {f['value']:.3f}° a frame away from what the cameras "
             f"see (want under {lim.check:.3f}°){tail}", _action("imu"), None)
+
+
+def step_temperature_changes(block: dict | None) -> dict[str, float]:
+    """Per calibration step with a temperature, the scan's reading farthest from it minus the step's (degC, signed):
+    from the block's ``temperature_c.steps`` (X4l), else worked out from ``calibration.steps`` and
+    ``temperature_c.scan`` (a block written before X4l). Empty for a calibration without step temperatures or a scan
+    without readings."""
+    t = _at(block, ("temperature_c",))
+    steps = t.get("steps") if isinstance(t, dict) else None
+    if not isinstance(steps, dict):
+        from ohs.calib.scan_health import step_temperatures  # noqa: PLC0415
+
+        scan = t.get("scan") if isinstance(t, dict) else None
+        ok = isinstance(scan, dict) and all(_num(scan.get(k)) is not None for k in ("min", "max"))
+        steps = step_temperatures(scan if ok else None, _at(block, ("calibration", "steps")))
+    out = {}
+    for name, s in steps.items():
+        ch = s.get("change") if isinstance(s, dict) else None
+        lo, hi = (_num(ch.get("min")), _num(ch.get("max"))) if isinstance(ch, dict) else (None, None)
+        if lo is not None and hi is not None:
+            out[str(name)] = hi if abs(hi) >= abs(lo) else lo
+    return out
+
+
+def temperature_findings(block: dict | None, limit: float = TEMPERATURE_C) -> list[dict]:
+    """The scan's temperature against its calibration's camera step and laser step, each on its own
+    (:data:`TEMPERATURE_C`): one "Check recommended" finding per step that is off by ``limit`` degC or more, with
+    which calibration, by how much and what to do. Nothing for a calibration without step temperatures."""
+    changes = step_temperature_changes(block)
+    out = []
+    for step, part, words in _TEMP_STEPS:
+        d = changes.get(step)
+        if d is None or abs(d) < limit:
+            continue
+        if d > 0:
+            what = "camera" if part == "cameras" else "laser"
+            reason = (f"The scanner was {d:.1f} °C warmer than when the {words} were calibrated. Calibrate the {words} "
+                      f"again once the scanner has been on for {_WARM_UP}.")
+            act = _action(step, f"Once the scanner has been on for {_WARM_UP}, redo the {what} calibration"
+                          + (" (then the lasers and the motion sensor again)" if part == "cameras" else ""))
+        else:
+            reason = (f"The scanner was {-d:.1f} °C colder than when the {words} were calibrated: let it warm up for "
+                      f"{_WARM_UP} before you scan.")
+            act = _action("check", f"Let the scanner warm up for {_WARM_UP}, then run the calibration check")
+        # source "scans", as every finding of scan_status (the app's existing values); kind "temperature" tells it apart
+        out.append({"source": "scans", "level": 1, "part": part, "reason": reason, "action": act, "then": None,
+                    "kind": "temperature", "value": round(d, 2)})
+    return out
 
 
 def _from_scans(readings: list[tuple[dict, dict]], window: int, agree: int) -> tuple[list[dict], dict, int]:
@@ -646,9 +715,11 @@ def scan_status(block: dict | None, *, tracking_model: str | None = None, lines:
     """The status of one scan, from its own health block alone (written into its ``report.json`` as
     ``health_status``): what this scan saw, with no launch check, board check or other scan, so one
     scan is enough here. The same shape as :func:`status`, plus ``signs`` (what each kept sign read).
-    ``cpu_path``: :func:`cpu_path_case` of the scan's report (:func:`read_scan`)."""
+    ``cpu_path``: :func:`cpu_path_case` of the scan's report (:func:`read_scan`). The scan's temperature against
+    its camera and laser steps adds its findings too (:func:`temperature_findings`, kind ``"temperature"``)."""
     r = read_scan(block, tracking_model=tracking_model, lines=lines, frames=frames, cpu_path=cpu_path)
     findings, levels, _ = _from_scans([({}, r)], 1, 1)
+    findings += temperature_findings(block)  # X4l: warmer or colder than the camera / laser step, a warning only
     judged = ["motion sensor" if p == "imu" else PART_LABELS[p].lower() for p in PARTS if levels[p] is not None]
     if judged:
         valid = f"This scan shows nothing off for {_the_list(judged)}."
