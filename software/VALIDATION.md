@@ -10429,6 +10429,33 @@ The four laser sheets against the dense depth (which does not depend on the lase
 - **Not measured:** the graphics-card matcher's fractions of a pixel; the boss fits rest on one frame with lines on each boss.
 - Plan: FEATURE_PLAN X4r.
 
+## Live re-lock: a first build that never jumps and loses the scan (FEATURE_PLAN X4q-3, 2026-12-15)
+
+Built behind tracker settings that are off by default and that only the live scan would switch on: a second start from a decayed velocity, a refusal of a weak re-lock (fitness under 0.45) more than 20 mm from every start, and a hold of every re-lock until the mean fitness of the next two frames reaches 0.45. Tests on a frozen copy: graphics-card path 138 passed, processor path 130 passed and 8 skipped. Independent read: the default-off path is exact, the hold and its dropping keep the tracker's state right. **Not adopted, not committed:**
+
+| the whole scan replayed (192 s) | as committed | with the first build |
+|---|---|---|
+| handed frames tracked / lost | 1343 / 91 | 610 / 1307 |
+| a live pose farther than 5 mm from the Make mesh pose | at 95.4 s for 0.7 s (58 mm) and from 140.6 s for 4.9 s (94 mm) | never (worst 3.8 mm) |
+
+- It tracks to 61 s, drops a re-lock (fitness 0.44, the two frames after 0.36), and refuses every one after it. A replay cannot bring the hand back as a person would, but that first dropped re-lock was right.
+- The earlier run's re-locks, labelled by where the live path stands against the Make mesh path afterwards (within 1 to 2.6 mm at 74, 88, 102, 116, 128, 163, 176 and 191 s): right ones had fitness 0.31 to 0.47 with the frames after at 0.37 to 0.46, wrong ones 0.28 to 0.30 with 0.31 to 0.40. **The fit does not tell a right re-lock from a wrong one on this scan**; whole stretches of good tracking run at 0.37 to 0.47.
+- The builder's own measurement before building: carrying the velocity across the gap is no nearer the true place than standing still (43/43, 12/47, 84/92, 29/55, 86/101 mm at five re-locks).
+- Next: the accelerometer is recorded (about 390 readings a second) and the tracker uses only the gyro. A measurement of how well it predicts the hand's path across gaps of 0.13 to 2 s comes first.
+
+## The owner's four lasers: two line lenses turned for the wrong place (2026-12-15)
+
+From the four calibrated sheets (n.X + d = 0 in the left camera's frame, baseline 59.7 mm) and a picture of the built head. Inferred, not seen on the hardware:
+
+| channel | sheet | which laser it must be | |
+|---|---|---|---|
+| vertical | (0.933, 0.171, 0.318), -106.9 | a side laser, aimed as designed (crosses the centre at 248 mm) | good |
+| horizontal_2 | (0.164, 0.951, 0.262), -73.6 | the top laser, aimed as designed (crosses at 262 mm) | good |
+| horizontal | (-0.073, -0.997, 0.016), -4.8 | the other side laser, its line turned level: the sheet holds both cameras | measures nothing |
+| vertical_2 | (-0.997, 0.083, 0.004), -22.1 | the low laser, its line turned upright, 22 mm beside a camera | weak |
+
+The same in every calibration since 2026-12-14. The build guide has each lens turned to suit its channel's name; with three leads on other channels than the guide's, that turns two lenses the wrong way. Calibration passed all four (line residuals 0.05 to 0.22 mm): it checks that a line fits a plane, not that the plane can measure. FEATURE_PLAN X4r-1.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with
