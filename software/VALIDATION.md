@@ -10336,6 +10336,41 @@ The screen (interface session, commits 02381fb and 95488b7) was read by an indep
 - **A readout on a printed pattern (2026-12-15, morning, with the owner's yes):** the scanner faced the calibration board's pattern; in 4 x 6 s the step gave 1 width out of about 190 readings and said "The surface is not plain: aim the line at blank white paper" for nearly all the rest. Correct, and the screen and the guide say to use blank paper. Every laser off after, stored levels 0.
 - Not done: the screen on the real scanner in the owner's hands.
 
+## Live tracking on the owner's scan: its rate and its jumps (FEATURE_PLAN X4q, 2026-12-15)
+
+The owner, after a scan with the real scanner: "it jumped. the bad calibration wouldnt make it jump. that is a performance bug." The scan (Scan 10: 192 s, 10815 frames, four lasers, calibrated 10 minutes before) recorded 1462 frames handled live (7.6 a second), 142 lost and 14 re-locks at fitness 0.26 to 0.45; the camera skipped 723 frames in gaps of 3, 6 or 9, spread evenly.
+
+**The replay.** `live_replay.py` (work drive, `scratch\x4q`) offers a recording's frames at their recorded times to the app's own scan session (recorder, previews, mesh snapshots, the newest-frame slot) with no camera, board or server, and writes the time of every stage and every pose. Graphics-card path, this PC (Ryzen 7 7735U, Radeon 680M), Studio idle beside it with the camera connected, code of 95488b7:
+
+| run (first 30 s unless said) | frames a second | depth | tracking | whole frame (median) |
+|---|---|---|---|---|
+| the session as the app runs it | 7.16 | 73.7 ms | 46.6 ms | 124.5 ms |
+| no laser line finding | 7.98 | 68.9 ms | 39.8 ms | 110.9 ms |
+| no mesh snapshots | 8.16 | 69.8 ms | 42.5 ms | 115.5 ms |
+| no mesh snapshots, no previews | 8.32 | 68.7 ms | 42.4 ms | 113.2 ms |
+| 3 picture-saving threads instead of 8 (backlog 76) | 7.94 | 68.5 ms | 41.6 ms | 112.5 ms |
+| the same pipeline without the session (no recorder) | 11.32 | 35.3 ms | 47.4 ms | 84.5 ms |
+| the whole 192 s, the session as the app runs it | 7.50 | 69.5 ms | 41.8 ms | 113.6 ms |
+
+- The replay reproduces the live scan's rate (7.5 against 7.6) and its behaviour: 91 lost frames (too few inliers 78, low fitness 13) and 12 re-locks.
+- Inside the session the depth step on the graphics card takes twice as long (69 ms against 35 ms). It stays doubled with mesh snapshots and previews off, so the recorder (60 pictures of 2560x800 a second, compressed on the processor, which shares power and memory with this graphics chip) is the suspect. Not yet shown by a run without the recorder.
+- Laser line finding costs about 11 % of the rate; a mesh snapshot takes 49 to 67 ms early and 144 ms late in the scan (123 snapshots in 192 s); 113 stalls of more than 50 ms.
+
+**The jumps.** The live path of the whole-scan replay against the path Make mesh found for the same recording (`jumps.py`; relative steps, so no alignment is needed). Ordinary live steps disagree by 0.42 mm (median), 1.36 mm (90 %), 3.9 mm (99 %).
+
+| re-lock (frame index, time) | lost before | fitness | live step | Make mesh step | apart |
+|---|---|---|---|---|---|
+| 57081, 95.4 s | 2 frames, 0.62 s | 0.29 | 58.4 mm | 43.3 mm | 58 mm, 0.2 deg |
+| 59792, 140.6 s | 1 frame, 0.55 s | 0.30 | 39.6 mm | 84.3 mm | 94 mm, 0.7 deg |
+| 60931, 159.6 s | 2 frames, 0.58 s | 0.60 | 58.8 mm | 86.2 mm | 90 mm, 0.6 deg (Make mesh warns of a 28 mm jump of its own near 60912: doubtful) |
+| 58027, 111.2 s | 1 frame, 0.48 s | 0.65 | 11.9 mm | 12.1 mm | 0.3 mm |
+| 60294, 149.0 s | 1 frame, 0.78 s | 0.63 | 28.6 mm | 29.1 mm | 1.4 mm |
+
+- Seven other re-locks have no Make mesh pose to compare with (it was lost there too). After the 94 mm one the live pose stayed 94 mm off until tracking was lost for 45 frames (4.9 s); before and after, the two paths agree to 1 to 2.6 mm.
+- The wrong re-locks are pure translation: the gyro holds the rotation. Half a second passes between handled frames once one is lost, the hand really moved 43 to 86 mm in it (70 to 150 mm a second), and the search starts from the last pose with no translation. The gate then allows 80 to 160 mm and a fitness of 0.25, takes the first try that passes, and fuses the frame at once.
+- Fitness alone does not tell right from wrong (0.60 doubtful, 0.63 right), nor does distance alone (the hand's true step was as large as the wrong ones).
+- Not done: a run without the recorder; the fixes (X4q) and the same replay after them.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with
