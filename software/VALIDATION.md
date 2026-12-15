@@ -10142,9 +10142,9 @@ What was seen on the owner's scanner (rev1, 2026-12-14; temperatures from the co
 | scans, 19:01 to 19:15 | 31 to 33 °C | 0.5 to 0.9 px |
 | a scan of the afternoon, calibrated and scanned at about 26 °C | 26 °C | 0.1 px |
 | control board with the camera closed, 21:55 | 23.8 °C | |
-| camera running for 20 minutes, lasers off (night measurement) | settles at 26.5 °C | see "Left" in the plan |
+| camera running for an hour, lasers off (night measurement) | 26.5 °C, falling to 25.8 °C | the room was cooling |
 
-So the running camera accounts for under 3 °C at the board's sensor; the 30 to 33 °C of the evening were with the lasers on.
+The room explains the difference between the evening and the night: by the owner's estimate it was about 27 °C (80 °F) during the scans and about 21 °C (70 °F) at night. So the board ran about 5 °C above the room both times, with the lasers on and with them off: the scanner warms itself by about 5 °C in use, and the lasers add little to that. The board's sensor mostly follows the room. It does not see the cameras' own warmth: 3 minutes after the camera was switched off that night, the rows had moved by 0.13 px and the size reading by 0.2 %, with the board's temperature nearly unchanged.
 
 The scans' status stayed quiet about it: it compared with the calibration's last step (the motion sensor, 30.3 °C), not with the camera step (27.1 °C).
 
