@@ -10396,6 +10396,39 @@ The same replay of the owner's scan (first 30 s, graphics-card path, this PC, St
 - Tests (frozen copy of the index; test_server_session_live_load, test_server_session_capture, test_server_rewind, test_scan_hints, test_app_pipeline_features): graphics-card path 69 passed, processor path 69 passed. Four of the new tests failed on the old code (lasers on every frame; a total of 80 for 30; a snapshot over a tenth of the thread; a snapshot while lost), one more before its mend.
 - Replay, first 30 s: 7.94 frames a second against 7.20 (whole frame 113.2 ms against 123.8); with the pictures saved uncompressed as well, 9.94 (89.7 ms, depth 37.2 ms). The mesh limit shows only late in a long scan (a snapshot took 144 ms there); not measured over the whole scan yet.
 
+## Why the mesh of the owner's scan is lumpy and its bosses are not round (study, 2026-12-15)
+
+The owner's mesh of the same scan (no dot projector, four line lasers, calibrated ten minutes before) is lumpy, and bosses that are round on the part are not round on it; thinner (1 mm) lasers changed nothing. A study on the finished result and on single frames run again on the processor path (`D:\OpenHandScan-work\scratch\x4q\mesh`; nothing changed in the engine; the scan itself used the graphics-card matcher, which was not measured). Measured unless marked.
+
+| what | value |
+|---|---|
+| the result's own "sigma" (median) | 0.84 mm: the fusion's model value, whose constants were fitted on dot-projector simulations; not a measurement here |
+| one frame's depth on a plain patch (7 mm, against a smooth fit) | 0.34 mm rms |
+| the mesh over the same size (5 mm radius; 2.5 mm) | 0.35 mm; 0.16 mm |
+| what about 34 looks of independent noise would leave | about 0.06 mm |
+| a single frame laid on the finished mesh moves by | 0.28 to 0.75 mm and 0.12 to 0.40 degrees (6 frames), and still differs by 0.58 to 0.71 mm (median) |
+| vertices with a second sheet 0.6 to 10 mm behind them | 6.3 %; the table comes out as four bands over 6 mm |
+| the path | two jumps of 43 and 74 mm inside 0.2 s near frames 60878 and 60912 |
+| the processor matcher's fractions of a pixel | 19 % of pixels at .0-.1 against 5 % at .5 (even would be 10 %) |
+| the 0.40 px row offset, on the dense depth | 0.16 mm of depth, no change in roughness |
+| a laser line, along itself | 0.007 to 0.04 mm rms (dense depth at the same pixels 0.09 to 0.48 mm) |
+| whole laser lines against the mesh on a boss | 0.8 to 1.0 mm inside it, a different offset in each frame |
+| a surface from the laser points alone, on the two bosses | rougher than the mesh: 0.63 / 0.69 mm against 0.43 / 0.50 mm |
+
+The four laser sheets against the dense depth (which does not depend on the laser calibration), 6 frames:
+
+| sheet | found |
+|---|---|
+| vertical | 0.06 degrees and 0.02 mm from its calibration; points +0.17 mm |
+| vertical_2 | 0.02 degrees from its calibration, points +0.38 mm off it |
+| horizontal_2 | 1.44 degrees off its calibration: -2.75 mm per 100 mm of depth, about 1.4 mm either way over the working range; its points' worst twentieth is 13.7 mm off (taken for another sheet) |
+| horizontal | the sheet passes 4.8 mm from the left camera and 9.1 mm from the right one, in every calibration since 2026-12-14 (3.9 to 10 mm): its line stays on almost the same row whatever the depth, 9.2 mm of depth for a pixel at 300 mm against 0.8 to 1.1 mm for the others. The engine already throws out about 99 % of its points |
+
+- **Read:** the lumps are not picture noise, which would have averaged away. About nine tenths of them are errors that stay (inferred from the rows above): frames registered 0.3 to 0.8 mm from each other, and the matcher's repeated ripple. The 5 mm smoothing of the laser refinement cannot remove lumps shorter than 5 mm.
+- **The laser lines are not the limit** (0.01 mm along a line), which is why thinner lasers looked the same. Where each whole line lands is: the frame's pose and the sheet's calibration. The curve adjustment, which moves poses only, made its held-out crossings worse (0.775 to 0.842 mm) and was not applied: a sheet 1.4 degrees off cannot be mended by moving poses.
+- **Not measured:** the graphics-card matcher's fractions of a pixel; the boss fits rest on one frame with lines on each boss.
+- Plan: FEATURE_PLAN X4r.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

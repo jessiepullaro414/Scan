@@ -1724,6 +1724,18 @@ dot projector").*
 - **Test of the whole:** the replay of the owner's scan again: the rate, the lost frames, and no re-lock more than a few mm from the Make mesh path at frames 57081 and 59792; the scorecard for anything that reaches Make mesh.
 - **Beside it, a study (the owner the same day: "with the 1mm lasers it looks the same", "these are perfectly round and your version isnt"):** why the finished mesh is lumpy at 0.84 mm whatever the lasers and the calibration (the surface is made from the cameras' depth, the lasers only refine it; the lines disagree by up to 1 mm in the scan; one line lost three quarters of its points to the depth check), and what a surface from the lasers would give.
 
+### [ ] X4r. Round things come out round: the mesh without dots (L)
+
+The owner, 2026-12-15, with pictures of the mesh of their scan: "with the 1mm lasers it looks the same" and "these are perfectly round and your version isnt". The study (VALIDATION "Why the mesh of the owner's scan is lumpy") found the laser lines themselves good to 0.01 mm, and the error in where frames and laser sheets are placed: frames 0.3 to 0.8 mm from each other, one sheet 1.4 degrees off its calibration, one sheet aimed almost through the cameras, wrong re-locks inside Make mesh, and a ripple from the matcher. Every piece is judged on the scorecard (E-D1) and on the replay of this scan, and may thin or remove no thin part.
+
+- **X4r-1 (S), the sheet that measures nothing:** a laser sheet passing closer than about 40 mm to the camera that measures it is left out of the points, the crossings and the labelling, and calibration says so in plain words ("This laser's line cannot measure depth where it is aimed"). The owner checks where that laser sits.
+- **X4r-2 (M), the sheets are mended in the scan:** the curve adjustment fits each sheet's tilt and offset along with the poses, the held-out crossings decide (today's guard), and a sheet found off is reported. Goal: crossings from 0.82 mm to under 0.3 mm on this scan.
+- **X4r-3 (S), a laser point must agree with what is seen:** stricter labelling for a family of sheets that can be taken for each other (the 13.7 mm tail).
+- **X4r-4 (M), Make mesh's path:** no re-lock it cannot stand behind (X4q-3's rule, measured on the scorecard first), then one pass of every frame against the finished model before the last fusion (the doubled sheets, the 0.3 to 0.75 mm per frame).
+- **X4r-5 (S, a measurement first):** the fractions of a pixel of the graphics-card matcher; mend the sub-pixel step only if it shows the processor path's unevenness.
+- **X4r-6 (M, after 1 to 4):** the laser points shape the surface where they are dense (finer than the 5 mm smoothing). Today it would make the surface worse (0.63 against 0.43 mm).
+- **X4r-7 (S):** the "sigma" and "looks" shown without dots are honest for a scan without dots.
+
 ### [x] X5. A stress check, and lighter parts for 3D printing (L)
 *Asked for 2026-12-12, after a look at IMPLICIT (implicit.build: "lighter parts with lattices", in the browser).
 Ideas only: nothing of it is used.*
