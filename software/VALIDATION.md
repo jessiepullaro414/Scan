@@ -10307,6 +10307,25 @@ Tests (frozen copy of the index):
 - `tests/test_calib_warmup.py` replays the night's real board temperatures (numbers only): on the cold start no "settled" before 25 minutes, warming by 6 minutes, settled by 35; on the quick restart no "settled" before 10 minutes. The new tests failed on the code before the mend.
 - Not covered: a scanner whose camera has been closed for a few minutes while the app stayed connected (the app keeps the camera open while connected, so this needs a disconnect). Not yet seen on the real scanner's screen.
 
+## The focus step's first run on the real scanner (FEATURE_PLAN X4m, 2026-12-15)
+
+The owner's scanner (rev1, firmware 1.4.0), fixed about 280 mm from the calibration paper, through the app's own routes: start, six seconds per laser, next four times, cancel. Lasers lit about 24 s in all, one at a time (the owner's permission for that night). Script `D:\OpenHandScan-work\scratch\hw\focus_trial.py`.
+
+| laser (settings name) | readings in 6 s | first reading after the switch | width (median) | line runs |
+|---|---|---|---|---|
+| vertical | 30 | 0.9 s | 3.61 px | across (horizontal) |
+| horizontal | 33 | 0.6 s | 3.75 px | across (horizontal) |
+| vertical_2 | 35 | 0.7 s | 3.41 px | up and down (vertical) |
+| horizontal_2 | 36 | 0.75 s | 3.81 px | up and down (vertical) |
+
+- Every reading found its line (no "no line" reading), also around the comparison pictures; the exposure went from -6 to -7 once by itself (19 % of the line flooded). The assumed delay after a switch (0.3 s and 3 pictures) was enough.
+- It ended with "Every laser has been focused and laser focusing is over. The lasers are off.", and a picture taken after shows no line. Each laser stayed lit for its 6 s and went off on command, so the client's heartbeat change ("A lost laser-off is left to the board's cut-off") behaves on the real board.
+- **A fault this run found, missed by both reviews:** after the step the app's stored laser levels read 100 % although nothing was lit (the step's "all dark" kept the levels and masked every channel). A later change of the dots alone, or of a laser's brightness share, would then have lit the lasers at 100 % unasked. Mended: the step's dark and its endings send a plain all-off. Five new tests failed first with the stored levels at (100, 100, 0) and, for the brightness share, a lit command after the step.
+- Tests after the mend (frozen copy of the index; 6 test files): graphics-card path: 187 passed (5.0 min), no driver timeout; processor path: 187 passed (4.9 min).
+- The same run again after the mend: 3 s per laser, 10 to 17 readings each, widths 3.55 to 3.99 px; afterwards the stored levels read 0 / 0 / 0, also after a change of the dots alone.
+- The settings names do not say which way a line runs on this build ("vertical" and "horizontal" both draw across); the step reports the direction it sees. For the screen, and for X4f.
+- Not done: turning a focus ring while the step runs (the owner's hands), the screen, the trigger as "next" on the real board.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

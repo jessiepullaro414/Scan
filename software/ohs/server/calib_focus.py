@@ -168,7 +168,9 @@ def light_function(mgr: Any, source: str, cam: Any, lines: tuple[str, ...]) -> C
         only = tuple(channels[n] for n in names)
         if len(only) > 1:
             raise ValueError("laser focusing lights one laser at a time")
-        if not dev.emitters_to(levels, only=only, quiet=True):
+        # every laser off is a plain all-off (levels 0, no ``only``): the board client keeps the levels "as set,
+        # before only", and 100/100 kept there would light the lasers on a later partial or brightness change
+        if not (dev.emitters_to(levels, only=only, quiet=True) if only else dev.emitters_to((0.0, 0.0, 0.0), quiet=True)):
             raise BoardError("the control board did not take the new levels")
 
     return light

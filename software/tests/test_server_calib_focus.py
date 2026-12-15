@@ -821,3 +821,69 @@ def test_the_heartbeat_keeps_a_lit_laser_lit(rig_factory):
     assert r.emits()[n:] == [] or all(lit_lasers(e)[0] <= 1 for e in r.emits()[n:])
     assert all(x == (PWM["vertical"],) for x in seen), set(seen)
     r.cal.cancel()
+
+
+# --------------------------------------------------------------------------- first run on the real scanner (2026-12-15)
+def _levels_all_zero(r: Rig) -> None:
+    """The board client's levels "as set" and the device state's are 0 after the step (no lasers lit later by a
+    partial level change or a brightness change)."""
+    assert tuple(r.st.devices._conn.pico.emitters) == (0, 0, 0), r.st.devices._conn.pico.emitters
+    assert all(v == 0 for v in r.st.devices.state()["pico"]["emitters"].values()), r.st.devices.state()["pico"]
+
+
+def _finish(r: Rig) -> None:
+    r.cal.start("focus")
+    for name in LASERS4:
+        wait_found(r, name, 1)
+        r.cal.focus_next()
+    assert not r.cal.active
+
+
+def test_after_cancel_the_stored_levels_are_zero(rig_factory):
+    r = rig_factory()
+    r.cal.start("focus")
+    wait_found(r, "vertical", 1)
+    r.cal.cancel()
+    _levels_all_zero(r)
+
+
+def test_after_finish_the_stored_levels_are_zero_and_later_changes_light_no_laser(rig_factory):
+    r = rig_factory()
+    _finish(r)
+    _levels_all_zero(r)
+    n = len(r.emits())
+    r.st.set_emitters({"dots": 20})  # a partial change, as POST /api/device/emitters {"dots": 20}
+    r.st.devices.set_laser_scales((1.0, 0.5, 1.0, 0.5))
+    later = r.emits()[n:]
+    assert later and all(lit_lasers(e)[0] == 0 for e in later), later
+    assert r.cam.lit_now() == ()
+
+
+def test_after_finish_a_brightness_change_sends_no_lit_command(rig_factory):
+    r = rig_factory()
+    _finish(r)
+    n = len(r.emits())
+    r.st.devices.set_laser_scales((1.0, 0.5, 1.0, 0.5))
+    assert all(lit_lasers(e)[0] == 0 for e in r.emits()[n:]), r.emits()[n:]
+    assert r.cam.lit_now() == ()
+
+
+def test_after_the_idle_end_the_stored_levels_are_zero(rig_factory, monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(calib_focus, "_clock", lambda: now[0])
+    r = rig_factory()
+    r.cal.start("focus")
+    wait_found(r, "vertical", 1)
+    now[0] = calib_focus.IDLE_S + 10.0
+    _wait(lambda: not r.cal.active, timeout=10, what="the idle end")
+    _wait(lambda: any(m.startswith(calib_focus.IDLE_WORDS) for _, m in r.told), timeout=10, what="the notice")
+    _levels_all_zero(r)
+
+
+def test_after_a_worker_failure_the_stored_levels_are_zero(rig_factory, monkeypatch):
+    r = rig_factory()
+    r.cal.start("focus")
+    wait_found(r, "vertical", 1)
+    monkeypatch.setattr(laser_focus, "measure", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
+    _wait(lambda: any(m.startswith(calib_focus.FAILED_WORDS) for _, m in r.told), timeout=20, what="the notice")
+    _levels_all_zero(r)
