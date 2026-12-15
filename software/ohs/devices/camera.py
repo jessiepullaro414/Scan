@@ -102,6 +102,9 @@ _AUTO_EXPOSURE_MANUAL = 0.25
 _AUTO_EXPOSURE_MANUAL_V4L2_MENU = 1.0
 _AUTO_EXPOSURE_AUTO = 0.75
 _AUTO_EXPOSURE_AUTO_V4L2_MENU = 3.0
+#: how long (s) ``info``, ``set_exposure`` and ``set_gain`` wait for the camera while the grab thread holds it (a
+#: camera stuck in ``grab()``), as ``apply_exposure`` and ``close`` do: the status path never waits longer
+_CAP_LOCK_TIMEOUT_S = 2.0
 
 
 # --------------------------------------------------------------------------- helpers
@@ -570,6 +573,8 @@ class StereoCamera:
         self._error: str | None = None
         self._clock = _FrameClock()
         self._judge = _WaitJudge()
+        self._cap_props: tuple[int, int, float, str] | None = None  # the driver's last values read (info)
+        self._info_busy = False  # the last info found the camera stuck in grab()
 
     # ------------------------------------------------------------------ lifecycle
     def open(self) -> None:
@@ -697,6 +702,16 @@ class StereoCamera:
 
     # ------------------------------------------------------------------ frames
     def _grab_loop(self) -> None:
+        """The grab thread. An error that is not a camera (cv2) error, from the frame clock, the timing judge or
+        numpy, ends it the way a lost camera does (:meth:`_fail`: :meth:`read` raises the reason), never silently."""
+        try:
+            self._grab_frames()
+        except Exception as e:  # noqa: BLE001  (logged with its traceback, then reported as the camera's error)
+            log.exception("camera %d: the frame thread failed", self.params.index)
+            self._fail(f"camera {self.params.index} stopped delivering frames because of a program error "
+                       f"({type(e).__name__}: {e}); connect the camera again")
+
+    def _grab_frames(self) -> None:
         caps = self._caps
         clock, judge = self._clock, self._judge
         last_ok = time.perf_counter()
@@ -785,12 +800,20 @@ class StereoCamera:
                 self._cond.wait(remaining)
 
     # ------------------------------------------------------------------ controls / info
-    def set_exposure(self, value: float) -> None:
-        """Manual exposure in backend-native units (module docstring). Also used on re-open."""
+    def set_exposure(self, value: float) -> bool:
+        """Manual exposure in backend-native units (module docstring). Also used on re-open. False when not sent
+        (kept for the next open): the grab thread held the camera for :data:`_CAP_LOCK_TIMEOUT_S` (a camera stuck in
+        ``grab()``), as :meth:`apply_exposure`."""
         self.params.exposure = float(value)
-        with self._cap_lock:
+        if not self._cap_lock.acquire(timeout=_CAP_LOCK_TIMEOUT_S):
+            log.warning("camera exposure %s not sent: the camera is stuck in grab()", value)
+            return False
+        try:
             for c in self._caps:
                 _set_exposure(c, self._backend, value)
+            return True
+        finally:
+            self._cap_lock.release()
 
     def apply_exposure(self, value: float | None) -> bool:
         """An exposure for a while (backend-native units; None = automatic), the configuration
@@ -812,11 +835,18 @@ class StereoCamera:
         """Back to the configured exposure: ``params.exposure``, or automatic when none is set."""
         return self.apply_exposure(self.params.exposure)
 
-    def set_gain(self, value: float) -> None:
+    def set_gain(self, value: float) -> bool:
+        """Gain (backend-native units), also used on re-open. False when not sent, as :meth:`set_exposure`."""
         self.params.gain = float(value)
-        with self._cap_lock:
+        if not self._cap_lock.acquire(timeout=_CAP_LOCK_TIMEOUT_S):
+            log.warning("camera gain %s not sent: the camera is stuck in grab()", value)
+            return False
+        try:
             for c in self._caps:
                 _set_gain(c, self._backend, value)
+            return True
+        finally:
+            self._cap_lock.release()
 
     @property
     def info(self) -> dict:
@@ -825,26 +855,41 @@ class StereoCamera:
         Once open, also where the frame times come from (``frame_times``: "camera" for the
         camera's frame clock, "arrival" for arrival times) and the frame period found in ms
         (``frame_period_ms``: the camera's, or the arrivals' average).
+
+        ``busy``: True when the grab thread held the camera for :data:`_CAP_LOCK_TIMEOUT_S` (a camera stuck in
+        ``grab()``): the driver's values are then the last ones read (the configured ones if none was), so a status
+        call never waits longer.
         """
         p = self.params
         d: dict[str, Any] = {"index": p.index, "second_index": p.second_index, "synced": p.second_index is None,
                              "swap_lr": p.swap_lr, "open": bool(self._caps), "backend": self._backend}
         if not self._caps:
-            d.update(width=p.width, height=p.height, fps=p.fps, fourcc=p.fourcc, measured_fps=0.0, frames=0)
+            d.update(width=p.width, height=p.height, fps=p.fps, fourcc=p.fourcc, measured_fps=0.0, frames=0, busy=False)
             return d
-        with self._cap_lock:
-            c = self._caps[0]
-            w, h = int(c.get(cv2.CAP_PROP_FRAME_WIDTH)), int(c.get(cv2.CAP_PROP_FRAME_HEIGHT))
-            fps, fourcc = float(c.get(cv2.CAP_PROP_FPS)), _decode_fourcc(c.get(cv2.CAP_PROP_FOURCC))
-        if len(self._caps) == 2:
-            w *= 2
+        caps = self._caps
+        busy = not self._cap_lock.acquire(timeout=_CAP_LOCK_TIMEOUT_S)
+        if not busy:
+            try:
+                c = caps[0]
+                w, h = int(c.get(cv2.CAP_PROP_FRAME_WIDTH)), int(c.get(cv2.CAP_PROP_FRAME_HEIGHT))
+                fps, fourcc = float(c.get(cv2.CAP_PROP_FPS)), _decode_fourcc(c.get(cv2.CAP_PROP_FOURCC))
+            finally:
+                self._cap_lock.release()
+            if len(caps) == 2:
+                w *= 2
+            self._cap_props = (w, h, fps, fourcc)
+        else:
+            if not self._info_busy:
+                log.warning("camera status: the camera is stuck in grab(); showing its last known settings")
+            w, h, fps, fourcc = self._cap_props or (p.width, p.height, float(p.fps), p.fourcc)
+        self._info_busy = busy
         f = self._latest
         if f is not None:  # the delivered frames are the ground truth
             w, h = 2 * f.image_size[0], f.image_size[1]
         d.update(width=w, height=h, fps=fps, fourcc=fourcc, measured_fps=round(self._fps_est, 2), frames=self._n_frames,
                  frame_times=self._clock.mode, frame_clock=self._clock.source or None,
                  frame_period_ms=round(self._clock.period * 1e3, 6),
-                 frame_times_reason=self._clock.reason or None)
+                 frame_times_reason=self._clock.reason or None, busy=busy)
         return d
 
 

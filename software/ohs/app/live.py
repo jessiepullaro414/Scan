@@ -39,6 +39,7 @@ import collections
 import contextlib
 import logging
 import math
+import os
 import queue
 import signal
 import threading
@@ -378,6 +379,92 @@ UNCOMPRESSED_FLOOR_BYTES = 10 << 30
 UNCOMPRESSED_MIN_FREE_BYTES = 600 * UNCOMPRESSED_BYTES_PER_S + UNCOMPRESSED_FLOOR_BYTES
 #: how often (s) a recorder writing uncompressed frames looks at the drive's free space
 DISK_CHECK_S = 1.0
+#: how long (s) :meth:`Recorder.close` waits while the writing makes no progress (no frame, IMU batch or event
+#: written, no frame file finished, no step of the close done) before it gives up: a drive pulled, asleep or held. A
+#: slow drive that still writes is waited for, however long its queue takes
+RECORDER_CLOSE_TIMEOUT_S = 15.0
+#: the control board's counts of lost IMU samples (``Pico.stats``) a recording's ``meta.json`` keeps (``imu_link``)
+IMU_LINK_KEYS = ("imu_dropped", "imu_gaps")
+
+
+def _int_or_none(v: Any) -> int | None:
+    try:
+        return int(v)
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def imu_link_delta(start: dict | None, end: dict | None) -> dict | None:
+    """The control board's IMU samples lost during a recording, for ``Recorder.close(imu_link=...)``: ``end`` minus
+    ``start`` (``Pico.stats`` at the recording's start and at its end) for :data:`IMU_LINK_KEYS`. None without ``end``
+    (no board); ``end`` itself without ``start`` or when a count went down (the board was opened again meanwhile). A
+    count the board does not report (or not as a number) is None: not known, never 0 ("none lost")."""
+    if not end:
+        return None
+    e = {k: _int_or_none(end.get(k)) for k in IMU_LINK_KEYS}
+    s = {k: _int_or_none((start or {}).get(k)) for k in IMU_LINK_KEYS}
+    reopened = any(e[k] is not None and s[k] is not None and e[k] < s[k] for k in IMU_LINK_KEYS)
+    return {k: (None if v is None else v if reopened or s[k] is None else v - s[k]) for k, v in e.items()}
+
+
+def _imu_link_meta(v: Any) -> dict | None:
+    """``close(imu_link=...)`` as ``meta.json`` keeps it: :data:`IMU_LINK_KEYS` that are given, each a whole number
+    or None (not known); None for nothing to keep (no board)."""
+    if not isinstance(v, dict):
+        return None
+    out = {k: _int_or_none(v[k]) for k in IMU_LINK_KEYS if k in v}
+    return out or None
+
+
+# ---- recordings whose Recorder.close gave up and whose writer has not finished (this process): the app leaves their
+# folders alone (no compaction, no trash) until it has; listeners hear when such a close finishes late
+_unfinished_lock = threading.Lock()
+_unfinished: set[str] = set()
+_late_listeners: list[Callable[[Path, dict], None]] = []
+
+
+def _path_key(path: str | Path) -> str:
+    return os.path.normcase(os.path.abspath(os.fspath(path)))
+
+
+def _mark_unfinished(path: str | Path, on: bool) -> None:
+    with _unfinished_lock:
+        (_unfinished.add if on else _unfinished.discard)(_path_key(path))
+
+
+def recording_unfinished(path: str | Path) -> bool:
+    """True while the recording folder ``path`` is still being written by a :class:`Recorder` whose close gave up
+    waiting for the drive (:data:`RECORDER_CLOSE_TIMEOUT_S`): its threads may still write there."""
+    with _unfinished_lock:
+        return _path_key(path) in _unfinished
+
+
+def unfinished_recordings() -> list[Path]:
+    """The folders :func:`recording_unfinished` says yes for."""
+    with _unfinished_lock:
+        return [Path(p) for p in sorted(_unfinished)]
+
+
+def add_late_finish_listener(fn: Callable[[Path, dict], None]) -> None:
+    """``fn(path, summary)`` is called (in the recorder's close thread) when a close that gave up finishes late."""
+    with _unfinished_lock:
+        _late_listeners.append(fn)
+
+
+def remove_late_finish_listener(fn: Callable[[Path, dict], None]) -> None:
+    with _unfinished_lock:
+        with contextlib.suppress(ValueError):
+            _late_listeners.remove(fn)
+
+
+def _tell_late_finish(path: Path, summary: dict) -> None:
+    with _unfinished_lock:
+        listeners = list(_late_listeners)
+    for fn in listeners:
+        try:
+            fn(Path(path), dict(summary))
+        except Exception:  # noqa: BLE001  (a listener's error never stops the close)
+            log.exception("telling that the recording %s finished late failed", path)
 
 
 def _free_bytes(path: str | Path) -> int:
@@ -477,7 +564,12 @@ class Recorder:
         self.writer = RecordingWriter(self.path, source=source, frame_format=fmt, **(meta or {}), **extra)
         self._t_disk = time.monotonic()
         if calib is not None:
-            self.writer.write_calibration(calib)
+            try:
+                self.writer.write_calibration(calib)
+            except BaseException:  # the writer's files and threads are open: closed before the error goes on
+                with contextlib.suppress(Exception):
+                    self.writer.close()
+                raise
         self._q: queue.Queue = queue.Queue()  # bounded by the budget below (frames), IMU and events are small
         self._held: collections.deque[tuple[float, int]] = collections.deque()  # (t_host, bytes) of each frame held
         self._held_bytes = 0
@@ -486,6 +578,14 @@ class Recorder:
         self.stopped: str | None = None  # why the recording stopped by itself (the budget), in plain words
         self.stop_info: dict | None = None
         self.n_refused = 0  # frames refused after the stop
+        self.n_imu_refused = 0  # IMU samples refused after the stop
+        self.n_events_refused = 0  # events refused after the stop
+        # close() gave up waiting for a writer that made no progress (RECORDER_CLOSE_TIMEOUT_S): why, in plain words
+        self.unfinished: str | None = None
+        self._progress = 0  # items written by the recorder thread and steps of the close done (close's bound)
+        self._note_lock = threading.Lock()  # the "not finished" note in meta.json vs the late end of the close
+        self._finished = False
+        self._note_written = False
         self.n_frames = 0
         self.n_imu = 0
         self.n_events = 0
@@ -543,11 +643,23 @@ class Recorder:
         self._q.put(("s", dict(self.stop_info)))
 
     def put_imu(self, samples: list[ImuSample]) -> None:
-        if samples and not self._closed and self.stopped is None:
+        """Queue IMU samples; never blocks. After the stop they are refused and counted (``n_imu_refused``)."""
+        if not samples or self._closed:
+            return
+        with self._held_lock:
+            if self.stopped is not None:
+                self.n_imu_refused += len(samples)
+                return
             self._q.put(("i", list(samples)))
 
     def put_event(self, event: Event) -> None:
-        if not self._closed and self.stopped is None:
+        """Queue one event; never blocks. After the stop it is refused and counted (``n_events_refused``)."""
+        if self._closed:
+            return
+        with self._held_lock:
+            if self.stopped is not None:
+                self.n_events_refused += 1
+                return
             self._q.put(("e", event))
 
     @property
@@ -613,6 +725,7 @@ class Recorder:
                 if self.error is None:
                     log.exception("writing to %s failed", self.path)
                 self.error = e
+            self._progress += 1
 
     def _check_disk(self) -> None:
         """Uncompressed frames: about once every :data:`DISK_CHECK_S`, the frames that follow become PNG files when the
@@ -641,30 +754,139 @@ class Recorder:
         err = None if self.error is None else str(self.error)
         if self.stopped is not None:  # after a write error's text, never instead of it
             err = self.stopped if err is None else f"{err}; {self.stopped}"
+        unfinished = self.unfinished
+        if unfinished is not None:  # close() gave up waiting for the drive: said last, never instead of the others
+            err = unfinished if err is None else f"{err}; {unfinished}"
         return {"path": self.path, "n_frames": self.n_frames, "n_imu": self.n_imu, "n_events": self.n_events,
                 "duration_s": dur, "error": err, "stopped": self.stopped, "n_refused": self.n_refused,
-                "n_failed": self.n_failed, "n_written": self.n_frames - self.writer.n_failed}
+                "n_failed": self.n_failed, "n_written": self.n_frames - self.writer.n_failed,
+                "n_imu_refused": self.n_imu_refused, "n_events_refused": self.n_events_refused,
+                "unfinished": unfinished}
 
     def close(self, **meta: Any) -> dict:
-        """Write everything still queued, update ``meta.json`` and close the folder."""
+        """Write everything still queued, update ``meta.json`` and close the folder.
+
+        Never waits forever: when the writing makes no progress for :data:`RECORDER_CLOSE_TIMEOUT_S` (the drive does
+        not answer: pulled, asleep, held) it returns; the summary's ``error`` and ``unfinished`` say the recording is
+        not finished, ``meta.json`` gets ``incomplete`` and ``writer_unfinished`` (written beside the stuck writer,
+        when the drive takes it), and if the drive answers again the close ends in the background and the note goes.
+        ``imu_link``: the control board's IMU samples lost during the recording (:func:`imu_link_delta`), kept in
+        ``meta.json`` when there are any numbers (None: no board, nothing kept)."""
         with self._lock:
             if self._closed:
                 return self.summary()
             self._closed = True
+        link = _imu_link_meta(meta.pop("imu_link", None))
+        if link is not None:
+            meta["imu_link"] = link
         self._q.put(None)
-        self._thread.join()
-        s = self.summary()
-        if self.stop_info is not None:  # the frames refused after the stop are known now
-            self.writer.update_meta(recording_stopped={**self.stop_info, "frames_refused": self.n_refused})
-        self.writer.update_meta(n_imu=s["n_imu"], n_events=s["n_events"], duration_s=round(s["duration_s"], 4), **meta)
+        done = threading.Event()
+        closer = threading.Thread(target=self._finish, args=(meta, done), name="ohs-recorder-close", daemon=True)
+        closer.start()
+        if not self._wait_with_progress(done):
+            self._give_up(meta)
+        return self.summary()
+
+    def _progress_mark(self) -> tuple[int, int, int]:
+        """What changes while the writing goes on: items written here, frame files finished by the writer and the
+        steps of the writer's own close done (its files closed, ``meta.json`` flushed to the disk)."""
+        return self._progress, self.writer.n_writes_done, int(getattr(self.writer, "close_steps", 0))
+
+    def _wait_with_progress(self, done: threading.Event) -> bool:
+        """Wait for ``done`` while the writing makes progress; False after :data:`RECORDER_CLOSE_TIMEOUT_S` without."""
+        last, t_last = self._progress_mark(), time.monotonic()
+        while not done.wait(0.05):
+            mark, now = self._progress_mark(), time.monotonic()
+            if mark != last:
+                last, t_last = mark, now
+            elif now - t_last >= float(RECORDER_CLOSE_TIMEOUT_S):
+                return done.is_set()
+        return True
+
+    def _finish(self, meta: dict, done: threading.Event) -> None:
+        """The close's work (thread ``ohs-recorder-close``): the queue written, ``meta.json`` updated, the folder
+        closed. ``done`` is set at its end, also when :meth:`close` gave up waiting before (then the recording is
+        finished late: the note that it was not is taken back, :func:`recording_unfinished` says no again and the
+        late-finish listeners are told)."""
+        late = False
         try:
-            self.writer.close()
-        except Exception as e:  # a failed frame write, reported in the summary
-            if self.error is None:
-                self.error = e
-        s = self.summary()  # with every failed frame write counted (the writer knows them all once closed)
-        log.info("recording %s: %d frames, %d IMU samples, %.1f s", self.path, s["n_frames"], s["n_imu"], s["duration_s"])
-        return s
+            try:
+                self._thread.join()
+                self._progress += 1
+                s = self.summary()
+                if self.stop_info is not None:  # the frames, IMU samples and events refused after the stop are known
+                    self.writer.update_meta(recording_stopped={**self.stop_info, "frames_refused": self.n_refused,
+                                                               "imu_refused": self.n_imu_refused,
+                                                               "events_refused": self.n_events_refused})
+                self.writer.update_meta(n_imu=s["n_imu"], n_events=s["n_events"],
+                                        duration_s=round(s["duration_s"], 4), **meta)
+                self._progress += 1
+                try:
+                    self.writer.close()
+                except Exception as e:  # a failed frame write, reported in the summary
+                    if self.error is None:
+                        self.error = e
+            except Exception as e:  # noqa: BLE001  (not the writer's own steps: said, and the files closed all the same)
+                log.exception("closing the recording %s failed", self.path)
+                if self.error is None:
+                    self.error = e
+                with contextlib.suppress(Exception):
+                    self.writer.close()
+            with self._note_lock:
+                self._finished = True
+                late = self.unfinished is not None
+                if late:
+                    self.unfinished = None  # it is finished after all
+                    if self._note_written:  # meta.json said it was not: written again without the note
+                        try:
+                            self.writer.save_meta()
+                        except Exception as e:  # noqa: BLE001  (logged: the note stays in meta.json)
+                            log.error("recording %s: meta.json could not be written again: %s", self.path, e)
+            if late:
+                log.warning("recording %s: finished after all, after its close had stopped waiting; meta.json is "
+                            "complete", self.path)
+            s = self.summary()  # with every failed frame write counted (the writer knows them all once closed)
+            log.info("recording %s: %d frames, %d IMU samples, %.1f s", self.path, s["n_frames"], s["n_imu"],
+                     s["duration_s"])
+        except Exception:  # noqa: BLE001  (a daemon thread: logged, close() reports what it knows)
+            log.exception("closing the recording %s failed", self.path)
+        finally:
+            if late:
+                _mark_unfinished(self.path, False)
+                _tell_late_finish(self.path, self.summary())
+            done.set()
+
+    def _give_up(self, meta: dict) -> None:
+        """:meth:`close` stopped waiting: say so (log, summary, :func:`recording_unfinished`) and note it in
+        ``meta.json`` from another thread (the writer's own thread is stuck; the note is written beside it, never
+        through its locks), with the counts known now."""
+        text = (f"Recording not finished: the drive did not answer for {float(RECORDER_CLOSE_TIMEOUT_S):.0f} s, so its "
+                "last frames may be missing (the frames written before are kept). Check that the drive is plugged in "
+                "and awake before the next scan.")
+        info = {"why": "the writer did not finish", "text": text, "waited_s": float(RECORDER_CLOSE_TIMEOUT_S),
+                "frames_put": int(self._n_put), "frames_handed": int(self.writer.n_handed),
+                "frames_written": int(self.writer.n_writes_done), "pid": os.getpid()}
+        s = self.summary()
+        counts = {"n_frames": int(self.writer.n_handed), "n_imu": int(s["n_imu"]), "n_events": int(s["n_events"]),
+                  "duration_s": round(float(s["duration_s"]), 4)}
+        with self._note_lock:
+            if self._finished:  # it finished just now
+                return
+            self.unfinished = text
+            _mark_unfinished(self.path, True)
+        log.error("recording %s: %s The writer thread is still waiting for the drive.", self.path, text)
+
+        def note() -> None:
+            with self._note_lock:
+                if self._finished:
+                    return
+                try:
+                    self.writer.save_meta(**{**counts, **meta, "incomplete": True, "writer_unfinished": info})
+                    self._note_written = True
+                except Exception as e:  # noqa: BLE001  (the drive does not take it either: the summary says it)
+                    log.error("recording %s: meta.json could not say the recording is not finished: %s", self.path, e)
+
+        threading.Thread(target=note, name="ohs-recorder-note", daemon=True).start()
 
 
 # --------------------------------------------------------------------------- results
@@ -965,9 +1187,12 @@ class LiveSession:
         new = cur * (1.25 ** step) if v4l else cur + step
         new = float(np.clip(new, 1.0, 10000.0)) if v4l else float(np.clip(round(new), -13.0, 0.0))
         try:
-            self.camera.set_exposure(new)
+            sent = self.camera.set_exposure(new)
         except Exception as e:
             self.flash(f"exposure: {e}")
+            return
+        if sent is False:  # a camera stuck in grab() did not take it (None: a camera that does not say, as before)
+            self.flash("exposure not sent: the camera is busy. Try again in a moment")
             return
         self.exposure = new
         desc = f"{new * 0.1:.1f} ms" if v4l else f"1/{2.0 ** -new:.0f} s"

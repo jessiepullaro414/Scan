@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import Any
 
 from ohs import __version__
+from ohs.io.recording import trim_torn_tail
 from ohs.server.protocol import ApiError, jsonable, now_iso, quality_or_none, sentence
 
 __all__ = ["KEEP_MODES", "ProjectStore", "RESULT_FILES", "SCAN_STATUSES", "free_name", "path_check_short", "report_summary",
@@ -554,14 +555,54 @@ class ProjectStore:
                         continue
                     res = d / "scans" / e["id"] / "result" / "mesh.ply"
                     e["status"] = "processed" if (e.get("status") == "processing" and res.is_file()) else "recorded"
-                    if not e.get("n_frames"):
-                        e["n_frames"] = _count_rows(d / "scans" / e["id"] / "recording" / "frames.csv")
+                    rec_dir = d / "scans" / e["id"] / "recording"
+                    trimmed = trim_torn_tail(rec_dir)  # a torn end left by a crash or power loss (leaves it alone when unsure)
+                    if not e.get("n_frames") or trimmed:
+                        e["n_frames"] = _count_rows(rec_dir / "frames.csv")
                     changed = True
                     fixed += 1
                     log.warning("scan %s/%s was interrupted (app stopped); marked %s", d.name, e["id"], e["status"])
                 if changed:
                     self._touch(data)
                     self._save(d.name, data)
+            fixed += self._mend_newest_recordings(active)
+        return fixed
+
+    def _mend_newest_recordings(self, active: set[tuple[str, str]]) -> int:
+        """A power loss in the minutes after Stop: the scan is already "recorded", but its last frame files may never
+        have reached the disk. Checks the recordings written within 5 minutes of the newest one (only those can be
+        torn) with :func:`ohs.io.recording.trim_torn_tail`, which changes nothing in a healthy recording. Returns how
+        many were mended. Called with the lock held."""
+        recent: list[tuple[float, str, str]] = []
+        for d in self.root.iterdir():
+            if not d.is_dir() or d.name.startswith(".") or not (d / "project.json").is_file():
+                continue
+            try:
+                data = self._load(d.name)
+            except ApiError:
+                continue
+            for e in data["scans"]:
+                if e.get("status") in ("recorded", "processed") and (d.name, e.get("id")) not in active:
+                    try:
+                        recent.append(((d / "scans" / e["id"] / "recording" / "frames.csv").stat().st_mtime, d.name, e["id"]))
+                    except OSError:
+                        pass
+        newest = max((t for t, _, _ in recent), default=None)
+        fixed = 0
+        for t, pid, sid in recent:
+            if newest is None or t < newest - 300:
+                continue
+            rec_dir = self.root / pid / "scans" / sid / "recording"
+            if not trim_torn_tail(rec_dir):
+                continue
+            data = self._load(pid)
+            for e in data["scans"]:
+                if e.get("id") == sid:
+                    e["n_frames"] = _count_rows(rec_dir / "frames.csv")
+            self._touch(data)
+            self._save(pid, data)
+            fixed += 1
+            log.warning("scan %s/%s: the end of its recording never reached the disk; it reads to its last whole frame", pid, sid)
         return fixed
 
 

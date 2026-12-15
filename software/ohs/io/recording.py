@@ -67,7 +67,7 @@ from ohs.types import Event, ImuSample, ScannerCalibration, StereoFrame
 
 __all__ = ["RecordingWriter", "RecordingReader", "FORMAT_VERSION", "FRAME_KINDS", "FRAME_FORMATS", "recorded_frame_rate",
            "effective_frame_step", "needs_compaction", "compact_recording", "find_uncompressed",
-           "RecordingCompactor", "COMPACT_WORKERS"]
+           "RecordingCompactor", "COMPACT_WORKERS", "trim_torn_tail", "TORN_ROWS_FILE"]
 
 log = logging.getLogger(__name__)
 FORMAT_VERSION = 1
@@ -190,6 +190,7 @@ class RecordingWriter:
         self._n = 0
         self._temps: list[float] = []  # temperature events (degC), for the meta.json summary
         self._closed = False
+        self.close_steps = 0  # steps of close() done (and meta.json writes flushed): progress for Recorder.close
         self._write_meta()
 
     # ------------------------------------------------------------------ writing
@@ -280,6 +281,12 @@ class RecordingWriter:
         :meth:`close`)."""
         return self._n_failed
 
+    @property
+    def n_writes_done(self) -> int:
+        """Frame files whose write has ended (written or failed): how far the writing has come, for a caller that
+        waits for it (``Recorder.close``)."""
+        return self._n - sum(1 for fut, _ in list(self._pending) if not fut.done())
+
     def _flush_now_and_then(self) -> None:
         """Flush the CSV files about once a second (no fsync), so a crash loses little. Hold ``self._lock``."""
         if time.monotonic() - self._t_flush >= 1.0:
@@ -334,6 +341,18 @@ class RecordingWriter:
     def update_meta(self, **kw: object) -> None:
         self.meta.update(kw)
 
+    def save_meta(self, **extra: object) -> None:
+        """Write ``meta.json`` now: :attr:`meta` with ``extra`` beside it (not kept in :attr:`meta`), through its own
+        temporary file, flushed to the disk, then renamed over it. Takes none of the writer's locks, so it works while
+        another thread is stuck in a write (``Recorder.close``'s note); :meth:`close` writes ``meta.json`` again."""
+        data = json.dumps({**self.meta, **extra}, indent=2, default=str).encode("utf-8")
+        tmp = self.path / "meta.json.save.tmp"
+        with open(tmp, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        _replace_retry(tmp, self.path / "meta.json")
+
     # ------------------------------------------------------------------ closing
     def _write_meta(self) -> None:
         """Replace ``meta.json`` whole: a temporary file in the folder, flushed to disk, then renamed over it."""
@@ -342,6 +361,7 @@ class RecordingWriter:
             fh.write(json.dumps(self.meta, indent=2, default=str))
             fh.flush()
             os.fsync(fh.fileno())
+        self.close_steps += 1  # flushed to the disk: progress for a caller that waits (Recorder.close)
         for attempt in range(50):  # Windows: a reader (a virus scanner, the scan list) may hold the file a moment
             try:
                 os.replace(tmp, dst)
@@ -365,6 +385,7 @@ class RecordingWriter:
             except Exception as e:  # noqa: BLE001  (raised after the folder is closed)
                 log.error("closing the recording %s: %s", self.path, e)
                 errors.append(e)
+            self.close_steps += 1
 
         def done_rows() -> None:
             with self._lock:
@@ -617,6 +638,134 @@ class RecordingReader:
         return np.load(f) if f.exists() else None
 
 
+# --------------------------------------------------------------------------- a tail torn by a hard reset
+#: where :func:`trim_torn_tail` keeps the rows it takes out of ``frames.csv``
+TORN_ROWS_FILE = "frames.torn.csv"
+
+
+def _has_bytes(p: Path) -> bool:
+    """The file has bytes; False when it is missing or empty. Any other error (a drive not ready, a permission error,
+    a share that dropped) is raised: it is not a missing file, and :func:`trim_torn_tail` leaves the recording alone."""
+    try:
+        return p.stat().st_size > 0
+    except FileNotFoundError:
+        return False
+
+
+def _frame_file_there(fdir: Path, name: str) -> bool:
+    """The row's frame can still be read from somewhere: its file has bytes, or its other format's file does (the
+    reader reads a compacted ``.pgm`` row's PNG, and a ``.png`` row's ``pgm`` file while compaction keeps it)."""
+    if _has_bytes(fdir / name):
+        return True
+    low = name.lower()
+    if low.endswith(".pgm"):
+        return _has_bytes(fdir / (name[:-4] + ".png"))
+    if low.endswith(".png"):
+        return _has_bytes(fdir / (name[:-4] + ".pgm"))
+    return False
+
+
+def _same_repair(a: object, b: dict) -> bool:
+    return isinstance(a, dict) and all(a.get(k) == b[k] for k in ("rows", "first_index", "last_index"))
+
+
+def trim_torn_tail(path: str | Path) -> int:
+    """Repair the end of a recording cut by a hard reset (a crash or power loss while recording): ``frames.csv`` is
+    flushed about once a second and the frame files are not flushed to the disk, so its last rows can name files that
+    never got there (missing or empty), and reading the recording would fail at its end. Returns the rows taken out.
+
+    Only the run of such rows at the very END goes, never a row in the middle (a hole there stays an error for the
+    reader) and never a row whose frame file (or its other format's file) has bytes. When no row before them has its
+    file (every file missing: not a torn end) nothing is done; an error while the files are checked other than a
+    missing file (a drive not ready, a permission error) leaves the recording as it is too. The rows taken out, and a
+    last line the reset cut short, are kept in :data:`TORN_ROWS_FILE` (header included, each line once); then
+    ``meta.json`` gets a note in its ``torn_tail`` list (how many, which indices, their kinds, why; earlier notes are
+    kept); then ``frames.csv`` is replaced whole. Each step is a temporary file flushed to the disk and renamed, in that
+    order, so a reset between two of them leaves a recording the next run finishes (one note, each row once). A
+    healthy recording is not touched (not a byte). Nothing is done to a recording whose compaction is
+    under way (``meta.json`` ``compacting``: the compactor owns ``frames.csv`` then and keeps its frames readable
+    itself), without a ``frames`` folder, or with an unreadable ``meta.json``. Meant to run once, where an
+    interrupted recording is repaired (the app's start), before the compactor starts."""
+    rec = Path(path)
+    fcsv, fdir = rec / "frames.csv", rec / "frames"
+    try:
+        if not fcsv.is_file() or not fdir.is_dir():
+            return 0
+        meta = _read_meta(rec)
+        if meta is None:
+            log.warning("recording %s: meta.json unreadable: its frame rows are not checked for a torn end", rec)
+            return 0
+        if meta.get("compacting"):
+            log.info("recording %s is being compacted: its frame rows are left to the compactor", rec)
+            return 0
+        with open(fcsv, newline="", encoding="utf-8") as fh:
+            lines = fh.readlines()
+        cut = lines.pop() if lines and not lines[-1].endswith(("\n", "\r")) else None
+        if len(lines) < 2:
+            return 0
+        header = next(csv.reader([lines[0]]))
+        if "file" not in header or "index" not in header:
+            return 0
+        fi, ii = header.index("file"), header.index("index")
+        ki = header.index("kind") if "kind" in header else -1
+        rows = list(csv.reader(lines[1:]))
+        k = len(rows)
+        while k > 0 and len(rows[k - 1]) > fi and not _frame_file_there(fdir, rows[k - 1][fi]):
+            k -= 1
+        if k == len(rows):
+            return 0
+        if k == 0:
+            log.warning("recording %s: none of its %d listed frame files is there: not a torn end, left as it is", rec,
+                        len(rows))
+            return 0
+        torn_lines = lines[1 + k:]
+        torn = rows[k:]
+        # 1. the rows taken out (each line once: a run cut off before frames.csv was replaced wrote them already)
+        side = rec / TORN_ROWS_FILE
+        old = _complete_lines(side) if side.is_file() else []
+        keep = old if old else [lines[0]]
+        new = [ln for ln in torn_lines if ln not in old]
+        if cut is not None and cut + "\r\n" not in old:
+            new.append(cut + "\r\n")
+        if new or not old:
+            _write_atomic(side, "".join(keep + new).encode("utf-8"))
+        # 2. the note, before frames.csv: a reset between the two leaves the note and the rows still listed, and the
+        # next run finishes the repair (it finds its own note there and adds none); 3. frames.csv without them
+        kinds: dict[str, int] = {}
+        if ki >= 0:
+            for r in torn:
+                kd = (r[ki] if len(r) > ki else "") or "both"
+                kinds[kd] = kinds.get(kd, 0) + 1
+        note = {"rows": len(torn), "first_index": _int_cell(torn[0], ii), "last_index": _int_cell(torn[-1], ii),
+                "file": TORN_ROWS_FILE, "why": "their frame files were missing or empty after the recording was cut "
+                "off (a crash or power loss): they never reached the disk",
+                "repaired": datetime.now(timezone.utc).isoformat(timespec="seconds")}
+        if kinds:
+            note["kinds"] = dict(sorted(kinds.items()))
+        if cut is not None:
+            note["cut_line"] = True
+        notes = meta.get("torn_tail")
+        notes = [notes] if isinstance(notes, dict) else list(notes) if isinstance(notes, list) else []
+        if not (notes and _same_repair(notes[-1], note)):
+            meta["torn_tail"] = notes + [note]
+            _write_atomic(rec / "meta.json", json.dumps(meta, indent=2, default=str).encode("utf-8"))
+        _write_atomic(fcsv, "".join(lines[:1 + k]).encode("utf-8"))
+        log.warning("recording %s: its last %d frame rows named files that never reached the disk (cut off by a crash "
+                    "or power loss): moved to %s; the recording reads to its last whole frame", rec, len(torn),
+                    TORN_ROWS_FILE)
+        return len(torn)
+    except (OSError, ValueError, csv.Error) as e:  # ValueError: a file that is not text (zeros a reset left)
+        log.error("recording %s: its torn end could not be repaired, it is left as it is: %s", rec, e)
+        return 0
+
+
+def _int_cell(row: list[str], i: int) -> int | None:
+    try:
+        return int(row[i])
+    except (IndexError, ValueError):
+        return None
+
+
 # --------------------------------------------------------------------------- compaction (pgm -> PNG)
 #: ``cv2.imwrite`` parameters of a compacted frame file: PNG at compression level 1, as a scan's PNG files are written
 COMPACT_PNG_PARAMS = [cv2.IMWRITE_PNG_COMPRESSION, 1]
@@ -700,6 +849,9 @@ def needs_compaction(path: str | Path) -> bool:
     rec = Path(path)
     meta = _read_meta(rec)
     if not meta or meta.get("frame_format") not in _UNCOMPRESSED or not (rec / "frames.csv").is_file():
+        return False
+    unfinished = meta.get("writer_unfinished")  # a Recorder's close gave up: its writer, in this process, still writes
+    if isinstance(unfinished, dict) and unfinished.get("pid") == os.getpid():
         return False
     done = meta.get("compacted")
     return not (isinstance(done, dict) and done.get("done"))

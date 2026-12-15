@@ -153,6 +153,9 @@ On a long part with nothing along its length to hold on to (a plain panel, a sil
 |---|---|
 | The disk is filling up | [See how much space a project takes](projects.md#see-how-much-space-a-project-takes), [Free space](projects.md#free-space) |
 | A scan or a project was deleted by mistake | [Restore from the trash, or empty it](projects.md#restore-from-the-trash-or-empty-it) |
+| **Recording not finished: the drive did not answer for 15 s** | The drive that holds your projects stopped answering while the scan was being saved. The frames written before are kept; the last ones may be missing. Check that the drive is plugged in and awake. If it answers again, the app says the scan **finished saving after all** and the scan is whole. |
+| **This scan's recording is still being written to the drive.** when you delete a scan or its project | The app is still saving that scan. Try again in a moment. If the drive was unplugged, plug it back in; if it stays stuck, close the app, start it again, then delete it. |
+| The power went out or the computer stopped during a scan | The scan is kept up to its last whole frame: when the app starts again it sets the incomplete last frames aside by itself. Press **Make mesh** as usual. |
 | You cannot find a file you downloaded | Files are saved as ordinary downloads; where they land depends on the window or browser. | [Where downloaded files go](getting-started.md#where-downloaded-files-go) |
 | You cannot find a mesh file | [Download a mesh](projects.md#download-a-mesh), [Where a project lives on disk](projects.md#where-a-project-lives-on-disk) |
 | You want to move your projects to another folder or disk, or back them up | [Move or back up your projects](projects.md#move-or-back-up-your-projects) |

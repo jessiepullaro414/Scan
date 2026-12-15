@@ -968,6 +968,13 @@ class DeviceManager:
             if self._conn is not None:
                 self._conn.scan_levels = None
 
+    def imu_link_counts(self) -> dict | None:
+        """The control board's counts so far (``Pico.stats``: ``imu_dropped``, ``imu_gaps`` and the others), None
+        without a board; a scan keeps what changed while it recorded (``live.imu_link_delta``)."""
+        c = self._conn
+        pico = None if c is None else c.pico
+        return None if pico is None else dict(getattr(pico, "stats", None) or {})
+
     def add_tap(self, tap: Any) -> None:
         """Also give every frame (``tap.on_frame(frame)``) and IMU batch (``tap.on_imu(samples)``) to ``tap``."""
         with self._lock:

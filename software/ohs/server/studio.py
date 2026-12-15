@@ -61,6 +61,8 @@ from pathlib import Path
 from typing import Any
 
 from ohs import __version__
+from ohs.app.live import (add_late_finish_listener, recording_unfinished, remove_late_finish_listener,
+                          unfinished_recordings)
 from ohs.server.calibration import CalibrationManager
 from ohs.server.demo import default_demo_dir
 from ohs.server.devices import DeviceManager
@@ -238,6 +240,7 @@ class Studio:
         compute.configure(getattr(getattr(self.cfg, "compute", None), "device", "auto"))
         threading.Thread(target=lambda: safe_call("choosing the compute device", compute.get_device),
                          name="ohs-compute", daemon=True).start()
+        add_late_finish_listener(self._late_recording)  # a scan whose close gave up and finished later
         self.compactor.start()
         self.compactor.kick()  # recordings left uncompressed when the app last stopped
         log.info("OpenHandScan Studio backend %s: projects in %s", __version__, self.projects_dir)
@@ -256,6 +259,7 @@ class Studio:
             safe_call("cancelling the calibration", self.calibration.shutdown)
         safe_call("disconnecting the device", self.devices.shutdown)
         safe_call("stopping the jobs", lambda: self.jobs.shutdown(timeout=10.0))
+        remove_late_finish_listener(self._late_recording)
         self._stop.set()
         for th in self._threads:
             join_thread(th, 3.0)
@@ -297,7 +301,10 @@ class Studio:
         return not self.calibration.active
 
     def _compaction_skip(self, path: Path) -> bool:
-        """A recording the device is replaying is left alone now (its reader holds the frame list)."""
+        """A recording the device is replaying is left alone now (its reader holds the frame list), and one whose
+        recorder's close gave up and is still writing it (``live.recording_unfinished``)."""
+        if recording_unfinished(path):
+            return True
         rp = self.devices.replay_path
         if rp is None:
             return False
@@ -311,6 +318,36 @@ class Studio:
         forget = getattr(self.processing, "recording_compacted", None)
         if forget is not None:
             forget(Path(path))
+
+    def _scan_of_recording(self, path: Path) -> tuple[str, str] | None:
+        """``(project id, scan id)`` of a scan's recording folder (``<projects>/<pid>/scans/<sid>/recording``)."""
+        try:
+            parts = Path(path).resolve().relative_to(Path(self.projects.root).resolve()).parts
+        except (OSError, ValueError):
+            return None
+        if len(parts) != 4 or parts[1] != "scans" or parts[3] != "recording":
+            return None
+        return parts[0], parts[2]
+
+    def _late_recording(self, path: Path, summary: dict) -> None:
+        """A scan's recording whose close gave up (the drive did not answer) finished after all: its entry gets the
+        real counts and loses the "not finished" error, then it may be compacted. Called in the recorder's thread."""
+        ids = self._scan_of_recording(path)
+        if ids is None:
+            return
+        fields: dict[str, Any] = {"n_frames": int(summary.get("n_written", summary.get("n_frames", 0))),
+                                  "duration_s": round(float(summary.get("duration_s", 0.0)), 3),
+                                  "error": f"recording problem: {summary['error']}" if summary.get("error") else None}
+        if summary.get("n_failed") is not None:
+            fields["frames_not_written"] = int(summary["n_failed"])
+        try:
+            scan = self.projects.update_scan(ids[0], ids[1], **fields)
+        except ApiError as e:  # the scan or its project is gone meanwhile
+            log.warning("a recording finished late, but its scan entry could not be updated: %s", e)
+            return
+        name = scan.get("name") or "The scan"
+        self.notify("info", f"“{name}” finished saving after all: {fields['n_frames']} frames.")
+        self.compactor.kick()
 
     def session_state(self) -> dict:
         s = self.session
@@ -725,6 +762,7 @@ class Studio:
             self._aim = None  # the scan has the lasers and dots now: no late switch-off
             self.last_project = project_id
             dev.attach(session)
+            session.imu_link_start = safe_call("reading the board's IMU counts", dev.imu_link_counts)
             notes = []
             if calib.imu is None:
                 notes.append("the motion sensor is not calibrated, so it does not help to follow the part")
@@ -786,6 +824,7 @@ class Studio:
         assert s is not None
         s.mark_stopping()
         self.publish_session()
+        s.imu_link_end = safe_call("reading the board's IMU counts", self.devices.imu_link_counts)
         self.devices.detach()
         try:
             summary = s.stop()
@@ -823,6 +862,10 @@ class Studio:
             s = self.session
             if s is not None and s.active and s.project_id == pid:
                 raise ApiError(409, "A scan of this project is recording.", "Stop the scan first.")
+            if any((self._scan_of_recording(p) or ("",))[0] == pid for p in unfinished_recordings()):
+                raise ApiError(409, "A scan of this project is still being written to the drive.",
+                               "Try again in a moment. If the drive was unplugged, plug it back in; if it stays stuck, "
+                               "close the app, start it again, then delete the project.")
             for job in self.jobs.active():
                 if job.meta.get("project_id") == pid:
                     raise ApiError(409, "A scan of this project is busy (its mesh is being made, aligned or merged).",
@@ -848,6 +891,10 @@ class Studio:
                 if isinstance(cont, dict) and cont.get("scan_id") == sid:
                     raise ApiError(409, "A second pass of this scan is recording.",
                                    "Stop the scan first, then move it to the trash.")
+            if recording_unfinished(self.projects.recording_dir(pid, sid)):
+                raise ApiError(409, "This scan's recording is still being written to the drive.",
+                               "Try again in a moment. If the drive was unplugged, plug it back in; if it stays stuck, "
+                               "close the app, start it again, then move the scan to the trash.")
             for job in self.jobs.active():
                 m = job.meta
                 if m.get("project_id") != pid:
