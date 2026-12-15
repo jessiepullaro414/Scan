@@ -10158,6 +10158,38 @@ Tests (frozen copy of the index, 14 test files: the warm-up, calibration health,
 - Independent review (read only): safe with mends, all applied: the notice just after connecting, the kept state forgotten after 2 minutes, no notice on a replay or the simulator, clearer sentences, and the notice can never stop a step from starting.
 - Not measured: the notice on the real scanner (the next calibration will show it), and whether the board's sensor follows the cameras closely enough for the rate limit.
 
+## The cameras' row drift during a scan (FEATURE_PLAN X4p study, 2026-12-14)
+
+A study on the owner's recordings of 2026-12-14 (rev1, processor path, nothing in the app changed). Scan A: the 5-minute scan of 19:10 with the 18:42 calibration (cameras calibrated at 27.1 °C, scan at 32.1 to 32.8 °C). Scan B, the control: the afternoon's scan with its own calibration, both at about 26 °C. The row mismatch between the two rectified pictures was fitted as a + b·x + c·y (a in px, b and c in px per 1000 px), with the matcher the scan's health check uses. On the calibration's own board pictures that matcher reads +0.02 px, so it is not biased.
+
+| pictures | time | board temperature | a | b | c |
+|---|---|---|---|---|---|
+| the calibration's own views | 18:42 | 27.1 °C | +0.04 | +0.09 | -0.12 |
+| the calibration check | 18:58 | | +0.41 | -0.05 | +0.06 |
+| six short scans | 19:00 to 19:09 | 31.2 to 32.1 °C | +0.45 to +0.62 | -0.34 to +0.63 | +0.27 to +0.59 |
+| scan A, first sixth | 19:10 | 32.1 °C | +0.31 | -0.16 | +0.44 |
+| scan A, last sixth | 19:15 | 32.8 °C | +0.85 | +0.05 | +0.70 |
+| scan B, whole | afternoon | 25.5 to 26.2 °C | -0.03 to -0.18 | +0.03 | +0.10 |
+
+- The constant follows time and temperature in scan A (they rise together there, so they cannot be told apart): +0.11 px a minute, with a step near 240 s.
+- Models with more terms (pitch and roll, three angles) leave the same scatter as the constant alone: 0.74 px against 0.72 to 0.75 px in A, 0.32 against 0.31 in B. What is left is matching noise.
+- From a pool of 400 matches the constant is known to 0.02 px; a three-term fit to 0.06 px. Per frame (about 70 matches in A) a three-term fit adds about 0.2 px of noise, as much as the term it corrects.
+
+What correcting it changes in the depth (60 frames of each scan, SGBM as in the report):
+
+| scan, size | correction | valid share | patch noise | laser points | laser minus stereo, median |
+|---|---|---|---|---|---|
+| A, full | none | 0.3116 | 0.184 mm | 2,453 | +1.57 mm |
+| A, full | constant | 0.3161 | 0.179 mm | 2,766 | +1.47 mm |
+| A, full | pitch and roll | 0.3160 | 0.179 mm | 2,664 | +1.58 mm |
+| B, full | none | 0.3438 | 0.176 mm | 2,710 | -0.57 mm |
+| B, full | constant | 0.3436 | 0.176 mm | 2,766 | -0.54 mm |
+
+- The surface does not move: the median depth change is 0.00 mm, the median absolute change 0.16 mm (one disparity step), in every third of the picture.
+- So a row mismatch of 0.5 to 0.9 px costs little with 7 px matching blocks, and it does not explain the 0.84 mm typical uncertainty of scan A's mesh.
+- Not seen by any row correction: the size error (-0.74 % at the 18:58 check) and the +1.5 mm between laser and stereo depth in A (-0.6 mm in B).
+- The study's scripts and outputs are in the work folder `scratch\rowdrift` (not in the repository).
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with
