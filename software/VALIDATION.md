@@ -10396,6 +10396,25 @@ The same replay of the owner's scan (first 30 s, graphics-card path, this PC, St
 - Tests (frozen copy of the index; test_server_session_live_load, test_server_session_capture, test_server_rewind, test_scan_hints, test_app_pipeline_features): graphics-card path 69 passed, processor path 69 passed. Four of the new tests failed on the old code (lasers on every frame; a total of 80 for 30; a snapshot over a tenth of the thread; a snapshot while lost), one more before its mend.
 - Replay, first 30 s: 7.94 frames a second against 7.20 (whole frame 113.2 ms against 123.8); with the pictures saved uncompressed as well, 9.94 (89.7 ms, depth 37.2 ms). The mesh limit shows only late in a long scan (a snapshot took 144 ms there); not measured over the whole scan yet.
 
+## The laser sheets are within 0.2 degrees of their calibration; mending them in the scan was measured and not built (FEATURE_PLAN X4r-2, 2026-12-15)
+
+The study below read one sheet (horizontal_2) as 1.44 degrees off its calibration, from two frames of dense depth. X4r-2 was to fit each sheet's tilt and offset in the curve adjustment and take the crossings from 0.8 mm to under 0.3 mm. Measured first on the owner's scan (200 frames, processor path), and not built:
+
+| Measure of each sheet against its calibration | horizontal_2 | vertical | vertical_2 |
+|---|---|---|---|
+| the crossings, one fit | 0.09 deg, +0.16 mm at 300 mm | 0.12 deg, -0.03 mm | 0.05 deg, -0.14 mm |
+| the crossings, four rounds with the curves taken again | 0.17 deg, +0.31 mm | 0.19 deg, -0.04 mm | 0.17 deg, -0.43 mm |
+| laser points against the fused mesh | 0.14 deg, +0.27 mm | 0.14 deg | 0.03 deg |
+| each frame's own dense depth (100 frames, no poses involved) | 0.10 deg, +0.33 mm | 0.13 deg, +0.02 mm | 0.03 deg, -0.07 mm |
+| the study (2 frames, dense depth) | 1.44 deg, +0.80 mm | | |
+
+- Four measures agree: every sheet is within 0.2 degrees and 0.45 mm at 300 mm. The 1.44 degrees was wrong: dense depth is poor along a level line (79 % of horizontal_2's points within 5 mm of it, spread 2 mm, against 99 % and 0.3 to 0.55 mm for the upright sheets), and the two frames had mislabelled points.
+- Fitting the sheets alone takes the crossings from 0.79 only to 0.72 to 0.76 mm, and the held-out check refuses it (ratios 0.835 and 0.94 against the 0.85 limit). Fitted together with the poses: 0.889 / 1.088, refused. One variant passed (0.46 / 0.49) only by fitting the held-out frames' own lines to the mesh, which is a leak, and it moved poses by up to 5.9 mm: not valid.
+- What the 0.8 mm is: per frame and per line. Two halves of one line's crossings in a frame agree (correlation 0.60), two sheets of one frame barely do (0.17), so it is not a pose error. Not a scale (best 1.0035: 0.77 mm), not linked to speed or depth, not mended by registering each frame's dense depth to the mesh (still 0.79 to 0.82 mm). Largest where horizontal_2 takes part (0.85 to 1.13 mm against 0.59 to 0.60 for upright pairs); it grows with the time between the frames (0.56 mm neighbours, 0.86 mm far apart).
+- The crossings are a weak gauge of a sheet: on a simulated orbit a sheet tilted 1.5 degrees raised the median miss only from 0.159 to 0.171 mm and halved the crossings (the search limits drop the points that miss most), and the fit left it 0.33 to 0.58 degrees off the truth.
+- Next: X4r-3 (horizontal_2's labelling) first; then the per-frame, per-line offset. What only the real scanner can show: with the scanner on a stand facing a flat plate, a still recording and one with light taps on the head (do the lines move in the picture: lasers loose in their holders?), and a slow pass over a flat plate.
+- Nothing in the code changed. Scripts and outputs: `D:\OpenHandScan-work\scratch\x4r\t2`.
+
 ## Why the mesh of the owner's scan is lumpy and its bosses are not round (study, 2026-12-15)
 
 The owner's mesh of the same scan (no dot projector, four line lasers, calibrated ten minutes before) is lumpy, and bosses that are round on the part are not round on it; thinner (1 mm) lasers changed nothing. A study on the finished result and on single frames run again on the processor path (`D:\OpenHandScan-work\scratch\x4q\mesh`; nothing changed in the engine; the scan itself used the graphics-card matcher, which was not measured). Measured unless marked.
@@ -10421,7 +10440,7 @@ The four laser sheets against the dense depth (which does not depend on the lase
 |---|---|
 | vertical | 0.06 degrees and 0.02 mm from its calibration; points +0.17 mm |
 | vertical_2 | 0.02 degrees from its calibration, points +0.38 mm off it |
-| horizontal_2 | 1.44 degrees off its calibration: -2.75 mm per 100 mm of depth, about 1.4 mm either way over the working range; its points' worst twentieth is 13.7 mm off (taken for another sheet) |
+| horizontal_2 | (corrected the same day, see "The laser sheets are within 0.2 degrees of their calibration": about 0.1 to 0.2 degrees, not 1.44) 1.44 degrees off its calibration: -2.75 mm per 100 mm of depth, about 1.4 mm either way over the working range; its points' worst twentieth is 13.7 mm off (taken for another sheet) |
 | horizontal | the sheet passes 4.8 mm from the left camera and 9.1 mm from the right one, in every calibration since 2026-12-14 (3.9 to 10 mm): its line stays on almost the same row whatever the depth, 9.2 mm of depth for a pixel at 300 mm against 0.8 to 1.1 mm for the others. The engine already throws out about 99 % of its points |
 
 - **Read:** the lumps are not picture noise, which would have averaged away. About nine tenths of them are errors that stay (inferred from the rows above): frames registered 0.3 to 0.8 mm from each other, and the matcher's repeated ripple. The 5 mm smoothing of the laser refinement cannot remove lumps shorter than 5 mm.
