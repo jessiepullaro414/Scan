@@ -10190,6 +10190,44 @@ What correcting it changes in the depth (60 frames of each scan, SGBM as in the 
 - Not seen by any row correction: the size error (-0.74 % at the 18:58 check) and the +1.5 mm between laser and stereo depth in A (-0.6 mm in B).
 - The study's scripts and outputs are in the work folder `scratch\rowdrift` (not in the repository).
 
+## Laser lines: focusing on the real scanner (FEATURE_PLAN X4m, 2026-12-14)
+
+The owner's rev1 scanner, four line lasers, 1280 x 800 pictures. Width = full width at half maximum across the line, each laser lit alone against a lasers-off picture, measured with a scratch script (crude: a box average along the line) and with `ohs.calib.laser_focus.measure`.
+
+| laser (channel, what it draws) | before, crude | before, `measure` | after, crude | after, `measure` |
+|---|---|---|---|---|
+| `v`, horizontal | 13.6 px | 13.0 to 13.2 | 4.3 px | 3.8 to 3.9 |
+| `h`, horizontal | 11.5 px | 10.6 to 10.7 | 5.1 px | 4.5 |
+| `v2`, vertical | 12.0 px | 10.2 to 10.3 | 4.8 px | 4.2 to 4.3 |
+| `h2`, vertical | 10.8 px | 9.8 | 4.8 px | 4.3 to 4.4 |
+
+- Before: on the printed board at 280 mm, 2.7 to 3.4 mm wide. After: on plain paper at 350 mm, about 1.4 to 1.6 mm (crude figures). The camera's own blur is part of both.
+- Before focusing, on a wall at 1.0 m (dark room, faint lines, rough): 4.4 to 5.2 mm. Nearly the same width at 0.3 m and 1 m means the beams left the heads close to parallel, not focused at the scanning distance.
+- Not measured: the width over the scanning distances after focusing; the scan's gain from thinner lines; the laser planes after focusing (the Lasers step has to be redone).
+
+The measuring code against the real pictures (three pictures per laser, with and without a lasers-off picture): all 8 cases read with a lasers-off picture; without one, the unfocused `v2` over the board's print is refused ("it runs at a slant": the print's edges, where the first version reported a false 6.6 px line), the others read 2 to 12 % lower than with one. With the hand-held sheet the paper's edge moved between the two pictures; the reading then comes from the lit picture alone and says so.
+
+The guidance (`FocusTracker`) replayed on the owner's four focusing runs (width and time only):
+
+| laser | readings | length | owner's best | tracker's best | first "thinner" | first "done" | restarts |
+|---|---|---|---|---|---|---|---|
+| `v` | 602 | 74 s | 3.39 px | 3.42 | 2.2 s | 29.5 s | 0 |
+| `h` | 1,850 | 358 s | 4.03 px | 4.05 | 4.4 s | 249.6 s | 0 |
+| `v2` | 207 | 25 s | 4.46 px | 4.46 | 6.8 s | 15.5 s | 0 |
+| `h2` | 340 | 46 s | 4.21 px | 4.22 | 1.2 s | 15.0 s | 0 |
+
+- Where the owner stopped 7 to 15 % wider than the best (`v`, `h`) it ends on "passed" or "steady", not "done"; that is true to the readings. Readings with a hand in the beam were not in the logs (they show as gaps, 1 to 43 per run), so the hold-back of odd readings is tested on synthetic data only.
+- A trimmed copy of the `v2` run (seconds and widths) is a fixture in the tests. No picture of the owner's is in the repository.
+
+Tests (frozen copy of the index, `-m "(slow or not slow) and not hardware"`; `tests/test_calib_laser_focus.py`, `tests/test_tools_laser_focus.py`, with `tests/test_tools_lasers_from_recording.py` and `tests/test_server_basic.py`):
+
+- graphics-card path: 76 passed (57 s); no driver timeout
+- processor path (`OHS_COMPUTE=cpu`): 76 passed (52 s)
+- Guards: 12 of the first round's new tests failed on the first version, 11 of the second round's on the version before it (a slanted line, a wide line over print, a moved paper edge, the wrong direction on a short strip, and the five guidance tests).
+- Independent review, two rounds (read only): safe with mends both times, all applied except a smudge narrower than the line's search window (no-background reading only).
+- Speed: one reading takes about 160 ms on this PC's processor (a 1280 x 800 picture), so about 6 a second.
+- Limits: nothing in the app uses this yet; the step and its screen are to come.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

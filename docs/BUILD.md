@@ -370,6 +370,10 @@ cross.
    whole module in its bore: the right laser until its line is exactly **vertical**, the top one
    until its line is exactly **horizontal**. A door frame or a level line on the wall helps. The
    two lines should form a "+".
+   The thinnest point is hard to judge by eye. On the first build all four lines were left about 3 mm wide, and
+   the laser calibration struggled with them; focused with the camera's help they came to about 1.5 mm at 30 cm.
+   The focus ring turns easily: once the line is thin, fix the ring with a small dab of hot glue or nail polish
+   beside it (not thread lock, which can crack plastic), and check the line again after.
 4. Snug the two M2 × 10 pinch screws. Do not over-tighten: the screw only has to stop the module
    turning, and too much force dents it.
 
