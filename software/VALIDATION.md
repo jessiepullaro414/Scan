@@ -10228,6 +10228,21 @@ Tests (frozen copy of the index, `-m "(slow or not slow) and not hardware"`; `te
 - Speed: one reading takes about 160 ms on this PC's processor (a 1280 x 800 picture), so about 6 a second.
 - Limits: nothing in the app uses this yet; the step and its screen are to come.
 
+## The laser planes from a recording of the board (FEATURE_PLAN X4n, 2026-12-14)
+
+`tools/lasers_from_recording.py`, a developer tool; the app does not use it. Simulator only: **no real recording has been through it**, and its gates were set on the simulator.
+
+- On the simulator's realistic rig, through the real fit: usable planes within 0.05 ° and 0.15 mm of the truth (16 views).
+- A laser missing from the white margin: not fitted, output not usable. A laser seen in one half of the recording only: the held-out check fails with its own words. A plane read 3 px off in half the views: refused (the first version called all three "sufficient").
+- The board is detected only in the frames used and their two neighbours (16 frames at every fifth: 10 detections).
+
+Tests (frozen copy of the index; `tests/test_tools_lasers_from_recording.py`, 18 tests, in the same run as the laser focus tests):
+
+- graphics-card path: 76 passed (57 s) for the whole run; no driver timeout
+- processor path (`OHS_COMPUTE=cpu`): 76 passed (52 s) for the whole run; after a last change to the tool's own description, its 18 tests again: passed
+- Guards: fed the first review's cases, the first version answered "sufficient" to each; 4 of the second round's tests failed on the version before it.
+- Independent review, two rounds (read only): first "not safe as is", then safe with mends, all applied. Known and left: no gate on the line's own width, and the board is detected a second time inside the step's own code.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

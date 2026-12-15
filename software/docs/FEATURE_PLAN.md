@@ -1695,6 +1695,8 @@ dot projector").*
 *Owner, 2026-12-14: "can we take more images in gerneral and you post process?"; "the smallest movement makes it give up".*
 - **Why:** the Lasers step lights the four lasers in turn and needs about 1.5 s of stillness per view. With all lasers on, the board and the lines are in the same picture and nothing has to hold still.
 - **What:** `tools/lasers_from_recording.py` (written, not yet run): every sharp picture of a scan of the board gives one view; fit, a held-out check on blocks of the recording, a comparison with the calibration; never writes the calibration. If it holds on the owner's recording: the Lasers step works this way.
+- **Tool done 2026-12-14, on the simulator only:** `tools/lasers_from_recording.py`. A plane counts only when it passes its gates (90 % of its points fit, 0.5 mm, 200 points, 3 poses, direction known to 0.05 °) and a held-out check both ways; a laser not seen on the white margin is "NOT fitted", and anything doubtful makes the whole output "NOT USABLE" (exit code 1). Frames are refused when the board moved too fast or its corners are blurred. It never writes a calibration.
+- **Left:** no real recording has been through it (the tool says so itself); the gates and the blur limit come from the simulator. It needs from the owner: a scan of the board with all lasers on, 60 to 90 seconds, moved slowly from near to far with several tilts, made after the lasers are glued. Then: compare with the Lasers step's planes, and decide whether the step should work this way.
 
 ### [ ] X4o. No camera work nobody uses (S)
 *Owner, 2026-12-14: "when its processing we might want to turn off the window that has the camera open".*
