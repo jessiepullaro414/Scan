@@ -125,7 +125,7 @@ The toolbar at the top right:
 
 You can turn the view with the mouse while you scan.
 
-The **Live** panel on the right shows **Elapsed**, **Frames**, the **Camera** and **Live preview** frame rates, **Laser points** and **Triangles**, and the tracking state. On the scanner it also shows the levels of the vertical and horizontal lasers and the dots.
+The **Live** panel on the right shows **Elapsed**, **Frames**, the **Camera** and **Live preview** frame rates, **Laser points** and **Triangles**, and the tracking state. On the scanner it also shows the levels of the vertical and horizontal lasers and the dots. While you scan, the app looks for the laser lines on one frame in three, to keep the tracking fast: **Laser points** and the lines drawn on the picture are a sample. Make mesh finds the lines on every frame it uses.
 
 If the computer cannot keep up, the panel says **The live preview is slow on this computer. Move more slowly; the recording still keeps every frame.**
 

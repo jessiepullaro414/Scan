@@ -10371,6 +10371,31 @@ The owner, after a scan with the real scanner: "it jumped. the bad calibration w
 - Fitness alone does not tell right from wrong (0.60 doubtful, 0.63 right), nor does distance alone (the hand's true step was as large as the wrong ones).
 - Not done: a run without the recorder; the fixes (X4q) and the same replay after them.
 
+## Live tracking: the recorder isolated, and the processing thread relieved (FEATURE_PLAN X4q, 2026-12-15)
+
+The same replay of the owner's scan (first 30 s, graphics-card path, this PC, Studio idle beside it), with the recorder's writer swapped inside the replay only. "Recorder busy" is the processor time its threads burn (1000 ms a second = one thread all the time).
+
+| how the pictures are saved | frames a second | depth | whole frame (median) | recorder busy |
+|---|---|---|---|---|
+| PNG level 1 (as the app does) | 7.20 | 73.1 ms | 123.8 ms | 3316 ms/s |
+| not at all | 9.47 | 40.3 ms | 93.1 ms | 0 |
+| copied, not saved | 9.01 | 43.9 ms | 96.8 ms | 73 ms/s |
+| every second frame | 7.87 | 64.4 ms | 112.0 ms | 1542 ms/s |
+| PNG, Huffman only | 7.71 | 68.7 ms | 114.8 ms | 2527 ms/s |
+| PNG, run-length, no filter | 7.96 | 64.9 ms | 112.1 ms | 1999 ms/s |
+| PNG level 0 | 8.13 | 58.9 ms | 109.3 ms | 1613 ms/s |
+| PGM, uncompressed | 8.88 | 45.6 ms | 99.9 ms | 391 ms/s |
+| raw bytes | 8.81 | 46.9 ms | 101.3 ms | 313 ms/s |
+
+- The recorder is the cost: the depth step on the graphics card slows by about 1 ms for every 100 ms a second of processor time the recorder burns, and only an uncompressed write gets it back (about 123 MB a second on the disk, 22 to 24 GB for this 192 s scan against 8.2 GB).
+- A first batch of these runs handled no frames at all: the replay tool had loaded the working tree, which held a half-finished change. The tool now takes its code from a named copy (`OHS_SOFTWARE`), and these numbers are from the clean copy of 95488b7.
+
+**X4q-1, the processing thread** (`ohs/server/session.py`): while scanning, laser lines are looked for on one handled frame in three (the overlay and the count keep the last found; every frame as before when lasers are off, none are calibrated, or the picture-detail odometry is on), and a mesh snapshot takes at most a tenth of the thread and waits while tracking is lost and for three tracked frames after. Nothing recorded changes except the live laser-point total kept in the recording's notes, which counts only points really found.
+
+- Independent read: no change to the scan result or the recording; with the lasers skipped the pipeline's depth, tracking and fusion are untouched; mends were three tests and the held count after a lost frame.
+- Tests (frozen copy of the index; test_server_session_live_load, test_server_session_capture, test_server_rewind, test_scan_hints, test_app_pipeline_features): graphics-card path 69 passed, processor path 69 passed. Four of the new tests failed on the old code (lasers on every frame; a total of 80 for 30; a snapshot over a tenth of the thread; a snapshot while lost), one more before its mend.
+- Replay, first 30 s: 7.94 frames a second against 7.20 (whole frame 113.2 ms against 123.8); with the pictures saved uncompressed as well, 9.94 (89.7 ms, depth 37.2 ms). The mesh limit shows only late in a long scan (a snapshot took 144 ms there); not measured over the whole scan yet.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

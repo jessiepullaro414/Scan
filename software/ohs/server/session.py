@@ -20,8 +20,14 @@ Threads (all daemon threads, stopped and joined by :meth:`ScanSession.stop`):
   the mesh snapshots (:mod:`ohs.server.meshing`). Each keeps only the newest item.
 
 **Mesh snapshots** are extracted from ``pipeline.mesh()`` in ``ohs-scan`` every 1.5 s (or every
-5x the extraction time, whichever is longer, so extraction never takes more than ~20 % of the
-thread) when the model changed and a client wants meshes.
+10x the extraction time, whichever is longer, so extraction takes at most ~10 % of the thread,
+``MESH_DUTY``) when the model changed and a client wants meshes; none while the tracker is lost
+or has just relocalised (``MESH_SETTLE_FRAMES``).
+
+**Live laser points** are looked for on one processed frame in ``LIVE_LASER_EVERY`` (the
+recording keeps every frame; Make mesh finds the points again from it): the laser count adds the
+points found; between those frames the preview overlay and the per-frame count show the last ones
+found.
 
 **Rewind.** For every tracked (fused) frame the session keeps ``(t, T_wc, coverage cells, laser
 count)``, and for keyframes (moved >= 4 mm or 2 deg, or 0.5 s since the last one) also the depth
@@ -72,6 +78,16 @@ __all__ = ["ScanSession", "tracking_state", "LOST_HINTS"]
 log = logging.getLogger(__name__)
 
 MESH_PERIOD_S = 1.5
+#: 2026-12-15 (X4q): a mesh snapshot takes at most this share of the processing thread (was 0.20, "5x its own time"):
+#: late in the owner's 192 s scan a snapshot took 144 ms, and the tracker processed only 7.5 frames a second
+MESH_DUTY = 0.10
+#: 2026-12-15 (X4q): no mesh snapshot while the tracker is lost, nor until this many frames in a row tracked after a
+#: lost one (a relocalisation and the frames just after it): the next frame matters most then
+MESH_SETTLE_FRAMES = 3
+#: 2026-12-15 (X4q): the live laser lines are looked for on one processed frame in this many (was every frame, ~11 %
+#: of the live rate with four lasers). The live points only feed the laser count and the preview overlay; Make mesh
+#: finds them again from the recording, which keeps every frame
+LIVE_LASER_EVERY = 3
 MAX_TRIANGLES = 300_000
 REWIND_BUDGET_S = 2.0
 KEYFRAME_MM = 4.0
@@ -281,6 +297,10 @@ class ScanSession:
         self._t_mesh = 0.0
         self._mesh_period = MESH_PERIOD_S
         self._mesh_seq = 0
+        self._mesh_hold = 0  # tracked frames still to come before a snapshot (lost / just relocalised)
+        self._laser_turn = 0  # processed frames since the lasers were last looked for
+        self._laser_lines: Any = None  # the lines of the last frame the lasers were looked for in (overlay)
+        self._laser_frame = 0  # its laser point count (shown until the next one)
         self.latest_mesh: bytes | None = None
         self._rebuild_cost_s: float | None = None
         self._last_left: tuple[np.ndarray, Any] | None = None
@@ -632,8 +652,9 @@ class ScanSession:
                     log.exception("live preview failed on frame %d", frame.index)
                 continue
             try:
-                res = pipe.process(frame)
-                self._after(pipe, res, t_recv)
+                lasers = self._lasers_due(pipe)
+                res = pipe.process(frame) if lasers else pipe.process(frame, lasers=False)
+                self._after(pipe, res, t_recv, lasers=lasers)
                 self._errors = 0
             except Exception as e:
                 self._frame_error(frame, e)
@@ -643,6 +664,17 @@ class ScanSession:
             except Exception:
                 log.exception("live mesh snapshot failed")
                 self._mesh_dirty = False
+
+    def _lasers_due(self, pipe: Any) -> bool:
+        """Whether this processed frame looks for the laser lines (``LIVE_LASER_EVERY``). Without lasers (off, or none
+        calibrated) and with the feature odometry (it masks the lines out of the pictures) every frame is processed
+        as before."""
+        if (not self.use_lasers or not getattr(pipe, "lasers_enabled", False) or LIVE_LASER_EVERY <= 1
+                or getattr(self.params, "feature_odometry", False)):
+            return True
+        due = self._laser_turn == 0
+        self._laser_turn = (self._laser_turn + 1) % LIVE_LASER_EVERY
+        return due
 
     def _frame_error(self, frame: Any, e: Exception) -> None:
         self._errors += 1
@@ -670,14 +702,23 @@ class ScanSession:
         if self._previews.due() and self._preview_worker is not None:
             self._preview_worker.submit((v.left, v.lines, v.depth))
 
-    def _after(self, pipe: Any, res: Any, t_recv: float) -> None:
+    def _after(self, pipe: Any, res: Any, t_recv: float, lasers: bool = True) -> None:
+        """``lasers``: the lasers were looked for in this frame; if not, the overlay and the per-frame laser count
+        show the last frame's that was (the lasers move with the camera: their lines move in the picture only as the
+        surface's distance changes), and the laser count adds nothing."""
         track = res.track
         ok = bool(track.ok)
         T = np.asarray(track.T_wc, dtype=np.float64)
         self.n_processed += 1
         self.proc_rate.tick()
         n_laser = int(sum(len(p) for p in (res.laser_points or {}).values())) if ok else 0
+        if lasers:
+            self._laser_lines = res.lines
+            if ok:  # a lost frame counts none (shown as 0 on it): the frames after it show the last tracked count
+                self._laser_frame = n_laser
+        lines = self._laser_lines
         if ok:
+            self._mesh_hold = max(0, self._mesh_hold - 1)
             self.n_tracked += 1
             self._last_good = T.copy()
             # a frame placed by the pictures' detail alone (ohs.app.pipeline, "Feature odometry") keeps no depth and
@@ -701,13 +742,14 @@ class ScanSession:
                 self._rebuild_cost_s = max(cost, 0.002)
         else:
             self.n_lost += 1
+            self._mesh_hold = MESH_SETTLE_FRAMES
         trk = self._weak_hint.apply(tracking_state(track, self.mode))
         latency = round(1e3 * (time.perf_counter() - t_recv), 1)
         stats = {
             "tracking": trk,
             "distance_mm": central_distance(res.depth),
             "laser_points": int(self._laser_total),
-            "laser_points_frame": n_laser,
+            "laser_points_frame": n_laser if lasers or not ok else self._laser_frame,
             "model": self._stats.get("model", {"vertices": 0, "triangles": 0}),
             "latency_ms": latency,
             "process_ms": round(float(res.timings_ms.get("total", 0.0)), 1),
@@ -718,7 +760,7 @@ class ScanSession:
         self.hub.publish_json(pose_message(T, ok))
         if not ok and self._last_good is not None:
             self.hub.publish_json(ghost_message(self._last_good))
-        self._last_left = (res.left_r, res.lines)
+        self._last_left = (res.left_r, lines)
         if pipe.gpu_fallbacks and self._gpu_fallback is None:  # read here: the pipeline belongs to this thread
             self._gpu_fallback = dict(pipe.gpu_fallbacks)
             self._notify("warn", "The graphics card stopped working for this scan (%s): it continues on the "
@@ -726,7 +768,7 @@ class ScanSession:
         elif self._gpu_fallback is not None and len(pipe.gpu_fallbacks) > len(self._gpu_fallback):
             self._gpu_fallback = dict(pipe.gpu_fallbacks)  # a second stage failed later: shown, not announced again
         if self._previews.due() and self._preview_worker is not None:
-            self._preview_worker.submit((res.left_r, res.lines, res.depth))
+            self._preview_worker.submit((res.left_r, lines, res.depth))
 
     def _is_keyframe(self, t: float, T: np.ndarray) -> bool:
         if self._last_kf is None:
@@ -757,6 +799,8 @@ class ScanSession:
         if not force:
             if not self._mesh_dirty or now - self._t_mesh < self._mesh_period or not self.hub.wants("mesh"):
                 return
+            if self._mesh_hold > 0:  # lost, or just relocalised: the next frame must not wait for a snapshot
+                return
         if self._mesh_worker is None:
             return
         t0 = time.perf_counter()
@@ -764,7 +808,7 @@ class ScanSession:
         ex = time.perf_counter() - t0
         self._t_mesh = now
         self._mesh_dirty = False
-        self._mesh_period = max(MESH_PERIOD_S, 5.0 * ex)
+        self._mesh_period = max(MESH_PERIOD_S, ex / MESH_DUTY)
         self._mesh_seq += 1
         self._stats = {**self._stats, "model": {"vertices": int(len(V)), "triangles": int(len(F))}}
         # the guide reads the kept frames on the mesh thread: the ring list as it is (appended to,
