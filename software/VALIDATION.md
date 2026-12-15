@@ -10396,6 +10396,30 @@ The same replay of the owner's scan (first 30 s, graphics-card path, this PC, St
 - Tests (frozen copy of the index; test_server_session_live_load, test_server_session_capture, test_server_rewind, test_scan_hints, test_app_pipeline_features): graphics-card path 69 passed, processor path 69 passed. Four of the new tests failed on the old code (lasers on every frame; a total of 80 for 30; a snapshot over a tenth of the thread; a snapshot while lost), one more before its mend.
 - Replay, first 30 s: 7.94 frames a second against 7.20 (whole frame 113.2 ms against 123.8); with the pictures saved uncompressed as well, 9.94 (89.7 ms, depth 37.2 ms). The mesh limit shows only late in a long scan (a snapshot took 144 ms there); not measured over the whole scan yet.
 
+## The level line's points are not mislabelled; its extra miss is a tilt of the whole line in each frame (FEATURE_PLAN X4r-3, 2026-12-15)
+
+X4r-3 was a stricter labelling rule for sheets that can be taken for each other. Measured first on the owner's scan and not built. Each laser pixel's left ray was cast into the fused mesh; the sheet that surface point lies on is a label independent of the labelling rules.
+
+| Sheet | on its own sheet (under 1.5 mm) | on another sheet | on no sheet (3 mm or more) | distance to the mesh, median |
+|---|---|---|---|---|
+| horizontal_2 | 79.6 % | 1.14 % (0.02 % with the fusion's labelling) | 9.0 % | 1.13 mm |
+| vertical | 89.1 % | 0.69 % | 7.3 % | 0.59 mm |
+| vertical_2 | 96.0 % | 0 % | 3.1 % | 0.79 mm |
+
+| Crossings, median miss | with horizontal_2 | without | what it shows |
+|---|---|---|---|
+| as they are | 0.885 mm | 0.609 mm | the excess: 0.276 mm |
+| points on another sheet dropped | 0.885 | 0.604 | mislabels explain none of it |
+| points on no sheet dropped | 0.873 | 0.610 | about 4 % |
+| each line moved onto the mesh as a whole | 0.633 | 0.305 | lowers both, the excess stays |
+| each line moved and tilted onto the mesh | 0.463 | 0.292 | the tilt along the line: about 0.16 mm of it |
+
+- The level line's centre is as steady as an upright one's (ripple 0.063 px against 0.070 and 0.054), and its depth per pixel where it measures is the same as vertical's (0.65 against 0.61 mm): neither explains the excess.
+- So horizontal_2's excess is a tilt of the whole line along its length, different in each frame, like the per-frame, per-line offsets of X4r-2; about 0.17 mm stays unexplained. A level line is long across the picture, so a small turn error of the frame, or a laser moving in its holder, shows as a depth slope along it.
+- No stricter labelling rule was built: it would refuse points and make nothing better. The 13.7 mm tail of the study is gone since "horizontal" is left out (X4r-1); what is left is points on no sheet.
+- That laser must stay level: turned upright where it sits (above the cameras) its sheet would pass 30 mm from the farther camera, 2.8 mm of depth per pixel at 300 mm against 1.1 today. (The side laser is the one to turn upright.)
+- What decides between the pose and the holder: a still recording with the scanner resting in front of a flat matte surface, and one with light taps on the head. Nothing in the code changed. Scripts and outputs: `D:\OpenHandScan-work\scratch\x4r\t3`.
+
 ## The laser sheets are within 0.2 degrees of their calibration; mending them in the scan was measured and not built (FEATURE_PLAN X4r-2, 2026-12-15)
 
 The study below read one sheet (horizontal_2) as 1.44 degrees off its calibration, from two frames of dense depth. X4r-2 was to fit each sheet's tilt and offset in the curve adjustment and take the crossings from 0.8 mm to under 0.3 mm. Measured first on the owner's scan (200 frames, processor path), and not built:
