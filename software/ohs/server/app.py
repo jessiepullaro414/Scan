@@ -151,7 +151,11 @@ class PrintCheckBody(BaseModel):
 
 
 class CalibStartBody(BaseModel):
-    kind: Literal["stereo", "lasers", "imu", "check"]
+    kind: Literal["stereo", "lasers", "imu", "check", "focus"]
+
+
+class FocusLaserBody(BaseModel):  # FEATURE_PLAN X4m: the laser to focus (a name of [lasers] lines)
+    name: str
 
 
 class AutoBody(BaseModel):
@@ -1394,6 +1398,14 @@ def create_app(config: Any = None, *, projects_dir: Any = None, static_dir: Any 
     @app.post("/api/calibration/cancel")
     def calib_cancel() -> JSONResponse:
         return _json(st.calibration.cancel())
+
+    @app.post("/api/calibration/focus/laser")
+    def calib_focus_laser(body: FocusLaserBody) -> JSONResponse:
+        return _json(st.calibration.focus_laser(body.name))
+
+    @app.post("/api/calibration/focus/next")
+    def calib_focus_next() -> JSONResponse:
+        return _json(st.calibration.focus_next())
 
     @app.get("/api/calibration/views/{index}/thumb.jpg")
     def calib_thumb(index: int) -> Response:

@@ -10257,6 +10257,18 @@ Tests (frozen copy of the index; the board is the test suite's simulated one, ne
 - Independent review (read only), two looks: no case found where a wanted light goes out (a scan with emitters on, the lasers taking turns, the alternating schedule, the aim light, a command that switches off some channels only). The idle heartbeat (every 3 s) comes too late to feed the cut-off; a clock re-sync (every 5 s) can delay it to about 2 to 3.5 s, once.
 - Not covered by this: a lit command whose reply was lost (the client keeps its old belief), and a board whose own firmware or wiring is stuck. Not tested on the real board.
 
+## The focus step, server side (FEATURE_PLAN X4m, 2026-12-14)
+
+Not run on the real scanner yet, and no screen yet. On the simulator the step starts and lights the virtual lasers one at a time, but every simulated line has one width, so the readings never change there.
+
+Tests (frozen copy of the index; fakes for the board and the camera, `-m "(slow or not slow) and not hardware"`; 13 test files: the focus step, the board client, the other calibration steps, the trigger, the messages):
+
+- graphics-card path: 291 passed (6.2 min); no driver timeout
+- processor path (`OHS_COMPUTE=cpu`): 291 passed (6.1 min)
+- `tests/test_server_calib_focus.py` (32 tests): only one laser ever lit; every laser off after cancel, finish, a lost device, an error in the step (also with the app's own ending blocked), a refused switch and the idle limit; the exposure restored; no reading from a picture taken while the laser was off or just switched (with a camera that lags 0.15 s); next, select and trigger pressed together from four threads; the brightness route refused; a lit laser stays lit for 3 s (the heartbeat). All of the first version's tests failed without the hooks; 12 of the 14 added for the review failed on the code before its mends.
+- Independent safety review (read only), two looks: no path found that lights a laser by itself, leaves one lit or lights two; no change to the other calibration steps. Its mends are all applied.
+- Assumed, not measured: the real camera shows a switched laser within 0.3 s and 3 pictures. If it takes longer, the cost is a few "no line" readings; the best so far is kept.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

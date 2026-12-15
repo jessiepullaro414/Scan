@@ -571,8 +571,11 @@ class Studio:
                 self.calibration._end(s)
                 if folder:
                     log.info("the cancelled calibration's views are kept in %s", folder)
-                self.notify("info", "Calibration cancelled: the scanner was disconnected."
-                                    + (" The views captured so far are kept on disk." if folder else ""))
+                if s is not None and s.kind == "focus":  # laser focusing calibrates nothing (X4m)
+                    self.notify("info", s.ending_text("Laser focusing ended because the scanner was disconnected."))
+                else:
+                    self.notify("info", "Calibration cancelled: the scanner was disconnected."
+                                        + (" The views captured so far are kept on disk." if folder else ""))
                 self.calibration.publish()
             self.devices.disconnect("requested")
         return self.devices.state()
@@ -581,6 +584,9 @@ class Studio:
         """Set emitter levels now; during a scan they are also kept for the rest of it, and while
         paused they are only stored (the emitters stay off until Resume)."""
         with self._lock:
+            c = self.calibration.session
+            if c is not None and c.active and c.kind == "focus":  # one laser at a time while focusing (X4m)
+                raise ApiError(409, "Laser focusing has the lasers: finish or cancel it first.")
             self._aim = None  # levels set by hand are never timed out: cleared before they go out
             s = self.session
             state = s.state if s is not None else "idle"
