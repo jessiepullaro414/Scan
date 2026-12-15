@@ -355,6 +355,12 @@ class DeviceManager:
         return "none" if c is None else c.source
 
     @property
+    def replay_path(self) -> Path | None:
+        """The recording folder the device reads (a replayed recording, the simulator's demo recording), or None."""
+        c = self._conn
+        return None if c is None else c.replay_path
+
+    @property
     def calib(self) -> Any:
         c = self._conn
         return None if c is None else c.calib

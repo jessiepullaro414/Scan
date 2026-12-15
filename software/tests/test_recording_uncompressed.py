@@ -287,7 +287,8 @@ def test_the_app_records_a_scan_uncompressed(tmp_path, plenty_of_disk):
     cfg.paths.calibration = str(tmp_path / "no-calibration.json")
     app = create_app(cfg, projects_dir=tmp_path / "projects", demo_dir=tmp_path / "demo", static_dir=tmp_path / "static",
                      data_dir=tmp_path / "data", config_path=tmp_path / "config.toml")
-    with ServerThread(app) as srv:
+    # the app compacts the recording once it is idle (tests/test_server_compaction.py): not while this test looks
+    with ServerThread(app) as srv, app.state.studio.compactor.paused():
         assert requests.post(srv.url + "/api/device/connect", json={"source": "sim"}, timeout=60).status_code == 200
         pid = requests.post(srv.url + "/api/projects", json={"name": "Pgm"}, timeout=60).json()["id"]
         r = requests.post(srv.url + "/api/scan/start", json={"project_id": pid, "mode": "markerless"}, timeout=60)
@@ -302,9 +303,9 @@ def test_the_app_records_a_scan_uncompressed(tmp_path, plenty_of_disk):
                 time.sleep(0.05)
         finally:
             requests.post(srv.url + "/api/scan/stop", timeout=60)
-    assert rec_dir is not None
-    names = _files(rec_dir)
-    assert names and all(n.endswith(".pgm") for n in names)
-    assert _meta(rec_dir)["frame_format"] == "pgm"
-    r = RecordingReader(rec_dir)
-    assert r.frame(0).left.shape[1] * 2 == r.frame(0).to_sbs().shape[1]
+        assert rec_dir is not None
+        names = _files(rec_dir)
+        assert names and all(n.endswith(".pgm") for n in names)
+        assert _meta(rec_dir)["frame_format"] == "pgm"
+        r = RecordingReader(rec_dir)
+        assert r.frame(0).left.shape[1] * 2 == r.frame(0).to_sbs().shape[1]

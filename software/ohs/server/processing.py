@@ -3608,6 +3608,13 @@ class ProcessManager:
             self._frame_depth = (key, FrameDepth(sp.recording_dir, inputs["calib"], inputs["depth_range"]))
         return self._frame_depth[1]
 
+    def recording_compacted(self, path: Path) -> None:
+        """A recording's frame files became PNG files (ohs.io.recording.RecordingCompactor): the kept FrameDepth lists
+        the old names, so it is made again next time. Called from the compactor's thread; takes no lock."""
+        fd = self._frame_depth
+        if fd is not None and Path(fd[0][0]) == Path(path):
+            self._frame_depth = None
+
     # ------------------------------------------------------------------ the hole from the camera images (X15 step 2)
     def _hole_inputs(self, sp: ScanProcess) -> tuple[dict | None, str | None]:
         """What the hole reading from the camera images needs for this scan, or why it is not offered: ``(inputs,

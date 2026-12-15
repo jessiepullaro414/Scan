@@ -269,7 +269,7 @@ On simulated scans, the camera path without a graphics card is clearly weaker, m
 
 So 30 seconds of scanning make a recording of about 1.1 GB and a scan folder of about 1.3 GB. Recordings at another picture size or frame rate were not measured. The project page shows how much space each project takes, and how to free some: see [projects.md](projects.md).
 
-On the scanner (2560 × 800 pictures at 60 frames a second) a scan is recorded without compression, so that saving does not slow the tracking: about **123 MB for each second**, 7 GB a minute. That needs about 85 GB free on the drive when the scan starts. With less, the scan is recorded compressed as before (about 43 MB a second on a measured scan) and the tracking is slower.
+On the scanner (2560 × 800 pictures at 60 frames a second) a scan is recorded without compression, so that saving does not slow the tracking: about **123 MB for each second**, 7 GB a minute. That needs about 85 GB free on the drive when the scan starts. With less, the scan is recorded compressed as before (about 43 MB a second on a measured scan) and the tracking is slower. After the scan the app compresses the recording by itself, in the background, whenever it has nothing else to do: the same pictures, about a third of the space. Starting a scan, a calibration or a mesh stops that work at once, and it goes on afterwards, also the next time you open the app.
 
 If the disk cannot keep up during a scan, the Scan page says **Saving is behind** (see [scanning.md](scanning.md#messages-on-this-page)).
 

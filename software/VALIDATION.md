@@ -10468,6 +10468,28 @@ A scan made in the app is now written as `.pgm` frame files (the same pixels, no
 - The stored report digests of `tests/test_app_process_unchanged.py` were out of date since X4l (2026-12-14), which added an empty `steps` entry to the report's temperature part: the reports of the two code states differ in that key only, every result file is identical. The digests follow it. The test runs on the processor path only, which is how it was missed.
 - Not checked on the real scanner: the camera writing 123 MB a second to the drive for a whole scan without "Saving is behind".
 
+## A scan's recording is compressed again while the app is idle (FEATURE_PLAN X4q-2 piece B, 2026-12-15)
+
+A background thread turns a recording's `.pgm` frames into PNG files (the same pixels) and deletes the `.pgm` files, so a scan ends at about the size it had before X4q-2 (43 against 123 MB a second on the measured scan). It works only while no scan, calibration or job is active and none is held, with two low-priority threads, and stops within one frame when anything starts (`ohs.io.recording.compact_recording`, `RecordingCompactor`; `ohs/server/studio.py`).
+
+**What keeps the only copy of the frames safe.**
+
+- In chunks of 500 frames: each PNG is written to a temporary name, flushed, renamed, read back from the disk and compared with what was encoded, and its decoded pixels compared with the `.pgm`'s; then `frames.csv` is replaced and flushed; only then are that chunk's `.pgm` files deleted; then the progress goes into `meta.json`.
+- A run that resumes flushes `frames.csv` again before deleting anything, and flushes any PNG it finds from an earlier run before accepting it.
+- A `.pgm` whose listed PNG is missing or empty is never deleted: the PNG is made again. A reader falls back both ways (a listed `.pgm` gone and its PNG there, or the other way round).
+- An empty, missing or cut-short `.pgm` (its size does not match its header) keeps its row and its file, the rest is converted, and `meta.json` lists it under `compacted.unconverted` (`frame_format` "mixed"). No row is ever dropped.
+- No chunk starts with less than 2 GiB plus half the chunk's bytes free. `meta.json` is never written from nothing: when it cannot be read the run stops and changes no byte.
+- The recording the device is replaying is skipped; deleting a project, moving a scan to the trash and thinning a scan pause the work first; a failed run waits 2 minutes, doubling to an hour.
+
+**Checked.**
+
+- A crash at the first, second and last occurrence of each of five points (PNG written, list replaced, `.pgm` deleted, chunk done, `meta.json` written): the recording reads bit for bit the same each time and the next run finishes with the right count.
+- Tests on a frozen copy, 14 files: 298 passed and 4 skipped on the graphics-card path, 302 passed on the processor path (`test_recording_compact` 50, `test_server_compaction` 3). Guards seen failing first: 20 of the first round's, 8 of the second read's, 2 of the app's.
+- Two independent reads. The first required five mends (disk room in chunks, `meta.json`, readers holding an old list, back-off and unreadable frames, a stoppable deletion); the second confirmed them and required four more (the flush on a resumed run, the read-back, the missing PNG, the cut-short `.pgm`). All in.
+- The read-back costs about 0.6 ms a frame.
+
+**Not measured.** How long a real scan takes to compress on this PC (22 GB for the owner's three minutes), and whether the work is felt during a plain camera preview, which does not count as busy. Open: `paused()` has no time limit (an unplugged drive would block a delete), and every 30 s the idle app reads each scan's `meta.json`.
+
 ## The live mesh snapshot froze the app; it now waits for a still moment (FEATURE_PLAN X4q-4a, 2026-12-15)
 
 **Found.** Open3D's mesh extraction holds Python's lock for its whole run: a heartbeat thread beside it stops for 44 of 44 ms, while integrating a frame stops it for 2 ms (`D:\OpenHandScan-work\scratch\x4q\t4\gil_probe.py`). Late in the owner's scan a snapshot took 144 to 165 ms, every 1.5 s. During it the tracker and the camera's thread stand still: the recording's 149 holes of 3, 6 or 9 camera frames come about every 1.5 s, and both wrong re-locks of the first replay follow a snapshot (143.6 ms before frame 57081, 164.9 ms before 59792).

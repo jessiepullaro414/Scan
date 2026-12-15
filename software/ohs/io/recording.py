@@ -38,7 +38,8 @@ exactly as before; :meth:`RecordingReader.kinds` reads a recording without the c
 (``frame_format``); :meth:`RecordingWriter.use_png` switches it to PNG for the frames that follow (``frame_format``
 ``mixed``, ``frame_format_switch`` says when and why). A writer made without ``frame_format`` writes PNG files and
 ``meta.json`` as before. :func:`compact_recording` turns a recording's ``pgm`` files into PNG files afterwards
-(compression level 1, as a scan's PNG files are written); :class:`RecordingCompactor` runs it in the background.
+(compression level 1, as a scan's PNG files are written), chunk by chunk; :class:`RecordingCompactor` runs it in the
+background. A reader that listed a frame's ``.pgm`` file before it was compacted reads its ``.png`` file instead.
 """
 from __future__ import annotations
 
@@ -440,6 +441,8 @@ class RecordingReader:
         kinds = [r.get("kind") or "both" for r in rows] if self.has_kinds else ["both"] * len(rows)
         self._kinds = np.array(kinds, dtype=str) if kinds else np.zeros(0, dtype="<U6")
         self._imu_cache: dict[str, np.ndarray] | None = None
+        self._told_png = False  # said once that a compacted frame was read from its PNG
+        self._told_pgm = False  # said once that a frame whose listed PNG is gone was read from its pgm file
 
     def __len__(self) -> int:
         return len(self._files)
@@ -479,9 +482,23 @@ class RecordingReader:
 
     def frame(self, i: int) -> StereoFrame:
         """Frame at position ``i`` (0..len-1) in recording order."""
-        img = cv2.imread(str(self.path / "frames" / self._files[i]), cv2.IMREAD_GRAYSCALE)
+        name = self._files[i]
+        img = cv2.imread(str(self.path / "frames" / name), cv2.IMREAD_GRAYSCALE)
+        if img is None and name.lower().endswith(".pgm") and not (self.path / "frames" / name).exists():
+            # compacted since this reader listed the frames (compact_recording): its PNG holds the same pixels
+            img = cv2.imread(str(self.path / "frames" / (name[:-4] + ".png")), cv2.IMREAD_GRAYSCALE)
+            if img is not None and not self._told_png:
+                self._told_png = True
+                log.info("recording %s was compacted while it was read: reading its PNG files", self.path)
+        elif img is None and name.lower().endswith(".png") and (self.path / "frames" / (name[:-4] + ".pgm")).exists():
+            # a listed PNG gone or empty while its pgm file is still there (compaction keeps it then; it makes the
+            # PNG again next run): the pgm file holds the same pixels
+            img = cv2.imread(str(self.path / "frames" / (name[:-4] + ".pgm")), cv2.IMREAD_GRAYSCALE)
+            if img is not None and not self._told_pgm:
+                self._told_pgm = True
+                log.warning("recording %s: a listed PNG frame file cannot be read; reading its pgm file", self.path)
         if img is None:
-            raise IOError(f"could not read frame file {self._files[i]}")
+            raise IOError(f"could not read frame file {name}")
         return StereoFrame.from_sbs(int(self._index[i]), float(self._times[i]), img, swap_lr=self.swap_lr)
 
     def iter_frames(self, start: int = 0, stop: int | None = None, step: int = 1) -> Iterator[StereoFrame]:
@@ -605,6 +622,24 @@ class RecordingReader:
 COMPACT_PNG_PARAMS = [cv2.IMWRITE_PNG_COMPRESSION, 1]
 #: ``meta.json`` ``frame_format`` values of a recording that has (or had) ``pgm`` frame files to compact
 _UNCOMPRESSED = ("pgm", "mixed")
+#: frames converted per chunk: their PNGs are written, ``frames.csv`` names them, then their pgm files go, before the
+#: next chunk starts. 500 PNGs of 2560 x 800 are about 0.4 GB: what compaction needs beside the recording at a time
+COMPACT_CHUNK = 500
+#: free space the drive must keep: no chunk starts with less than this and the chunk's estimated PNG bytes free
+COMPACT_MIN_FREE_BYTES = 2 << 30
+#: deletions between two checks whether the app is busy again (the rest is left for the next run)
+COMPACT_DELETE_CHECK = 50
+
+
+def _compact_step(point: str, rec: Path) -> None:
+    """Called at each step of :func:`compact_recording` (``png_written``, ``csv_replaced``, ``pgm_deleted``,
+    ``chunk_done``, ``meta_written``): nothing here; tests use it to cut a run short at every point."""
+
+
+def _disk_free(path: Path) -> int:
+    import shutil  # noqa: PLC0415
+
+    return int(shutil.disk_usage(path).free)
 
 
 def _lower_priority() -> None:
@@ -632,14 +667,21 @@ def _replace_retry(tmp: Path, dst: Path) -> None:
             time.sleep(0.02)
 
 
+def _fsync_path(path: Path) -> None:
+    """Flush ``path`` to the disk (after a rename: a drive without a journal, exFAT, may otherwise lose it)."""
+    with open(path, "r+b") as fh:
+        os.fsync(fh.fileno())
+
+
 def _write_atomic(dst: Path, data: bytes) -> None:
-    """``dst`` replaced whole: a temporary file beside it, flushed to the disk, then renamed over it."""
+    """``dst`` replaced whole: a temporary file beside it, flushed to the disk, renamed over it, flushed again."""
     tmp = dst.with_name(dst.name + ".tmp")
     with open(tmp, "wb") as fh:
         fh.write(data)
         fh.flush()
         os.fsync(fh.fileno())
     _replace_retry(tmp, dst)
+    _fsync_path(dst)
 
 
 def _read_meta(rec: Path) -> dict | None:
@@ -651,12 +693,16 @@ def _read_meta(rec: Path) -> dict | None:
 
 
 def needs_compaction(path: str | Path) -> bool:
-    """A recording written with ``pgm`` frame files (``meta.json`` ``frame_format`` ``pgm`` or ``mixed``) that
-    :func:`compact_recording` has not finished. A recording without ``frame_format`` (every one written before
-    formats) or without ``frames.csv`` (its frames were freed) never needs it."""
+    """A recording written with ``pgm`` frame files (``meta.json`` ``frame_format`` ``pgm`` or ``mixed``) whose
+    compaction is not finished (``compacted`` ``done``). A recording without ``frame_format`` (every one written
+    before formats), with an unreadable ``meta.json`` or without ``frames.csv`` (its frames were freed) never needs
+    it."""
     rec = Path(path)
     meta = _read_meta(rec)
-    return bool(meta) and meta.get("frame_format") in _UNCOMPRESSED and (rec / "frames.csv").is_file()
+    if not meta or meta.get("frame_format") not in _UNCOMPRESSED or not (rec / "frames.csv").is_file():
+        return False
+    done = meta.get("compacted")
+    return not (isinstance(done, dict) and done.get("done"))
 
 
 def find_uncompressed(projects_dir: str | Path) -> list[Path]:
@@ -678,74 +724,221 @@ def _frame_rows(fcsv: Path) -> tuple[list[str], list[list[str]], int]:
     return header, rows[1:], header.index("file") if "file" in header else -1
 
 
+class _Unreadable(Exception):
+    """A listed frame file that holds no picture (empty, cut short) or is gone without its PNG: it stays as it is."""
+
+
+def _same_pixels(a: np.ndarray | None, b: np.ndarray) -> bool:
+    return a is not None and a.shape == b.shape and a.dtype == b.dtype and np.array_equal(a, b)
+
+
+def _pgm_size(data: bytes) -> int | None:
+    """The byte size a binary pgm file (``P5``) with this header has: header + width x height x (1 or 2 bytes); None
+    when ``data`` does not start with a whole ``P5`` header."""
+    if data[:2] != b"P5":
+        return None
+    vals: list[int] = []
+    i, n = 2, len(data)
+    while len(vals) < 3:
+        while i < n and data[i:i + 1].isspace():
+            i += 1
+        if i < n and data[i:i + 1] == b"#":  # a comment, to the end of its line
+            while i < n and data[i:i + 1] not in (b"\n", b"\r"):
+                i += 1
+            continue
+        j = i
+        while j < n and data[j:j + 1].isdigit():
+            j += 1
+        if j == i:
+            return None
+        vals.append(int(data[i:j]))
+        i = j
+    if i >= n or not data[i:i + 1].isspace():
+        return None
+    w, h, maxval = vals
+    return i + 1 + w * h * (1 if maxval < 256 else 2)
+
+
 def _convert_one(src: Path) -> tuple[int, int]:
     """``src`` (a pgm frame file) also as ``src.png``, the same pixels bit for bit: encoded, decoded again and
     compared, written to a temporary name, flushed, then renamed. A PNG already there with the same pixels (a
-    conversion interrupted after its rename) is kept. Returns (pgm bytes, png bytes)."""
+    conversion interrupted after its rename) is kept, flushed to the disk first (its flush may have failed then). The
+    written PNG is read back from the disk and compared byte for byte with what was encoded. Returns (pgm bytes, png
+    bytes). Raises :class:`_Unreadable` when ``src`` holds no picture (empty, or shorter or longer than its pgm header
+    says: cut short by a power cut), ``OSError`` for anything that may pass (a file held open, a full disk, a PNG that
+    does not read back the same)."""
     dst = src.with_suffix(".png")
-    img = cv2.imread(str(src), cv2.IMREAD_UNCHANGED)
+    if not src.exists():
+        if dst.exists() and cv2.imread(str(dst), cv2.IMREAD_UNCHANGED) is not None:
+            _fsync_path(dst)
+            return 0, dst.stat().st_size  # converted and its pgm deleted before frames.csv said so (not by this code)
+        raise _Unreadable(f"{src.name} is missing")
+    data = src.read_bytes()  # an OSError here (held open) may pass: tried again later
+    want = _pgm_size(data)
+    if want is not None and want != len(data):
+        raise _Unreadable(f"{src.name} has {len(data)} bytes, its header says {want}")
+    img = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_UNCHANGED) if data else None
     if img is None:
-        raise OSError(f"could not read frame file {src.name}")
-    if dst.exists():
-        old = cv2.imread(str(dst), cv2.IMREAD_UNCHANGED)
-        if old is not None and old.shape == img.shape and old.dtype == img.dtype and np.array_equal(old, img):
-            return src.stat().st_size, dst.stat().st_size
+        raise _Unreadable(f"{src.name} holds no picture ({len(data)} bytes)")
+    if dst.exists() and _same_pixels(cv2.imread(str(dst), cv2.IMREAD_UNCHANGED), img):
+        _fsync_path(dst)
+        return src.stat().st_size, dst.stat().st_size
     ok, buf = cv2.imencode(".png", img, COMPACT_PNG_PARAMS)
     if not ok:
         raise OSError(f"could not encode frame file {src.name}")
-    back = cv2.imdecode(buf, cv2.IMREAD_UNCHANGED)
-    if back is None or back.shape != img.shape or not np.array_equal(back, img):
+    if not _same_pixels(cv2.imdecode(buf, cv2.IMREAD_UNCHANGED), img):
         raise OSError(f"the PNG of {src.name} does not hold the same pixels")
-    _write_atomic(dst, buf.tobytes())
-    return src.stat().st_size, len(buf)
+    png = buf.tobytes()
+    _write_atomic(dst, png)
+    if dst.read_bytes() != png:  # what is on the disk (about 0.6 ms a camera frame, from the cache)
+        raise OSError(f"the PNG of {src.name} does not read back as written")
+    return src.stat().st_size, len(png)
+
+
+def _result(rec: Path) -> dict:
+    return {"path": str(rec), "done": False, "stopped": False, "frames": 0, "bytes_before": 0, "bytes_after": 0,
+            "error": None, "retry": None, "unconverted": [], "failed": 0}
 
 
 def compact_recording(path: str | Path, should_stop: Callable[[], bool] = lambda: False,
-                      workers: int = COMPACT_WORKERS) -> dict:
-    """Turn the recording's ``pgm`` frame files into PNG files (level 1, the same pixels bit for bit).
+                      workers: int = COMPACT_WORKERS, chunk: int = COMPACT_CHUNK) -> dict:
+    """Turn the recording's ``pgm`` frame files into PNG files (level 1, the same pixels bit for bit), chunk by chunk.
 
-    Safe at every moment: each frame's PNG is written to a temporary name and renamed (``frames.csv`` still names
-    the pgm file, which stays); only when every listed pgm file has its PNG is ``frames.csv`` replaced whole
-    (temporary file, rename) with the PNG names, then the pgm files are deleted and ``meta.json`` gets
-    ``frame_format`` ``png`` and ``compacted`` (``frames``, ``bytes_before``, ``bytes_after``, ``when``). An
-    interrupted run leaves a recording that reads the same; the next run goes on (PNGs already made with the same
-    pixels are kept). ``should_stop()`` is asked before every frame and once more after ``frames.csv`` is replaced
-    (then the pgm files stay for the next run, so a reader that listed them before keeps them). At most ``workers``
-    threads (2 at most), each at a low priority.
+    Each chunk of ``chunk`` frames: every frame's PNG is written to a temporary name, flushed and renamed (the pgm file
+    stays, ``frames.csv`` still names it); then ``frames.csv`` is replaced whole (temporary file, rename, flushed) with
+    those frames' PNG names; then their pgm files are deleted; then ``meta.json`` gets the progress (``compacting``).
+    So the drive needs room for one chunk of PNGs at a time, and no chunk starts with less than
+    :data:`COMPACT_MIN_FREE_BYTES` and the chunk's estimate free. A crash at any point leaves a recording that reads
+    bit for bit the same (each row names a file that holds its frame); the next run goes on. ``meta.json`` keeps
+    ``frame_format`` ``pgm`` / ``mixed`` until the end, then gets ``png`` (``mixed`` while a frame stays a pgm) and
+    ``compacted`` (``done``, ``frames``, ``bytes_before``, ``bytes_after``, ``when``, ``unconverted``). It is changed
+    only when it can be read: never written from nothing.
 
-    Returns ``{"path", "done", "stopped", "frames", "bytes_before", "bytes_after", "error"}`` (bytes of the files
-    deleted and of their PNGs, when ``done``)."""
+    A listed frame whose file holds no picture (empty or cut short after a power cut, or gone without its PNG) keeps
+    its row and file as they are; the others are compacted; it is listed in ``compacted.unconverted`` and the result.
+    Rows are never dropped. ``should_stop()`` is asked before every frame, after each ``frames.csv`` replace and every
+    :data:`COMPACT_DELETE_CHECK` deletions (pgm files whose PNG is listed are safe to leave for the next run). At most
+    ``workers`` threads (2 at most), each at a low priority.
+
+    Returns ``{"path", "done", "stopped", "frames", "bytes_before", "bytes_after", "error", "retry", "unconverted",
+    "failed"}``: ``retry`` "later" (an error that may pass: a file held open, a full disk) or "restart" (one that will
+    not pass by waiting: ``meta.json`` or ``frames.csv`` unreadable); ``failed`` the frames that failed this run."""
     rec = Path(path)
-    out: dict = {"path": str(rec), "done": False, "stopped": False, "frames": 0, "bytes_before": 0, "bytes_after": 0,
-                 "error": None}
+    out = _result(rec)
     if not needs_compaction(rec):
         return out
     fdir, fcsv = rec / "frames", rec / "frames.csv"
-    header, rows, fi = _frame_rows(fcsv)
-    if fi < 0:
-        out["error"] = "frames.csv has no file column"
-        return out
-    todo = [r[fi] for r in rows if len(r) > fi and r[fi].lower().endswith(".pgm")]
     workers = max(1, min(int(workers), COMPACT_WORKERS))
-    converted: set[str] = set()
-    failed: list[str] = []
-    pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="rec-compact", initializer=_lower_priority)
+    chunk = max(1, int(chunk))
     try:
-        pending: deque[tuple[str, Future]] = deque()
+        (rec / "frames.csv.tmp").unlink(missing_ok=True)  # left by a replace that was cut off (frames.csv is whole)
+        meta = _read_meta(rec)
+        if meta is None:
+            out.update(error="meta.json cannot be read", retry="restart")
+            return out
+        header, rows, fi = _frame_rows(fcsv)
+        if fi < 0:
+            out.update(error="frames.csv has no file column", retry="restart")
+            return out
+        prog = dict(meta.get("compacting") or {})
+        if "pgm_frames" not in prog:  # once, before anything changes: what there is to compact
+            prog = {"pgm_frames": sum(1 for r in rows if len(r) > fi and r[fi].lower().endswith(".pgm")),
+                    "deleted": 0, "bytes_before": 0, "bytes_after": 0}
+            if not _save_meta(rec, out, compacting=prog):
+                return out
+        unconverted = set(meta.get("compacting_unconverted") or [])
+        # pgm files whose PNG is listed already (a run stopped while deleting): they go first
+        if not _delete_listed_pgm(rec, prog, should_stop, out):
+            return out
+        while True:
+            header, rows, fi = _frame_rows(fcsv)
+            todo = [r[fi] for r in rows if len(r) > fi and r[fi].lower().endswith(".pgm") and r[fi] not in unconverted]
+            if not todo:
+                break
+            part = todo[:chunk]
+            need = COMPACT_MIN_FREE_BYTES + sum(_size(fdir / n) for n in part) // 2  # PNGs: about a third of the pgm
+            free = _disk_free(rec)
+            if free < need:
+                out.update(error=f"only {free / 1e9:.1f} GB free, {need / 1e9:.1f} GB needed for the next chunk",
+                           retry="later")
+                return out
+            converted, bad, failed = _convert_chunk(fdir, part, workers, should_stop, out)
+            unconverted |= bad
+            out["failed"] += len(bad) + len(failed)
+            if bad:
+                log.debug("compacting %s: unreadable frames kept as they are: %s", rec, sorted(bad))
+            if converted:  # also on a stop: these PNGs are written, flushed and verified; their pgm files go next run
+                _compact_step("png_written", rec)
+                _rename_rows(fcsv, converted)
+                _compact_step("csv_replaced", rec)
+            if bad and not _save_meta(rec, out, compacting=prog, compacting_unconverted=sorted(unconverted)):
+                return out
+            if out["stopped"] or should_stop():
+                out["stopped"] = True
+                return out
+            if not _delete_listed_pgm(rec, prog, should_stop, out):
+                return out
+            _compact_step("chunk_done", rec)
+            if failed:
+                out.update(error=f"{len(failed)} frame(s) could not be converted", retry="later")
+                return out
+        # finished: meta.json says so (only when it can be read)
+        meta = _read_meta(rec)
+        if meta is None:
+            out.update(error="meta.json cannot be read", retry="restart")
+            return out
+        prog = dict(meta.get("compacting") or prog)
+        n_done = int(prog.get("pgm_frames", 0)) - len(unconverted)
+        meta.pop("compacting", None)
+        meta.pop("compacting_unconverted", None)
+        meta["frame_format"] = "mixed" if unconverted else "png"
+        meta["compacted"] = {"done": True, "frames": n_done, "bytes_before": int(prog.get("bytes_before", 0)),
+                             "bytes_after": int(prog.get("bytes_after", 0)),
+                             "when": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                             "unconverted": sorted(unconverted)}
+        _write_atomic(rec / "meta.json", json.dumps(meta, indent=2, default=str).encode("utf-8"))
+        _compact_step("meta_written", rec)
+        out.update(done=True, frames=n_done, bytes_before=meta["compacted"]["bytes_before"],
+                   bytes_after=meta["compacted"]["bytes_after"], unconverted=sorted(unconverted))
+        return out
+    except OSError as e:  # a file held open (Windows), a full disk: the recording stays as it is
+        out.update(error=str(e), retry="later")
+        return out
 
-        def drain(block_all: bool) -> None:
-            while pending and (block_all or len(pending) >= workers or pending[0][1].done()):
-                name, fut = pending.popleft()
-                if fut.cancelled():
-                    continue
-                try:
-                    fut.result()
-                    converted.add(name)
-                except Exception as e:  # noqa: BLE001  (that frame keeps its pgm file; the recording stays as it is)
-                    failed.append(name)
-                    log.warning("compacting %s: frame %s not converted: %s", rec, name, e)
 
-        for name in todo:  # one frame in hand per thread, so a stop waits for those only
+def _size(p: Path) -> int:
+    try:
+        return p.stat().st_size
+    except OSError:
+        return 0
+
+
+def _convert_chunk(fdir: Path, names: list[str], workers: int, should_stop: Callable[[], bool],
+                   out: dict) -> tuple[set[str], set[str], set[str]]:
+    """Convert ``names``: (converted, unreadable, failed for a reason that may pass). One frame in hand per thread, so
+    a stop waits for those only."""
+    converted: set[str] = set()
+    bad: set[str] = set()
+    failed: set[str] = set()
+    pending: deque[tuple[str, Future]] = deque()
+    pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="rec-compact", initializer=_lower_priority)
+
+    def drain(block_all: bool) -> None:
+        while pending and (block_all or len(pending) >= workers or pending[0][1].done()):
+            name, fut = pending.popleft()
+            if fut.cancelled():
+                continue
+            try:
+                fut.result()
+                converted.add(name)
+            except _Unreadable:
+                bad.add(name)
+            except Exception as e:  # noqa: BLE001  (that frame keeps its pgm file; tried again later)
+                failed.add(name)
+                log.debug("compacting: frame %s not converted: %s", name, e)
+
+    try:
+        for name in names:
             if should_stop():
                 out["stopped"] = True
                 for _, fut in pending:
@@ -756,62 +949,98 @@ def compact_recording(path: str | Path, should_stop: Callable[[], bool] = lambda
         drain(True)
     finally:
         pool.shutdown(wait=True, cancel_futures=True)
-    if out["stopped"] or failed:
-        if failed:
-            out["error"] = f"{len(failed)} frame(s) could not be converted"
-        return out
-    # every pgm file listed has its PNG: frames.csv names the PNGs from now on (read again: it may have changed)
+    return converted, bad, failed
+
+
+def _rename_rows(fcsv: Path, converted: set[str]) -> None:
+    """``frames.csv`` replaced whole, the ``converted`` pgm names as their PNG names (read again first: it may have
+    changed); every other byte of each row stays."""
     header, rows, fi = _frame_rows(fcsv)
-    listed = [r[fi] for r in rows if len(r) > fi and r[fi].lower().endswith(".pgm")]
-    if any(n not in converted for n in listed):
-        out["error"] = "frames.csv lists frames that were not converted"
-        return out
-    if listed:
-        buf = io.StringIO(newline="")
-        w = csv.writer(buf)
-        w.writerow(header)
-        for r in rows:
-            if len(r) > fi and r[fi].lower().endswith(".pgm"):
-                r = list(r)
-                r[fi] = r[fi][:-4] + ".png"
-            w.writerow(r)
-        _write_atomic(fcsv, buf.getvalue().encode("utf-8"))
-    if should_stop():  # a reader may have listed the pgm files just before: they stay until the next run
-        out["stopped"] = True
-        return out
-    # the pgm files whose PNG is listed now, and the temporary files a run that was cut off left
-    header, rows, fi = _frame_rows(fcsv)
-    now_listed = {r[fi] for r in rows if len(r) > fi}
-    before = after = n = 0
+    buf = io.StringIO(newline="")
+    w = csv.writer(buf)
+    w.writerow(header)
+    for r in rows:
+        if len(r) > fi and r[fi] in converted:
+            r = list(r)
+            r[fi] = r[fi][:-4] + ".png"
+        w.writerow(r)
+    _write_atomic(fcsv, buf.getvalue().encode("utf-8"))
+
+
+def _save_meta(rec: Path, out: dict, **kw: object) -> bool:
+    """``meta.json`` with ``kw`` set, only when it can be read (never written from nothing)."""
+    meta = _read_meta(rec)
+    if meta is None:
+        out.update(error="meta.json cannot be read", retry="restart")
+        return False
+    meta.update(kw)
+    _write_atomic(rec / "meta.json", json.dumps(meta, indent=2, default=str).encode("utf-8"))
+    _compact_step("meta_written", rec)
+    return True
+
+
+def _delete_listed_pgm(rec: Path, prog: dict, should_stop: Callable[[], bool], out: dict) -> bool:
+    """Delete the pgm files whose PNG ``frames.csv`` names, and ``*.png.tmp`` left by a cut-off run; the progress goes
+    into ``meta.json``. Asks ``should_stop()`` every :data:`COMPACT_DELETE_CHECK` deletions (the rest stays: the list
+    names the PNGs, so those pgm files are read by nothing). ``frames.csv`` is flushed to the disk first (a run whose
+    flush failed after the replace leaves it unflushed): when that fails, nothing is deleted. A pgm file whose listed
+    PNG is gone or empty is never deleted: its PNG is made again from it, it goes next run (an error now, retry
+    later; one log line). False when it stopped or failed (``out`` says why)."""
+    fdir = rec / "frames"
     try:
-        entries = list(os.scandir(fdir))
+        _fsync_path(rec / "frames.csv")
+    except OSError as err:
+        out.update(error=f"frames.csv could not be flushed to the disk yet: {err}", retry="later")
+        return False
+    header, rows, fi = _frame_rows(rec / "frames.csv")
+    listed = {r[fi] for r in rows if len(r) > fi}
+    lost: list[str] = []  # listed PNGs gone or empty: their pgm files stay
+    try:
+        entries = sorted(os.scandir(fdir), key=lambda e: e.name)
     except OSError:
         entries = []
+    n = before = after = 0
+    ok = True
     for e in entries:
         nm = e.name
+        low = nm.lower()
         try:
-            if nm.lower().endswith(".pgm") and nm[:-4] + ".png" in now_listed and nm not in now_listed:
-                before += e.stat().st_size
-                after += (fdir / (nm[:-4] + ".png")).stat().st_size
+            if low.endswith(".pgm") and nm[:-4] + ".png" in listed and nm not in listed:
+                if _size(fdir / (nm[:-4] + ".png")) == 0:  # gone or empty: the pgm file is the frame now
+                    lost.append(nm[:-4] + ".png")
+                    try:
+                        _convert_one(Path(e.path))  # its PNG again (verified); the pgm file goes next run
+                    except (OSError, _Unreadable) as err:
+                        log.debug("compacting %s: %s could not be made again: %s", rec, nm[:-4] + ".png", err)
+                    continue
+                if n and n % COMPACT_DELETE_CHECK == 0 and should_stop():
+                    out["stopped"] = True
+                    ok = False
+                    break
+                b = e.stat().st_size
+                a = _size(fdir / (nm[:-4] + ".png"))
                 os.remove(e.path)
-                n += 1
-            elif nm.lower().endswith(".png.tmp"):
+                n, before, after = n + 1, before + b, after + a
+                _compact_step("pgm_deleted", rec)
+            elif low.endswith(".png.tmp"):
                 os.remove(e.path)
         except OSError as err:  # held open (Windows): the next run removes it
-            out["error"] = f"a frame file could not be removed yet: {err}"
-    if out["error"] is not None:
-        return out
-    meta = _read_meta(rec) or {}
-    prev = meta.get("compacted") if isinstance(meta.get("compacted"), dict) else {}
-    meta["frame_format"] = "png"
-    meta["compacted"] = {"frames": int(prev.get("frames", 0)) + n,
-                         "bytes_before": int(prev.get("bytes_before", 0)) + before,
-                         "bytes_after": int(prev.get("bytes_after", 0)) + after,
-                         "when": datetime.now(timezone.utc).isoformat(timespec="seconds")}
-    _write_atomic(rec / "meta.json", json.dumps(meta, indent=2, default=str).encode("utf-8"))
-    out.update(done=True, frames=meta["compacted"]["frames"], bytes_before=meta["compacted"]["bytes_before"],
-               bytes_after=meta["compacted"]["bytes_after"])
-    return out
+            out.update(error=f"a frame file could not be removed yet: {err}", retry="later")
+            ok = False
+            break
+    if lost:
+        log.warning("compacting %s: %d listed PNG frame file(s) missing or empty (first %s); their pgm files are kept "
+                    "and read instead, the PNGs made again", rec, len(lost), lost[0])
+        out["failed"] += len(lost)
+        if ok:
+            out.update(error=f"{len(lost)} listed PNG frame file(s) missing or empty", retry="later")
+        ok = False
+    if n:
+        prog.update(deleted=int(prog.get("deleted", 0)) + n, bytes_before=int(prog.get("bytes_before", 0)) + before,
+                    bytes_after=int(prog.get("bytes_after", 0)) + after)
+        if not _save_meta(rec, out, compacting=prog):
+            return False
+    return ok
 
 
 class RecordingCompactor:
@@ -821,14 +1050,22 @@ class RecordingCompactor:
     ``find()`` lists the recordings to look at (e.g. ``lambda: find_uncompressed(projects_dir)``); ``idle()`` says
     whether the app is idle (no scan recording, no job queued or running). It is asked before every frame, so a
     scan or a job that starts stops the work within one frame; the work goes on at the next idle moment (every
-    ``poll_s`` seconds, or at :meth:`kick`). Logs a line when a recording's compaction starts and when it ends,
-    with the GB saved. ``with compactor.paused():`` holds the work off while something else changes a recording (it
-    waits for the frame in hand, at most a moment)."""
+    ``poll_s`` seconds, or at :meth:`kick`). ``skip(path)``: a recording to leave alone now (e.g. the replay device
+    is reading it; asked before and during the work). ``on_compacted(path)``: called once after each run on a
+    recording (its frame list may have changed), e.g. to drop a cached reader; a reader made before still reads
+    every frame in between (:meth:`RecordingReader.frame` falls back to the other file). A recording whose run failed waits before the
+    next try: ``backoff_s`` after the first failure, doubling up to an hour; one that failed for a reason waiting
+    does not mend (``retry`` "restart") waits until the app starts again. One log line per run.
+    ``with compactor.paused():`` holds the work off while something else changes a recording (it waits for the
+    frame in hand, at most a moment)."""
 
     def __init__(self, find: Callable[[], Iterable[Path]], idle: Callable[[], bool], *, poll_s: float = 30.0,
-                 workers: int = COMPACT_WORKERS) -> None:
+                 workers: int = COMPACT_WORKERS, skip: Callable[[Path], bool] | None = None,
+                 on_compacted: Callable[[Path], None] | None = None, backoff_s: float = 120.0) -> None:
         self._find, self._idle = find, idle
+        self._skip, self._on_compacted = skip, on_compacted
         self.poll_s = float(poll_s)
+        self.backoff_s = float(backoff_s)
         self.workers = max(1, min(int(workers), COMPACT_WORKERS))
         self._stop = threading.Event()
         self._wake = threading.Event()
@@ -836,6 +1073,7 @@ class RecordingCompactor:
         self._holds_lock = threading.Lock()
         self._work = threading.Lock()  # held while a recording is being compacted
         self._thread: threading.Thread | None = None
+        self._failures: dict[str, tuple[int, float]] = {}  # path -> (failures in a row, monotonic time of next try)
         self.current: Path | None = None  # the recording being compacted now
         self.results: list[dict] = []  # each finished or interrupted run, newest last (the last 50)
 
@@ -877,6 +1115,15 @@ class RecordingCompactor:
             log.exception("compaction: could not tell whether the app is idle")
             return False
 
+    def _skipped(self, rec: Path) -> bool:
+        if self._skip is None:
+            return False
+        try:
+            return bool(self._skip(rec))
+        except Exception:  # noqa: BLE001  (when in doubt, leave it alone)
+            log.exception("compaction: could not tell whether to leave %s alone", rec)
+            return True
+
     def _run(self) -> None:
         _lower_priority()
         while not self._stop.is_set():
@@ -892,12 +1139,29 @@ class RecordingCompactor:
             for rec in recs:
                 if not self._idle_now():
                     break
+                rec = Path(rec)
+                n_fail, t_next = self._failures.get(str(rec), (0, 0.0))
+                if time.monotonic() < t_next or self._skipped(rec):
+                    continue
                 try:
-                    self._one(Path(rec))
+                    self._one(rec)
                 except Exception:  # noqa: BLE001  (the recording stays as it is; tried again later)
                     log.exception("compacting the recording %s failed", rec)
+                    self._failed(rec, "later")
                 finally:
                     self.current = None
+
+    def _failed(self, rec: Path, retry: str | None) -> None:
+        n, _ = self._failures.get(str(rec), (0, 0.0))
+        wait = math.inf if retry == "restart" else min(3600.0, self.backoff_s * 2 ** n)
+        self._failures[str(rec)] = (n + 1, time.monotonic() + wait)
+
+    def _changed(self, rec: Path) -> None:
+        if self._on_compacted is not None:
+            try:
+                self._on_compacted(rec)
+            except Exception:  # noqa: BLE001
+                log.exception("compaction: telling that %s changed failed", rec)
 
     def _one(self, rec: Path) -> None:
         if not needs_compaction(rec):
@@ -909,13 +1173,21 @@ class RecordingCompactor:
             n_pgm = 0
         log.info("compacting the recording %s (%d uncompressed frame files) while the app is idle", rec, n_pgm)
         with self._work:
-            res = compact_recording(rec, should_stop=lambda: not self._idle_now(), workers=self.workers)
+            res = compact_recording(rec, should_stop=lambda: not self._idle_now() or self._skipped(rec),
+                                    workers=self.workers)
         self.results = (self.results + [res])[-50:]
+        self._changed(rec)
         if res["done"]:
+            self._failures.pop(str(rec), None)
             saved = (res["bytes_before"] - res["bytes_after"]) / 1e9
-            log.info("recording %s compacted: %d frames, %.2f GB saved (%.2f GB -> %.2f GB)", rec, res["frames"],
-                     saved, res["bytes_before"] / 1e9, res["bytes_after"] / 1e9)
+            extra = f"; {len(res['unconverted'])} unreadable frame(s) kept as they are" if res["unconverted"] else ""
+            log.info("recording %s compacted: %d frames, %.2f GB saved (%.2f GB -> %.2f GB)%s", rec, res["frames"],
+                     saved, res["bytes_before"] / 1e9, res["bytes_after"] / 1e9, extra)
         elif res["stopped"]:
             log.info("compacting the recording %s paused (the app is busy); it goes on later", rec)
         elif res["error"]:
-            log.warning("compacting the recording %s: %s; tried again later", rec, res["error"])
+            self._failed(rec, res.get("retry"))
+            n, t_next = self._failures[str(rec)]
+            when = "when the app starts again" if math.isinf(t_next) else f"in {t_next - time.monotonic():.0f} s"
+            log.warning("compacting the recording %s: %s (%d frame(s) failed this run); tried again %s", rec,
+                        res["error"], int(res.get("failed", 0)), when)

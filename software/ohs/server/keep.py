@@ -65,6 +65,7 @@ with ``thin: true`` removes it.
 """
 from __future__ import annotations
 
+import contextlib
 import csv
 import io
 import json
@@ -278,7 +279,14 @@ def _thinning(sd: Path, entry: dict, cfg: Any) -> dict:
             return out
         info = {"fps": round(float(fps_after or 0.0), 3), "fps_before": round(float(fps or 0.0), 3), "step": int(step),
                 "frames": len(kept_times), "frames_before": n}
-        out["files"] = [f for k, f in enumerate(files) if k % step] + orphans
+        dropped = [f for k, f in enumerate(files) if k % step]
+        # X4q-2: what an interrupted compaction left beside a dropped frame goes too (nothing lists it): the PNG of a
+        # dropped .pgm row, the pgm file of a dropped .png row whose deletion was stopped
+        on_disk = {e.name for e in _entries(rec / "frames")}
+        other = {".pgm": ".png", ".png": ".pgm"}
+        siblings = [f[:-4] + other[f[-4:].lower()] for f in dropped if f[-4:].lower() in other]
+        siblings = [s for s in siblings if s in on_disk and s not in orphans]
+        out["files"] = dropped + siblings + orphans
         out["frames_csv"] = b"".join(header + rows[::step])
     elif thinned is None:
         out["refusal"] = (f"This recording has {fps or 0:.0f} frames a second: Standard quality uses every one of them, so "
@@ -468,7 +476,8 @@ class KeepManager:
             # its processing state (loaded, never taken over: a scan without one has nothing to keep of it)
             sp = self.st.processing.scan(pid, sid) if loaded else None
             lock = sp.lock if sp is not None else threading.RLock()
-            with lock:  # fits, checks and undo wait for the move
+            pause = self.st.compactor.paused() if getattr(self.st, "compactor", None) is not None else contextlib.nullcontext()
+            with lock, pause:  # fits, checks and undo wait for the move; no compaction writes in the scan meanwhile
                 before = folder_bytes(sd)  # before anything: the number the row shows
                 plan, items, in_result, th = self._plan(pid, sid, mode, thin)
                 if plan["refusal"] is not None:

@@ -66,7 +66,8 @@ from ohs.server.demo import default_demo_dir
 from ohs.server.devices import DeviceManager
 from ohs.server.folders import AppLog
 from ohs.server.hub import Hub
-from ohs.server.jobs import JobRunner
+from ohs.io.recording import RecordingCompactor, find_uncompressed
+from ohs.server.jobs import ACTIVE_STATES, JobRunner
 from ohs.server.printables import MASK_DPI
 from ohs.server.aligning import AlignManager
 from ohs.server.passes import PassManager
@@ -212,6 +213,9 @@ class Studio:
         self._shut = False
         self._clock = time.monotonic  # the aim light's clock (tests give their own)
         self._aim: tuple[Any, float] | None = None  # lit by the trigger to aim: (the device connection, switch-off time)
+        # X4q-2: a scan's uncompressed recording (.pgm frame files) becomes PNG files while the app is idle
+        self.compactor = RecordingCompactor(lambda: find_uncompressed(self.projects_dir), self._idle_for_compaction,
+                                            skip=self._compaction_skip, on_compacted=self._on_compacted)
 
     # ------------------------------------------------------------------ lifecycle
     def startup(self) -> None:
@@ -234,6 +238,8 @@ class Studio:
         compute.configure(getattr(getattr(self.cfg, "compute", None), "device", "auto"))
         threading.Thread(target=lambda: safe_call("choosing the compute device", compute.get_device),
                          name="ohs-compute", daemon=True).start()
+        self.compactor.start()
+        self.compactor.kick()  # recordings left uncompressed when the app last stopped
         log.info("OpenHandScan Studio backend %s: projects in %s", __version__, self.projects_dir)
 
     def shutdown(self) -> None:
@@ -242,6 +248,7 @@ class Studio:
             return
         self._shut = True
         log.info("shutting down")
+        safe_call("stopping the compaction", lambda: self.compactor.close(timeout=10.0))  # first: within a frame
         self._aim = None  # the device's shutdown switches them off
         with self._lock:
             if self.session is not None and self.session.active:
@@ -275,6 +282,35 @@ class Studio:
         passes = getattr(self, "passes", None)
         if passes is not None:  # a second pass's chain moves on when one of its jobs ends
             passes.on_job(job)
+        compactor = getattr(self, "compactor", None)
+        if compactor is not None and job.get("state") not in ACTIVE_STATES:  # a job ended: maybe the app is idle now
+            compactor.kick()
+
+    # ------------------------------------------------------------------ compaction (X4q-2)
+    def _idle_for_compaction(self) -> bool:
+        """Nothing else to do: no scan recording, no calibration open, no job queued or running, none held."""
+        s = self.session
+        if s is not None and s.active:
+            return False
+        if self.jobs.held or self.jobs.active():
+            return False
+        return not self.calibration.active
+
+    def _compaction_skip(self, path: Path) -> bool:
+        """A recording the device is replaying is left alone now (its reader holds the frame list)."""
+        rp = self.devices.replay_path
+        if rp is None:
+            return False
+        try:
+            return Path(rp).resolve() == Path(path).resolve()
+        except OSError:
+            return True
+
+    def _on_compacted(self, path: Path) -> None:
+        """A recording's frame list changed (pgm names became PNG names): what keeps a reader of it reads it again."""
+        forget = getattr(self.processing, "recording_compacted", None)
+        if forget is not None:
+            forget(Path(path))
 
     def session_state(self) -> dict:
         s = self.session
@@ -755,6 +791,7 @@ class Studio:
             summary = s.stop()
         finally:
             self.jobs.release()  # the scan is over: the jobs that waited go on
+            self.compactor.kick()  # its recording is compacted when the app is idle
         fields: dict[str, Any] = {"status": "recorded", "n_frames": summary.get("n_frames", 0),
                                   "duration_s": round(float(summary.get("duration_s", 0.0)), 3)}
         if summary.get("error"):
@@ -791,7 +828,8 @@ class Studio:
                     raise ApiError(409, "A scan of this project is busy (its mesh is being made, aligned or merged).",
                                    "Wait for it to finish (see Jobs), or cancel it.")
             self.processing.wait_moves(pid)  # an undo / redo of one of its scans finishes writing first
-            self.projects.delete(pid)
+            with self.compactor.paused():  # no compaction is writing in the folder it moves
+                self.projects.delete(pid)
             self.processing.forget(pid)
 
     def delete_scan(self, pid: str, sid: str, dependents_ok: bool = False) -> dict:
@@ -830,7 +868,8 @@ class Studio:
                                "They keep their own meshes, but they cannot be made again from this scan once it is in "
                                "the trash. Move it to the trash anyway, or keep it.")
             self.processing.wait_moves(pid)  # an undo / redo of one of the project's scans finishes writing first
-            item_id = self.projects.trash_scan(pid, sid)
+            with self.compactor.paused():  # no compaction is writing in the folder it moves
+                item_id = self.projects.trash_scan(pid, sid)
             self.processing.forget_scan(pid, sid)
         return {"item": TrashManager(self.projects)._item(self.projects.root / ".trash" / item_id)}
 
