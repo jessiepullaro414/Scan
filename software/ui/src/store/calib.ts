@@ -9,7 +9,7 @@
  */
 import { create } from "zustand";
 import { ApiError, api, sentence } from "../api/http";
-import type { CalibKind, CalibLive, CalibSession, CalibView, PreviewHeader, SaveReply } from "../api/types";
+import type { CalibLive, CalibSession, CalibSessionKind, CalibView, PreviewHeader, SaveReply } from "../api/types";
 import { isActive, useJobs } from "./jobs";
 import type { PreviewFrame } from "./live";
 import { useSetup } from "./setup";
@@ -27,11 +27,14 @@ export type CalibAction =
   | "continue"
   | "save"
   | "cancel"
-  | "remove_bad";
+  | "remove_bad"
+  | "focus_laser"
+  | "focus_next";
 
-/** A session that is under way (views, a recording or an unsaved result). */
+/** A session that is under way (views, a recording, an unsaved result, or laser focusing running). Laser focusing
+ * that has ended ("finished", "stopped") is only kept for its summary: it blocks nothing. */
 export const isSessionActive = (s: CalibSession | null | undefined) =>
-  !!s && s.state !== "idle" && s.state !== "saved";
+  !!s && s.state !== "idle" && s.state !== "saved" && s.state !== "finished" && s.state !== "stopped";
 
 type CalibStore = {
   session: CalibSession | null;
@@ -43,7 +46,7 @@ type CalibStore = {
   previews: Record<CalibCamera, PreviewFrame | null>;
   action: CalibAction | null;
   /** Why the last start failed (shown on the step, with its hint and a way out). */
-  startError: { kind: CalibKind; err: ApiError } | null;
+  startError: { kind: CalibSessionKind; err: ApiError } | null;
   /** Why the last manual capture was refused (409), shown briefly next to the button. */
   refusal: { text: string; hint: string | null; at: number } | null;
   captureSeq: number;
@@ -54,7 +57,7 @@ type CalibStore = {
   pushPreview: (h: PreviewHeader, jpeg: Uint8Array) => void;
   clearPreviews: () => void;
   clearStartError: () => void;
-  start: (kind: CalibKind) => Promise<boolean>;
+  start: (kind: CalibSessionKind) => Promise<boolean>;
   capture: () => Promise<void>;
   deleteView: (index: number) => Promise<void>;
   undoLast: () => Promise<void>;
@@ -69,6 +72,10 @@ type CalibStore = {
   removeBadViewsAndSolve: () => Promise<void>;
   /** Advice `start_over`: cancel (the views stay on disk), then start the same kind. */
   startOver: () => Promise<void>;
+  /** Laser focusing: light this laser alone. */
+  focusLaser: (name: string) => Promise<void>;
+  /** Laser focusing: this laser is done, the next one is lit (after the last one the step ends). */
+  focusNext: () => Promise<void>;
 };
 
 const asApiError = (e: unknown, path: string) =>
@@ -140,7 +147,8 @@ export const useCalib = create<CalibStore>((set, get) => {
           set({ live: null, refusal: null });
         }
       }
-      if (prev && isSessionActive(prev) && s.state === "idle" && !cancelling) {
+      // (laser focusing: the engine's own notice says how it ended and whether the lasers are off)
+      if (prev && isSessionActive(prev) && prev.kind !== "focus" && s.state === "idle" && !cancelling) {
         toast.info(
           "The calibration session was closed",
           "The device disconnected, or the session was cancelled from another window. The captured views are kept on disk.",
@@ -294,6 +302,16 @@ export const useCalib = create<CalibStore>((set, get) => {
       const kind = get().session?.kind;
       if (!kind) return;
       if (await get().cancel()) await get().start(kind);
+    },
+
+    focusLaser: async (name) => {
+      const s = await run("focus_laser", () => api.calibFocusLaser(name), "Couldn't switch to that laser");
+      if (s) get().applySession(s);
+    },
+
+    focusNext: async () => {
+      const s = await run("focus_next", api.calibFocusNext, "Couldn't go to the next laser");
+      if (s) get().applySession(s);
     },
   };
 });

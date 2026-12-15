@@ -252,7 +252,8 @@ export class MockCalib {
     return s === "capturing" || s === "armed" || s === "recording";
   }
   private kind(): CalibKind {
-    return this.session.kind ?? "stereo";
+    const k = this.session.kind;
+    return k && k !== "focus" ? k : "stereo"; // the mock has no laser focusing
   }
   /** The configured lasers (settings `lasers.lines`). */
   names(): string[] {

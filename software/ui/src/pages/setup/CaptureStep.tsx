@@ -3,7 +3,7 @@
  * with what to do and a Start button. While capturing: the live view with its overlays, the side
  * panel and the views strip (keyboard: Space, Enter, Backspace, Esc). After a solve: the result.
  */
-import { Aperture, Grid3x3, Play, RotateCcw, TriangleExclamationPoint, X, Zap } from "lucide-react";
+import { Aperture, Crosshair, Grid3x3, Play, RotateCcw, TriangleExclamationPoint, X, Zap } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { CalibKind, CalibSession } from "../../api/types";
 import { Badge } from "../../components/ui/Badge";
@@ -268,6 +268,20 @@ function Intro({ kind, other }: { kind: CalibKind; other: CalibSession | null })
         {(kind === "lasers" || kind === "check") && connected && device?.source === "camera" && !noPico ? (
           <Callout tone="warn" icon={Zap} title="The line lasers switch on during this step">
             They're Class 3R: never look into the beams, and keep them pointed at the board.
+          </Callout>
+        ) : null}
+        {kind === "lasers" ? (
+          <Callout
+            tone="neutral"
+            icon={Crosshair}
+            title="Lines thick or fuzzy? Focus the lasers first"
+            actions={
+              <Button size="sm" variant="secondary" onClick={() => navigate(paths.setup("focus"))}>
+                Focus the lasers
+              </Button>
+            }
+          >
+            One laser at a time, you turn its lens until the line is as thin as it gets. It needs no calibration.
           </Callout>
         ) : null}
         {dropsOthers ? (

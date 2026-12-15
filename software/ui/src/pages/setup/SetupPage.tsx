@@ -15,6 +15,7 @@ import { useSetup } from "../../store/setup";
 import { CaptureStep } from "./CaptureStep";
 import { ConnectStep } from "./ConnectStep";
 import { DoneStep } from "./DoneStep";
+import { FocusStep } from "./FocusStep";
 import { Overview } from "./Overview";
 import { PrintStep } from "./PrintStep";
 import { SelfTestStep } from "./SelfTestStep";
@@ -80,6 +81,8 @@ function StepView({ step }: { step: SetupPageId | null }) {
     case "imu":
     case "check":
       return <CaptureStep kind={step} />;
+    case "focus":
+      return <FocusStep />;
     case "done":
       return <DoneStep />;
     default:
@@ -90,7 +93,7 @@ function StepView({ step }: { step: SetupPageId | null }) {
 export default function SetupPage({ step }: { step: SetupPageId | null }) {
   const setup = useSetup((s) => s.setup);
   const error = useSetup((s) => s.error);
-  const capture = isCapturePage(step);
+  const capture = isCapturePage(step) || step === "focus";
   const [expanded, setExpanded] = useState(false);
 
   useEffect(() => {

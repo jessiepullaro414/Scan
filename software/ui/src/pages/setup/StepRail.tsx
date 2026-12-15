@@ -1,5 +1,5 @@
 /** The wizard's left rail: every step with its state and summary; compact (dots only) on the capture screens. */
-import { Compass, Flag, PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { Compass, Flag, PanelLeftClose, PanelLeftOpen, type LucideIcon } from "lucide-react";
 import type { CalibKind, SetupStep, StepState } from "../../api/types";
 import { Tooltip } from "../../components/ui/Popover";
 import { fmtRelative } from "../../lib/format";
@@ -33,7 +33,7 @@ function ProgressRing({ value, size = 36 }: { value: number; size?: number }) {
   );
 }
 
-type RailItem = { page: SetupPage | null; title: string; state: StepState | "neutral"; summary: string | null; when: string | null; n?: number };
+type RailItem = { page: SetupPage | null; title: string; state: StepState | "neutral"; summary: string | null; when: string | null; n?: number; icon?: LucideIcon };
 
 export function StepRail({
   current,
@@ -54,9 +54,12 @@ export function StepRail({
   const byId = new Map<string, SetupStep>((setup?.steps ?? []).map((s) => [s.id, s]));
   const items: RailItem[] = [
     { page: null, title: "Overview", state: "neutral", summary: setup ? `${prog.done} of ${prog.total} steps done` : null, when: null },
-    ...STEP_ORDER.map((id, i): RailItem => {
+    ...STEP_ORDER.flatMap((id, i): RailItem[] => {
       const st = byId.get(id);
-      return { page: id, title: STEP_META[id].title, state: st?.state ?? "todo", summary: st?.summary ?? null, when: st?.when ?? null, n: i + 1 };
+      const item: RailItem = { page: id, title: STEP_META[id].title, state: st?.state ?? "todo", summary: st?.summary ?? null, when: st?.when ?? null, n: i + 1 };
+      // Focus the lasers (X4m): a page before the Lasers step, not one of the seven (no number, never counted)
+      const focus: RailItem = { page: "focus", title: STEP_META.focus.title, state: "optional", summary: "When the lines look thick", when: null, icon: STEP_META.focus.icon };
+      return id === "lasers" ? [focus, item] : [item];
     }),
     { page: "done", title: "Done", state: allDone ? "done" : "neutral", summary: allDone ? "Ready to scan" : "Scan your first object", when: null },
   ];
@@ -106,7 +109,7 @@ export function StepRail({
               state={it.state}
               n={it.n}
               current={active}
-              icon={it.page === null ? Compass : it.page === "done" ? Flag : undefined}
+              icon={it.page === null ? Compass : it.page === "done" ? Flag : it.icon}
               size={compact ? 28 : 26}
               busy={busy}
             />

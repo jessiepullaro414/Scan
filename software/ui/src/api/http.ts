@@ -11,7 +11,7 @@ import type {
   CadBoundary,
   CadFile,
   CadSummary,
-  CalibKind,
+  CalibSessionKind,
   CalibSession,
   CameraSettingsBody,
   CaptureReply,
@@ -406,7 +406,7 @@ export const api = {
 
   // ---------------------------------------------------------------- M2: calibration session
   calibration: () => get<CalibSession>("/api/calibration"),
-  calibStart: (kind: CalibKind) => post<CalibSession>("/api/calibration/start", { kind }),
+  calibStart: (kind: CalibSessionKind) => post<CalibSession>("/api/calibration/start", { kind }),
   /** 409 with the plain reason when the current view can't be used. */
   calibCapture: () => post<CaptureReply>("/api/calibration/capture"),
   calibDeleteView: (index: number) => delJson<CalibSession>(`/api/calibration/views/${enc(String(index))}`),
@@ -419,6 +419,10 @@ export const api = {
   /** `force` is needed when `result.ok` is false; 409 for `check` and `failed` results. */
   calibSave: (force?: boolean) => post<SaveReply>("/api/calibration/save", force ? { force: true } : {}),
   calibCancel: () => post<CalibSession>("/api/calibration/cancel"),
+  /** Laser focusing: light this laser alone. */
+  calibFocusLaser: (name: string) => post<CalibSession>("/api/calibration/focus/laser", { name }),
+  /** Laser focusing: this laser is done, the next one is lit; after the last one the step ends ("finished"). */
+  calibFocusNext: () => post<CalibSession>("/api/calibration/focus/next"),
   calibThumbUrl: (index: number) => `/api/calibration/views/${enc(String(index))}/thumb.jpg`,
   calibReportUrl: () => "/api/calibration/report.json",
 

@@ -4,6 +4,7 @@
 import {
   Aperture,
   ClipboardCheck,
+  Crosshair,
   Flag,
   ListChecks,
   Orbit,
@@ -66,6 +67,13 @@ export const STEP_META: Record<SetupPage, StepMeta> = {
     time: "5\u202fmin",
     minutes: 5,
   },
+  focus: {
+    title: "Focus the lasers",
+    why: "Sharp, thin laser lines measure better. Turn each laser's lens until its line is as thin as it gets.",
+    icon: Crosshair,
+    time: "5\u202fmin",
+    minutes: 0, // not one of the seven steps: never counted in "about N minutes"
+  },
   lasers: {
     title: "Lasers",
     why: "The laser lines give precise extra points, even on black and glossy paint.",
@@ -109,6 +117,7 @@ export const PAGE_ORDER: SetupPage[] = [...STEP_ORDER, "done"];
 
 export function nextPage(p: SetupPage | null): SetupPage | null {
   if (p === null) return PAGE_ORDER[0];
+  if (p === "focus") return "lasers"; // Focus the lasers sits before the Lasers step, outside the seven
   const i = PAGE_ORDER.indexOf(p);
   return i >= 0 && i < PAGE_ORDER.length - 1 ? PAGE_ORDER[i + 1] : null;
 }
@@ -116,6 +125,7 @@ export function nextPage(p: SetupPage | null): SetupPage | null {
 /** `null` is the overview. */
 export function prevPage(p: SetupPage | null): SetupPage | null | undefined {
   if (p === null) return undefined;
+  if (p === "focus") return "stereo";
   const i = PAGE_ORDER.indexOf(p);
   return i > 0 ? PAGE_ORDER[i - 1] : null;
 }

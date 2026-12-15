@@ -39,6 +39,28 @@ function noiseBuffer(c: AudioContext): AudioBuffer {
   return b;
 }
 
+/** Focus the lasers: a short soft beep at `hz` (~110 ms), one per width reading; the pitch follows the width. */
+export function playFocusTone(hz: number, volume = 0.18): void {
+  const c = context();
+  if (!c || c.state !== "running") return;
+  try {
+    const t0 = c.currentTime + 0.005;
+    const osc = c.createOscillator();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(hz, t0);
+    const g = c.createGain();
+    g.gain.setValueAtTime(0, t0);
+    g.gain.linearRampToValueAtTime(volume, t0 + 0.01);
+    g.gain.setValueAtTime(volume, t0 + 0.07);
+    g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.11);
+    osc.connect(g).connect(c.destination);
+    osc.start(t0);
+    osc.stop(t0 + 0.12);
+  } catch {
+    /* audio is a nicety */
+  }
+}
+
 /** A soft two-part mechanical click with a faint tone, ~90 ms. */
 export function playCaptureClick(volume = 0.5): void {
   const c = context();

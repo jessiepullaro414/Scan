@@ -328,6 +328,8 @@ export type MeshHeader = {
 // APP_API.md "M2: setup and calibration". Everything here adds to M1; nothing in M1 changes.
 
 export type CalibKind = "stereo" | "lasers" | "imu" | "check";
+/** Every session kind: the four calibrations and laser focusing ("focus", FEATURE_PLAN X4m), which calibrates nothing. */
+export type CalibSessionKind = CalibKind | "focus";
 /** "sim" while the simulator is connected (a sandbox file), "device" otherwise. */
 export type CalibTarget = "device" | "sim";
 export type SimScene = "demo" | "calib_stereo" | "calib_lasers" | "calib_imu" | "calib_check";
@@ -472,8 +474,9 @@ export type PrintCheck = {
 };
 
 // ------------------------------------------------------------------ calibration session
-/** capturing: stereo / lasers / check take views. armed -> recording: the IMU step (hold still, then rotate). */
-export type CalibState = "idle" | "capturing" | "armed" | "recording" | "solving" | "result" | "saved";
+/** capturing: stereo / lasers / check take views. armed -> recording: the IMU step (hold still, then rotate).
+ * focusing -> finished (Next on the last laser) or stopped (it ended itself): laser focusing. */
+export type CalibState = "idle" | "capturing" | "armed" | "recording" | "solving" | "result" | "saved" | "focusing" | "finished" | "stopped";
 
 export type CalibView = {
   index: number;
@@ -537,7 +540,7 @@ export type CalibPlaneRow = {
 
 export type CalibSession = {
   state: CalibState;
-  kind: CalibKind | null;
+  kind: CalibSessionKind | null;
   target: CalibTarget;
   id: string | null;
   started: string | null;
@@ -554,6 +557,51 @@ export type CalibSession = {
   lasers?: string[]; // the configured line lasers (config [lasers] lines)
   /** lasers: each view also gets a frame per laser with only that laser lit (each laser on its own wire). */
   one_at_a_time?: boolean;
+  /** Laser focusing only: the laser being focused and each laser's widths so far. */
+  focus?: FocusSessionInfo;
+};
+
+// ------------------------------------------------------------------ laser focusing (kind "focus", FEATURE_PLAN X4m)
+/** One laser's widths so far, in pixels at a 1280 px wide picture; null before its first reading. */
+export type FocusLaserSummary = {
+  name: string; // "vertical", "horizontal_2", ... (the name need not match the direction its line runs)
+  label: string;
+  current: boolean;
+  first_px: number | null;
+  best_px: number | null;
+  last_px: number | null;
+  accepted: boolean; // Next was pressed on it
+  readings: number;
+};
+export type FocusSessionInfo = { laser: string | null; lasers: FocusLaserSummary[]; idle_limit_s: number };
+/** A key of `ohs.calib.laser_focus.VERDICTS`; `text` carries its words. */
+export type FocusVerdict = "no_reading" | "flooded" | "reading" | "thinner" | "wider" | "passed" | "keep" | "steady" | "done" | "bowed";
+export type FocusReading = {
+  found: boolean;
+  reason: string | null;
+  width_px: number | null;
+  best_px: number | null;
+  verdict: FocusVerdict | string | null;
+  text: string | null;
+  note: string | null;
+  held: boolean;
+  restarted: string | null;
+  sharpness: number | null;
+  saturated_share: number | null;
+  flooded: boolean;
+  /** The direction the line runs in the picture: "horizontal" is a level line, "vertical" an upright one. */
+  family: "vertical" | "horizontal" | null;
+  angle_deg: number | null;
+  background_used: boolean;
+};
+/** `focus` of the live `calib` message (kind "focus"): about 6 a second; `reading` null on a picture not measured. */
+export type FocusLive = {
+  laser: string | null;
+  label: string | null;
+  phase: "reading" | "comparing" | "off";
+  reading: FocusReading | null;
+  camera_exposure: number | null;
+  lasers: FocusLaserSummary[];
 };
 
 export type CalibHintTilt = "left" | "right" | "up" | "down" | "more";
@@ -612,7 +660,7 @@ export type CalibLines = {
 export type CalibLive = {
   type: "calib";
   t: number;
-  kind: CalibKind;
+  kind: CalibSessionKind; // "focus": only type, t, kind, state, image_size, fps and `focus` are sent
   state: CalibState;
   image_size: [number, number]; // full-resolution size of one camera image; every coordinate below is in it
   fps: number; // processed frames per second
@@ -635,6 +683,7 @@ export type CalibLive = {
   views: number;
   target_views: [number, number];
   imu: CalibImuLive | null;
+  focus?: FocusLive;
 };
 
 // ------------------------------------------------------------------ M2 request / reply bodies

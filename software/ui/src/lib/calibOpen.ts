@@ -6,7 +6,7 @@
  *
  * Plain TypeScript (no React, no icons) so `npm test` can check it.
  */
-import type { CalibKind, CalibSession } from "../api/types";
+import type { CalibSession, CalibSessionKind } from "../api/types";
 import type { Route } from "./router";
 
 export type CalibOpen = {
@@ -17,14 +17,22 @@ export type CalibOpen = {
   /** "close": a result that cannot be saved, closed with one press; "review": go to Setup and see it. */
   action: "close" | "review";
   label: string;
-  /** The Setup step the session belongs to. */
-  step: CalibKind | null;
+  /** The Setup step the session belongs to ("focus": the Focus the lasers page). */
+  step: CalibSessionKind | null;
 };
 
 /** What an open calibration session means for scanning, or null when nothing is open. */
 export function calibOpen(s: CalibSession | null | undefined): CalibOpen | null {
-  if (!s || s.state === "idle" || s.state === "saved") return null;
+  if (!s || s.state === "idle" || s.state === "saved" || s.state === "finished" || s.state === "stopped") return null;
   const step = s.kind;
+  if (step === "focus")
+    return {
+      reason: "Laser focusing is running in Setup.",
+      sidebar: "Setup: laser focusing is running",
+      action: "review",
+      label: "Open it",
+      step,
+    };
   if (s.state === "result") {
     const closeable = !s.result || !s.result.can_save;
     return {
