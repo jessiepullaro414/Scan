@@ -1421,10 +1421,10 @@ def _assign_planes(uv: np.ndarray, planes: list[LaserPlane], names: list[str], K
     ``skip`` take part in the decision but give no points (not in the result); ``counts`` gets
     what the rules for them dropped (:func:`_left_out_counts`)."""
     sk = [k for k, name in enumerate(names) if name in skip]
-    P, label, lost, blame = _plane_labels(uv, planes, K, baseline, p, right_uv, depth, depth_sigma, sk)
-    if sk and counts is not None:
-        _left_out_counts(counts, names, sk, label, lost, blame,
-                         _plane_labels(uv, planes, K, baseline, p, right_uv, depth, depth_sigma)[1])
+    want = bool(sk) and counts is not None
+    P, label, lost, blame, *was = _plane_labels(uv, planes, K, baseline, p, right_uv, depth, depth_sigma, sk, want)
+    if want:
+        _left_out_counts(counts, names, sk, label, lost, blame, was[0])
     if rejected is not None and depth is not None:
         for k, name in enumerate(names):
             if k in sk:  # counted as the left-out sheet's own points dropped (counts), not as rejected
@@ -1450,18 +1450,20 @@ LEFT_OUT_COUNTS = ("n_partner_points_dropped", "n_own_points_dropped")
 
 def _left_out_counts(counts: dict[str, dict[str, int]], names: Sequence[str], sk: Sequence[int], label: np.ndarray,
                      lost: np.ndarray, blame: np.ndarray, label_before: np.ndarray) -> None:
-    """Add to ``counts[name of the family's first plane left out]`` what the rules for planes left out
-    dropped (:func:`_plane_labels` with ``skip``), against the same pixels labelled without them
-    (``label_before``): ``n_partner_points_dropped``, points another plane of the family would have
-    taken (near where the sheets meet, or the left-out line's pixels it took by mistake: which line a
-    pixel is on cannot be told there); ``n_own_points_dropped``, points that would have gone to the plane
-    left out and went nowhere, and those the depth check dropped while that plane may hold them."""
-    c = counts.setdefault(names[sk[0]], dict.fromkeys(LEFT_OUT_COUNTS, 0))
+    """Add to ``counts[name of a plane left out]`` what the rules for planes left out dropped
+    (:func:`_plane_labels` with ``skip``), against the same pixels labelled without them
+    (``label_before``): ``n_own_points_dropped``, points that would have gone to that plane and went
+    nowhere, and those the depth check dropped while that plane may hold them (``blame``);
+    ``n_partner_points_dropped``, points another plane of the family would have taken (near where the
+    sheets meet, or the left-out line's pixels it took by mistake: which line a pixel is on cannot be
+    told there). With two planes of one family left out, each gets its own points, and the partner's
+    all go to the first of them (which of the two made another plane lose a point is not kept)."""
     partner = sum(int(((label_before == k) & (label != k)).sum()) for k in range(len(names)) if k not in sk)
-    mine = np.isin(label_before, sk)
-    own = int((mine & (label == -1) & ~lost).sum()) + int((lost & np.isin(blame, sk)).sum())
-    c["n_partner_points_dropped"] = c.get("n_partner_points_dropped", 0) + partner
-    c["n_own_points_dropped"] = c.get("n_own_points_dropped", 0) + own
+    for i, k in enumerate(sk):
+        c = counts.setdefault(names[k], dict.fromkeys(LEFT_OUT_COUNTS, 0))
+        own = int(((label_before == k) & (label == -1) & ~lost).sum()) + int((lost & (blame == k)).sum())
+        c["n_partner_points_dropped"] = c.get("n_partner_points_dropped", 0) + (partner if i == 0 else 0)
+        c["n_own_points_dropped"] = c.get("n_own_points_dropped", 0) + own
 
 
 def assign_planes(uv: np.ndarray, planes: list[LaserPlane], K: np.ndarray, baseline: float,
@@ -1480,10 +1482,12 @@ def assign_planes(uv: np.ndarray, planes: list[LaserPlane], K: np.ndarray, basel
     goes to, -1 for none."""
     uv = np.asarray(uv, dtype=np.float64).reshape(-1, 2)
     p = params if params is not None else LaserParams()
-    P, label, lost, blame = _plane_labels(uv, list(planes), K, baseline, p, right_uv, depth, depth_sigma, skip)
-    if skip and counts is not None:
+    want = bool(skip) and counts is not None
+    P, label, lost, blame, *was = _plane_labels(uv, list(planes), K, baseline, p, right_uv, depth, depth_sigma, skip,
+                                                want)
+    if want:
         _left_out_counts(counts, list(names) if names is not None else [pl.name for pl in planes], list(skip), label,
-                         lost, blame, _plane_labels(uv, list(planes), K, baseline, p, right_uv, depth, depth_sigma)[1])
+                         lost, blame, was[0])
     return P, label
 
 
@@ -1500,19 +1504,20 @@ def _nanmedian_rows(x: np.ndarray) -> np.ndarray:
     return np.where(k > 0, (lo + hi) / 2.0, np.nan)
 
 
-#: the widest stereo tolerance of a sheet left out (:func:`left_out_stereo_tol`), as a share of the image width
+#: the widest slack of a sheet left out (:func:`left_out_stereo_tol`), as a share of the image width
 LEFT_OUT_TOL_WIDTH = 0.1
 
 
 def left_out_stereo_tol(plane: LaserPlane, baseline_mm: float, tol_px: float, width_px: float) -> float:
-    """The tolerance (px) with which a right ridge point is taken as the line of a sheet left out
-    (:func:`measuring_planes`, :func:`_right_explained`): ``tol_px`` times ``1 + B / distance`` (put
-    on the sheet from the right camera and seen from the left one, a point moves ``B / distance`` px
-    per px of line; the distance from the right camera to the sheet), at most
-    :data:`LEFT_OUT_TOL_WIDTH` of the image width (a sheet through the camera centre: no bound; the
-    owner's 9.1 mm: 11 px of 1280)."""
+    """The slack (px) of the right-image position predicted for a pixel of a sheet left out
+    (:func:`measuring_planes`) from its depth on the left ray, where :func:`_plane_labels` asks whether
+    the right picture can show that part of its line: ``tol_px`` times ``1 + B / distance`` (that
+    position moves ``B / distance`` px per px of line on the left; the distance from the LEFT camera
+    to the sheet), at most :data:`LEFT_OUT_TOL_WIDTH` of the image width (a sheet through the camera
+    centre: no bound; the owner's 4.77 mm: 20 px of 1280). Not the tolerance of
+    :func:`_right_explained` (twice the stereo tolerance)."""
     n = np.asarray(plane.normal, dtype=np.float64)
-    dist = abs(float(n[0]) * float(baseline_mm) + float(plane.d)) / float(np.linalg.norm(n))
+    dist = abs(float(plane.d)) / float(np.linalg.norm(n))
     cap = LEFT_OUT_TOL_WIDTH * float(width_px)
     if dist <= 0.0:
         return max(float(tol_px), cap)
@@ -1564,9 +1569,11 @@ def _right_explained(right_uv: np.ndarray, plane: LaserPlane, K: np.ndarray, bas
 
 def _plane_labels(uv: np.ndarray, planes: list[LaserPlane], K: np.ndarray, baseline: float, p: LaserParams,
                   right_uv: np.ndarray | None, depth: np.ndarray | None, depth_sigma: np.ndarray | None,
-                  skip: Collection[int] = ()):
+                  skip: Collection[int] = (), before: bool = False):
     """``(P, label, lost, blame)``: :func:`assign_planes`, and the points the depth check dropped on
     every plane they otherwise passed on (``lost``) with the plane of the best stereo residual there.
+    ``before``: a fifth item, the labels the same pixels get without the rules for ``skip`` (as with
+    ``skip=()``, for :func:`_left_out_counts`), from the same checks.
 
     ``skip``: indices of planes that give no points (a sheet that cannot measure depth). Its line's
     pixels must go to no other plane. Its depth range is any depth in front of the camera: a surface
@@ -1579,7 +1586,12 @@ def _plane_labels(uv: np.ndarray, planes: list[LaserPlane], K: np.ndarray, basel
     another plane is a right ridge point its line explains (:func:`_right_explained`: put on its
     sheet from the right camera, that point projects onto a left ridge point) counts as possibly its
     too. Nearer than ``min_depth_mm`` and out of the right picture, its line cannot be told from
-    another's without the dense depth. A point it may hold never goes to another plane by the
+    another's without the dense depth. Without a right picture the range is any depth too: with no
+    dense depth either, nothing tells its line from another's where its depth is out of range, so
+    the other plane's pixels there are dropped as well (counted: on the owner's sheets horizontal_2
+    keeps none of its line beyond about 400 mm), rather than its line making ghost points (with only
+    the depth range it put all of its line on a wall at 900 mm on horizontal_2). With dense depth,
+    that rules it out where the surface is not on it. A point it may hold never goes to another plane by the
     agreement rule (near where the sheets meet, its point "agrees" with another plane's while lying
     millimetres off the surface): such a point is dropped, unless the dense depth rules the plane
     left out. A point the depth check drops while the plane left out may hold it is blamed on that
@@ -1589,16 +1601,20 @@ def _plane_labels(uv: np.ndarray, planes: list[LaserPlane], K: np.ndarray, basel
     P = np.stack([triangulate_plane(uv, K, pl) for pl in planes]) if n else np.zeros((m, 0, 3))
     z = P[:, :, 2]
     ok = np.isfinite(z) & (z >= p.min_depth_mm) & (z <= p.max_depth_mm)
-    for k in skip:  # any depth in front of the camera (docstring)
+    ok0 = ok.copy()  # without the rules for planes left out (``before``)
+    for k in skip:  # any depth in front of the camera, with or without a right picture (docstring)
         ok[k] = np.isfinite(z[k]) & (z[k] > 0)
-    in_range = ok.copy()
+    in_range, in_range0 = ok.copy(), ok0.copy()
     resid = np.zeros((m, n))
+    resid0 = resid
     if right_uv is not None:
         ruv = np.asarray(right_uv, dtype=np.float64).reshape(-1, 2)
         tree = cKDTree(ruv) if len(ruv) else None  # one tree for every plane of the family
         for k in range(m):
             resid[k] = stereo_residual(P[k], ruv, K, baseline, p.stereo_tol_px, tree) if ok[k].any() else np.inf
         ok &= np.isfinite(resid)
+        ok0 &= np.isfinite(resid)
+        resid0 = resid.copy()
         if skip and n and len(ruv):
             # where the right image cannot show the line left out (its right position left of every right ridge
             # point of the family, or within the tolerance its noisy depth needs of the first): possibly its
@@ -1639,7 +1655,7 @@ def _plane_labels(uv: np.ndarray, planes: list[LaserPlane], K: np.ndarray, basel
             v = np.clip(np.rint(K[1, 1] * Q[:, 1] / Q[:, 2] + K[1, 2]).astype(np.int64), 0, h - 1)
             d = depth[v, u].astype(np.float64)
             dz[k, i] = np.where(d > 0, np.abs(Q[:, 2] - d), 0.0)
-    possible = passed  # the planes a point may still be on
+    dense = None
     if depth is not None and m > 1 and n:
         # With several planes the dense depth must confirm the plane. Some dense depth around the
         # point is needed (without it the depth check passes anything), and the point as a whole
@@ -1669,40 +1685,55 @@ def _plane_labels(uv: np.ndarray, planes: list[LaserPlane], K: np.ndarray, basel
         s_here[seen] = _nanmedian_rows(sig[:, seen])
         tol = np.maximum(float(p.depth_check_min_mm), float(p.depth_check_k) * s_here)
         along_rows = all(plane_family(pl) == "horizontal" for pl in planes)  # how the line runs: from the plane
-        possible = (in_range if along_rows else ok) & (seen & passed.any(axis=0))[None, :]
-        gapz = np.where(possible, np.abs(z - here[None, :]), np.inf)
-        possible &= ~(gapz > gapz.min(axis=0)[None, :] + tol[None, :])
-        passed = ok & possible
-    n_pass = passed.sum(axis=0)
-    if m > 1 and n:
-        # several planes may take the point: only where their 3D points agree (where the sheets
-        # intersect); elsewhere the checks cannot tell which line it is
-        n_pos = possible.sum(axis=0)
-        Pz = np.where(possible[:, :, None], P, 0.0)
-        mean = Pz.sum(axis=0) / np.maximum(n_pos, 1)[:, None]
-        spread = np.where(possible, np.linalg.norm(Pz - mean[None], axis=2), 0.0).max(axis=0)
-        unsure = (n_pos > 1) & ~(spread <= 0.5 * float(p.family_agree_mm))
-        if skip:  # a plane left out agrees with nothing (docstring)
-            unsure |= (n_pos > 1) & possible[skip].any(axis=0)
-        passed[:, unsure] = False
-    if right_uv is not None:
-        score = np.where(passed, resid, np.inf)
-    elif depth is not None:
-        score = np.where(passed, dz, np.inf)
-    else:  # nothing to rank by (and where several planes take a point, they agree)
-        score = np.where(passed, 0.0, np.inf)
-    best = np.argmin(score, axis=0) if n else np.zeros(0, np.int64)
-    take = np.isfinite(score[best, np.arange(n)]) if n else np.zeros(0, bool)
-    label = np.where(take, best, -1)
-    lost = (ok.any(axis=0) & (n_pass == 0)) if depth is not None else np.zeros(n, bool)
-    if right_uv is not None:
-        blame = np.argmin(np.where(ok, resid, np.inf), axis=0) if n else np.zeros(0, np.int64)
-    else:
-        blame = np.argmax(ok, axis=0) if n else np.zeros(0, np.int64)
-    if skip and n:  # a dropped point the plane left out may hold is its (docstring)
-        s_ok = ok[skip]
-        blame = np.where(s_ok.any(axis=0), np.asarray(skip)[np.argmax(s_ok, axis=0)], blame)
-    return P, label, lost, blame
+        dense = (seen, here, tol, along_rows)
+
+    def decide(ok, in_range, passed, resid, skip):
+        possible = passed  # the planes a point may still be on
+        if dense is not None:
+            seen, here, tol, along_rows = dense
+            possible = (in_range if along_rows else ok) & (seen & passed.any(axis=0))[None, :]
+            gapz = np.where(possible, np.abs(z - here[None, :]), np.inf)
+            possible &= ~(gapz > gapz.min(axis=0)[None, :] + tol[None, :])
+            passed = ok & possible
+        n_pass = passed.sum(axis=0)
+        if m > 1 and n:
+            # several planes may take the point: only where their 3D points agree (where the sheets
+            # intersect); elsewhere the checks cannot tell which line it is
+            n_pos = possible.sum(axis=0)
+            Pz = np.where(possible[:, :, None], P, 0.0)
+            mean = Pz.sum(axis=0) / np.maximum(n_pos, 1)[:, None]
+            spread = np.where(possible, np.linalg.norm(Pz - mean[None], axis=2), 0.0).max(axis=0)
+            unsure = (n_pos > 1) & ~(spread <= 0.5 * float(p.family_agree_mm))
+            if skip:  # a plane left out agrees with nothing (docstring)
+                unsure |= (n_pos > 1) & possible[skip].any(axis=0)
+            passed = passed.copy()
+            passed[:, unsure] = False
+        if right_uv is not None:
+            score = np.where(passed, resid, np.inf)
+        elif depth is not None:
+            score = np.where(passed, dz, np.inf)
+        else:  # nothing to rank by (and where several planes take a point, they agree)
+            score = np.where(passed, 0.0, np.inf)
+        best = np.argmin(score, axis=0) if n else np.zeros(0, np.int64)
+        take = np.isfinite(score[best, np.arange(n)]) if n else np.zeros(0, bool)
+        label = np.where(take, best, -1)
+        lost = (ok.any(axis=0) & (n_pass == 0)) if depth is not None else np.zeros(n, bool)
+        if right_uv is not None:
+            blame = np.argmin(np.where(ok, resid, np.inf), axis=0) if n else np.zeros(0, np.int64)
+        else:
+            blame = np.argmax(ok, axis=0) if n else np.zeros(0, np.int64)
+        if skip and n:  # a dropped point the plane left out may hold is its (docstring)
+            s_ok = ok[skip]
+            blame = np.where(s_ok.any(axis=0), np.asarray(skip)[np.argmax(s_ok, axis=0)], blame)
+        return label, lost, blame
+
+    label, lost, blame = decide(ok, in_range, passed, resid, skip)
+    if not before:
+        return P, label, lost, blame
+    # the same pixels without the rules for planes left out (their range and stereo check as any plane's): the
+    # triangulation, the stereo residuals, the depth check and the dense depth around each point do not depend on
+    # those rules, only which of them count (ok0 is within ok)
+    return P, label, lost, blame, decide(ok0, in_range0, ok0 & passed, resid0, [])[0]
 
 
 # --------------------------------------------------------------------------- live preview

@@ -219,6 +219,19 @@ def test_curve_adjustment_reports_a_sheet_left_out(monkeypatch, caplog):
     assert sorted(rep["planes_left_out"]) == ["horizontal"]
     assert sum("cannot measure depth" in r.getMessage() for r in caplog.records) == 1
 
+    # X4r-1b item 4: the report's list of sheets left out never stops an adjustment that used to run
+    import ohs.track.curve_ba as cba
+
+    def broken(calib):
+        raise RuntimeError("no rectifier for this calibration")
+
+    monkeypatch.setattr(cba, "_curve_lasers", broken)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="ohs.track.curve_ba"):
+        _, rep = laser_curve_adjustment("unused", bad, traj, params=CurveParams(enabled=False))
+    assert rep["reason"] == "off" and "planes_left_out" not in rep
+    assert any("sheets left out" in r.getMessage() for r in caplog.records)
+
 
 # --------------------------------------------------------------------------- the laser step says it
 def _laser_report(sheets: dict | None) -> tuple[dict, dict]:
@@ -255,7 +268,10 @@ def test_laser_step_fails_a_sheet_that_cannot_measure():
     assert r["grade"] == "poor" and not r["ok"]
     words = " ".join([r["verdict"]] + [a["text"] for a in r["advice"]])
     assert "The horizontal laser's line runs level with the cameras, so it cannot measure depth." in words
-    assert "Turn its lens a quarter turn so the line is upright, then do this step again." in words
+    # the lens is the focus: the whole laser turns in its holder (X4r-1b)
+    assert ("Loosen its clamp screw, rotate the whole laser (not its lens) a quarter turn in its holder so its line "
+            "is upright, tighten the screw, then calibrate the lasers again.") in words
+    assert "Turn its lens" not in words
     assert any(m["ok"] is False and "depth" in m["label"] for m in r["metrics"])
 
 
@@ -279,8 +295,15 @@ def test_setup_says_a_saved_laser_cannot_measure():
     assert lasers_that_cannot_measure(cal) is None
     bad = ScannerCalibration(cal.stereo, dict(cal.lasers, horizontal=_plane("horizontal", OWNER["horizontal"])), cal.imu)
     assert lasers_that_cannot_measure(bad) == (
-        "The horizontal laser cannot measure depth: its line runs level with the cameras. Turn its lens a quarter turn "
-        "so the line is upright, then calibrate the lasers again")
+        "The horizontal laser cannot measure depth: its line runs level with the cameras. Loosen its clamp screw, "
+        "rotate the whole laser (not its lens) a quarter turn in its holder so its line is upright, tighten the screw, "
+        "then calibrate the lasers again")
+    both = ScannerCalibration(cal.stereo, dict(bad.lasers, horizontal_2=_plane("horizontal_2", OWNER["horizontal"])),
+                              cal.imu)
+    assert lasers_that_cannot_measure(both) == (
+        "The horizontal and the second horizontal lasers cannot measure depth: their lines run level with the cameras. "
+        "Loosen their clamp screws, rotate each whole laser (not its lens) a quarter turn in its holder so its line is "
+        "upright, tighten the screws, then calibrate the lasers again")
 
 
 def test_laser_calibration_reports_each_sheets_lever(monkeypatch):
@@ -536,17 +559,99 @@ def test_what_leaving_a_sheet_out_drops_is_counted():
 
 
 def test_the_left_out_stereo_tolerance_has_a_cap():
-    """R3. 1.5 px x (1 + B / distance) grows without end as a sheet nears the (right) camera: at most a tenth of the
-    image width (a level sheet: the same distance from both cameras; the owner's sheet, 9.1 mm from the right camera:
-    about 11 px, under the cap)."""
-    from ohs.vision.laser import left_out_stereo_tol
+    """R3. 1.5 px x (1 + B / distance) grows without end as a sheet nears the left camera: at most a tenth of the
+    image width. X4r-1b: the distance is the LEFT camera's (the right position is predicted from the depth on the left
+    ray); a sheet that is not level is at different distances from the two cameras: the owner's, 4.77 mm from the left
+    camera and 9.1 mm from the right, gets 1.5 x (1 + 59.66 / 4.77) = 20.3 px, under the cap."""
+    from ohs.vision.laser import left_out_stereo_tol as lot
+
+    n, d = OWNER["horizontal"]
+    left = abs(d) / np.linalg.norm(n)
+    assert lot(_plane("horizontal", OWNER["horizontal"]), OWNER_B, 1.5, 1280.0) == pytest.approx(
+        1.5 * (1 + OWNER_B / left))
 
     def tol(dist):
-        return left_out_stereo_tol(_plane("horizontal", (np.array([0.0, -1.0, 0.0]), -dist)), 60.0, 1.5, 1280.0)
+        return lot(_plane("horizontal", (np.array([0.0, -1.0, 0.0]), -dist)), 60.0, 1.5, 1280.0)
 
     assert tol(0.0) == pytest.approx(128.0) and tol(0.5) == pytest.approx(128.0)
     assert tol(4.77) == pytest.approx(1.5 * (1 + 60.0 / 4.77))
     assert tol(1000.0) == pytest.approx(1.5 * 1.06)
+
+
+@pytest.mark.parametrize("z", [60.0, 600.0, 900.0])
+def test_without_a_right_picture_a_left_out_line_still_goes_to_no_partner(z):
+    """X4r-1b S3. Without a right picture (and without dense depth) nothing tells the left-out line from horizontal_2's
+    where its depth is out of range: taken only from the depth range, its line on a wall at 60, 600 and 900 mm came out
+    on horizontal_2 (1160, 560 and 1160 of 1160 pixels, ghosts). The safe side is kept: none goes there, and
+    horizontal_2's own line loses its pixels where the left-out plane's depth is out of range (counted)."""
+    from ohs.vision.laser import LaserParams, assign_planes
+
+    pls = [_plane("horizontal", OWNER["horizontal"]), _plane("horizontal_2", OWNER["horizontal_2"])]
+    uv = _level_line(OWNER["horizontal"], K_FULL, (W, H), z)
+    _, label = assign_planes(uv, pls, K_FULL, B, LaserParams(), None, skip=[0])
+    assert int((label == 1).sum()) == 0, f"{int((label == 1).sum())} of {len(uv)} on horizontal_2"
+    # the cost, counted: horizontal_2's own line on a wall at 450 mm
+    own = _level_line(OWNER["horizontal_2"], K_FULL, (W, H), 450.0)
+    alone = int((assign_planes(own, pls, K_FULL, B, LaserParams(), None)[1] == 1).sum())
+    counts: dict = {}
+    kept = int((assign_planes(own, pls, K_FULL, B, LaserParams(), None, skip=[0], counts=counts,
+                              names=["horizontal", "horizontal_2"])[1] == 1).sum())
+    assert counts["horizontal"]["n_partner_points_dropped"] == alone - kept
+
+
+def test_the_counts_take_one_labelling():
+    """X4r-1b S1. The labels without the rules for a plane left out come from the same checks as those with them (no
+    second labelling, no second sampling of the dense depth), and equal those of a labelling with nothing left out:
+    with and without a right picture, with and without dense depth (part of it missing, a step in it), at depths from
+    before to beyond where the two level sheets meet."""
+    from ohs.vision.laser import LaserParams, _plane_labels
+
+    pls = [_plane(n, OWNER[n]) for n in ("horizontal", "horizontal_2")]
+    p = LaserParams(lines_per_family=2)
+    rng = np.random.default_rng(3)
+    for z in (150.0, 250.0, 282.0, 320.0, 400.0, 550.0, 900.0):
+        uv = np.concatenate([_level_line(OWNER[n], K_FULL, (W, H), z) for n in ("horizontal", "horizontal_2")])
+        uv = uv + np.stack([np.zeros(len(uv)), rng.normal(0, 0.2, len(uv))], 1)
+        right = np.concatenate([_level_line(OWNER[n], K_FULL, (W, H), z, B) for n in ("horizontal", "horizontal_2")])
+        depth = np.full((H, W), z, np.float32)
+        depth[:, : W // 3] = 0
+        depth[H // 2:, W // 3: 2 * W // 3] = z + 40
+        for r in (right, None):
+            for d in (depth, None):
+                was = _plane_labels(uv, pls, K_FULL, B, p, r, d, None, [0], True)[4]
+                np.testing.assert_array_equal(was, _plane_labels(uv, pls, K_FULL, B, p, r, d, None)[1])
+
+
+def test_two_left_out_sheets_of_a_family_count_their_own_points():
+    """X4r-1b item 6. Two sheets of a family left out: each counts its own points dropped; what another plane loses goes
+    to the first. The counting on its own, then a scene with two left-out lines (their pixels go to no other plane)."""
+    from ohs.vision.laser import LaserParams, _left_out_counts, assign_planes
+
+    names = ["horizontal", "horizontal_3", "horizontal_2"]
+    before = np.array([0, 0, 0, 1, 1, 2, 2, 2])
+    after = np.array([-1, -1, 0, -1, 1, -1, 2, 2])
+    lost = np.array([0, 0, 0, 0, 0, 0, 0, 1], bool)
+    blame = np.array([0, 0, 0, 1, 1, 2, 2, 1])
+    c: dict = {}
+    _left_out_counts(c, names, [0, 1], after, lost, blame, before)
+    assert c == {"horizontal": {"n_partner_points_dropped": 1, "n_own_points_dropped": 2},
+                 "horizontal_3": {"n_partner_points_dropped": 0, "n_own_points_dropped": 2}}
+
+    n, d = OWNER["horizontal"]
+    m = np.array([n[0], n[1], 0.15])
+    other = (m / np.linalg.norm(m), d)  # another sheet nearly through the left camera, its line 160 px lower at 400 mm
+    pls = [_plane("horizontal", OWNER["horizontal"]), _plane("horizontal_3", other),
+           _plane("horizontal_2", OWNER["horizontal_2"])]
+    a = _level_line(OWNER["horizontal"], K_FULL, (W, H), Z_FAR)
+    b = _level_line(other, K_FULL, (W, H), Z_FAR)
+    uv = np.concatenate([a, b])
+    right = np.concatenate([_level_line(OWNER["horizontal"], K_FULL, (W, H), Z_FAR, B),
+                            _level_line(other, K_FULL, (W, H), Z_FAR, B)])
+    counts: dict = {}
+    _, label = assign_planes(uv, pls, K_FULL, B, LaserParams(lines_per_family=3), right, skip=[0, 1], counts=counts,
+                             names=["horizontal", "horizontal_3", "horizontal_2"])
+    assert int((label == 2).sum()) == 0  # (the labels name the planes left out too: laser_points takes no point of them)
+    assert sorted(counts) == ["horizontal", "horizontal_3"]
 
 
 def _owner_four_recording(dst, n_frames: int = 4):

@@ -72,9 +72,11 @@ MAX_CAMERA_INDEX = 8
 FORMAT_VERSION = 1
 SCAN_HEALTH_KEEP = 20  # processed scans kept in setup.json for the calibration's status (FEATURE_PLAN H3)
 #: the laser step's line when a calibrated laser's sheet cannot measure depth (ohs.vision.laser.sheet_quality): its line
-#: runs level with the cameras, or (in theory only) its upright sheet passes too close to them
-LASER_LEVEL_WORDS = ("The {names} {lasers} cannot measure depth: {its} {line} level with the cameras. Turn {its} {lens} "
-                     "a quarter turn so the line is upright, then calibrate the lasers again")
+#: runs level with the cameras, or (in theory only) its upright sheet passes too close to them. Not "turn its lens": the
+#: front lens is the focus; the whole laser turns in its holder (the build guide)
+LASER_LEVEL_WORDS = ("The {names} {lasers} cannot measure depth: {its} {line} level with the cameras. Loosen {its} clamp "
+                     "{screws}, rotate {each} whole laser (not its lens) a quarter turn in its holder so its line is "
+                     "upright, tighten the {screws}, then calibrate the lasers again")
 LASER_CLOSE_WORDS = ("The {names} {lasers} cannot measure depth: {its} {sheet} too close to the cameras. Check how "
                      "{it} {is_} mounted and aimed, then calibrate the lasers again")
 
@@ -99,7 +101,8 @@ def lasers_that_cannot_measure(calib: Any) -> str | None:
     words = LASER_LEVEL_WORDS if all(w.get("line") == "horizontal" for w in out.values()) else LASER_CLOSE_WORDS
     return words.format(names=" and the ".join(line_label(n) for n in out), lasers="lasers" if many else "laser",
                         its="their" if many else "its", line="lines run" if many else "line runs",
-                        lens="lenses" if many else "lens", sheet="sheets pass" if many else "sheet passes",
+                        screws="screws" if many else "screw", each="each" if many else "the",
+                        sheet="sheets pass" if many else "sheet passes",
                         it="they" if many else "it", is_="are" if many else "is")
 
 

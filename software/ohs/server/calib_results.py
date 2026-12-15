@@ -290,9 +290,11 @@ def _sheet(entry: dict) -> dict | None:
 
 
 #: what the person is told about a laser whose sheet cannot measure depth (tests/test_server_error_words.py checks
-#: these): a level line (the laser level with the cameras), or, in theory only, an upright one
-_SHEET_LEVEL_WORDS = ("The {label} laser's line runs level with the cameras, so it cannot measure depth. Turn its lens a "
-                      "quarter turn so the line is upright, then do this step again.")
+#: these): a level line (the laser level with the cameras), or, in theory only, an upright one. Not "turn its lens": the
+#: front lens is the focus; the whole laser turns in its holder (the build guide)
+_SHEET_LEVEL_WORDS = ("The {label} laser's line runs level with the cameras, so it cannot measure depth. Loosen its clamp "
+                      "screw, rotate the whole laser (not its lens) a quarter turn in its holder so its line is upright, "
+                      "tighten the screw, then calibrate the lasers again.")
 _SHEET_CLOSE_WORDS = ("The {label} laser's sheet passes too close to the cameras, so it cannot measure depth. Check how "
                       "the laser is mounted and aimed, then do this step again.")
 #: ... and about one that measures depth, but poorly (a warning)

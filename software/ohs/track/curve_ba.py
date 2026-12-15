@@ -807,7 +807,12 @@ def laser_curve_adjustment(rec_path: str | Path, calib: Any, trajectory: Sequenc
     if calib.lasers:
         from ohs.vision.laser import LEFT_OUT_COUNTS  # noqa: PLC0415
 
-        left_out = _curve_lasers(calib)[3]  # with the curves' own laser parameters (frame_curves)
+        try:  # with the curves' own laser parameters (frame_curves); the report only: never stops the adjustment
+            left_out = _curve_lasers(calib)[3]
+        except Exception:
+            log.warning("laser-curve adjustment: could not check the sheets left out (the report lists none)",
+                        exc_info=True)
+            left_out = {}
         if left_out:  # sheets that cannot measure depth give no curves (frame_curves): said once, and kept here
             for why in left_out.values():
                 why.update(dict.fromkeys(LEFT_OUT_COUNTS, 0))  # what the rules for it dropped (frame_curves)

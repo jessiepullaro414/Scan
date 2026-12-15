@@ -10493,6 +10493,15 @@ The "horizontal" sheet had the best plane fit of the four (0.054 mm): a fit says
 
 **Known limits.** Nearer than 100 mm and outside the right camera's picture, the left-out line cannot be told from its partner without dense depth. With no right picture at all and no dense depth, the partner loses points over half its range (counted). During a live scan the app shows no notice (the log and the report do). Not changed here: the laser brightness is still set by name family, `mesh/check.py` `working_distance` still uses every sheet, the simulator draws lines by name. Not seen on the real scanner yet.
 
+### Follow-up (X4r-1b, 2026-12-15)
+
+- The advice for a laser that cannot measure now says to loosen the clamp screw and rotate the whole laser (not its lens) a quarter turn in its holder: the lens at the front is the focus.
+- The slack for the part of a left-out line the right camera does not see uses the left camera's distance to the sheet (the owner's sheet: 20.3 px, was 11.3).
+- Without a right picture the any-depth rule for a left-out sheet stays: restricting it put a whole line (1160 of 1160 pixels on walls at 60 and 900 mm) onto the partner sheet. The price, counted: without a right picture and without dense depth the partner keeps nothing beyond about 400 mm on the owner's sheets.
+- What leaving a sheet out drops is counted from one labelling instead of two (equal on 28 scenes; about 5 ms a frame saved when a sheet is left out). With two left-out sheets of one direction each counts its own points.
+- A failure while listing the sheets left out can no longer stop a curve adjustment.
+- Tests on a frozen copy, 26 files: 580 passed and 15 skipped on the graphics-card path, 585 passed and 10 skipped on the processor path. Fourth independent read: good to commit.
+
 ## A scan's recording is compressed again while the app is idle (FEATURE_PLAN X4q-2 piece B, 2026-12-15)
 
 A background thread turns a recording's `.pgm` frames into PNG files (the same pixels) and deletes the `.pgm` files, so a scan ends at about the size it had before X4q-2 (43 against 123 MB a second on the measured scan). It works only while no scan, calibration or job is active and none is held, with two low-priority threads, and stops within one frame when anything starts (`ohs.io.recording.compact_recording`, `RecordingCompactor`; `ohs/server/studio.py`).
