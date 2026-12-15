@@ -10296,6 +10296,17 @@ The cold start (means of 5 samples):
 - **Laser lines** read about a third brighter with the scanner cold than warm, at one exposure (cause not separated). Whether the lines move with warmth this run cannot say: the simple line finder on the printed squares disagreed between the left and right picture by several pixels.
 - Not measured: the room's temperature (the owner's estimates only), a rigid target, more than one scanner, the lasers running for long.
 
+## The warm-up notice covers the first 10 minutes (FEATURE_PLAN X4l, 2026-12-15)
+
+From the overnight measurement above: in the first minutes after the camera starts the board's sensor reads flat although the cameras are warming, so the rule said "settled". Now a flat reading within 10 minutes of connecting (before: 5, and only with too few readings) gives the notice "The scanner was connected only a few minutes ago ...". A rising temperature gives the warming notice as before; after 10 minutes nothing changed. The step starts either way.
+
+Tests (frozen copy of the index):
+
+- graphics-card path: 234 passed (4.3 min, 7 test files: the warm-up, the calibration steps, the health checks, the messages); no driver timeout
+- processor path (`OHS_COMPUTE=cpu`): 234 passed (4.3 min)
+- `tests/test_calib_warmup.py` replays the night's real board temperatures (numbers only): on the cold start no "settled" before 25 minutes, warming by 6 minutes, settled by 35; on the quick restart no "settled" before 10 minutes. The new tests failed on the code before the mend.
+- Not covered: a scanner whose camera has been closed for a few minutes while the app stayed connected (the app keeps the camera open while connected, so this needs a disconnect). Not yet seen on the real scanner's screen.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

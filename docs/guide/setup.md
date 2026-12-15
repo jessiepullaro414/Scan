@@ -156,7 +156,7 @@ Making the files for another paper size also sets the board's paper size for the
 
 Steps 4 to 7 all work the same way.
 
-> **Let the scanner warm up first.** Connect it and let it run for 15 to 20 minutes before you calibrate. The scanner warms up by several degrees in its first minutes of use (the cameras and the lasers both give off heat), and a calibration made cold does not fit the scanner warm. If you start the camera step, the laser step or the check while the scanner is still warming up, or just after connecting, the app tells you how long to wait. You can carry on anyway.
+> **Let the scanner warm up first.** Connect it and let it run for 20 to 30 minutes before you calibrate. The cameras warm the scanner by a few degrees in that time, and a calibration made cold does not fit the scanner warm. The cameras also cool within minutes: after a break with the scanner disconnected, give it 10 to 15 minutes again, and scan in the same state you calibrated in. If you start the camera step, the laser step or the check while the scanner is still warming up, or just after connecting, the app tells you how long to wait. You can carry on anyway.
 
 1. The step page shows **How it works** and **You need:**. Read them, then press the start button.
 2. A capture screen opens with the live camera picture (both cameras' pictures for the camera calibration), a side panel and a strip of the views taken so far.

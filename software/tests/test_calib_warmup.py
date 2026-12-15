@@ -106,9 +106,81 @@ def test_just_after_connecting_too_little_data_says_probably_warming():
     # stale readings are not a lack of data: unknown even just after connecting
     r = warmup.assess(readings(0.5), now=1000.0 + 360.0 + 30.0, connected_s=60.0)
     assert r["state"] == "unknown" and r["why"] == "no recent temperature reading"
-    # enough readings: the rate decides, never the connection time
-    assert warmup.assess(readings(0.0), connected_s=60.0)["state"] == "settled"
+    # enough readings: a rising rate is warming whatever the connection time; a flat one is "settled" only after the
+    # first JUST_CONNECTED_S (2026-12-15: a flat rate in the first 10 minutes is "just_connected", see below)
+    assert warmup.assess(readings(0.0), connected_s=warmup.JUST_CONNECTED_S + 1)["state"] == "settled"
     assert warmup.assess(readings(0.3), connected_s=60.0)["state"] == "warming"
+
+
+def test_a_flat_rate_in_the_first_ten_minutes_is_just_connected():
+    """2026-12-15 overnight measurement: after a cold start the board read flat for 4 minutes while the cameras had
+    started to move, and after a quick restart it never rose while the cameras took 10 to 15 minutes to come back. In
+    the first JUST_CONNECTED_S a flat rate says "just connected", never "settled" and never "warming"."""
+    assert warmup.JUST_CONNECTED_S == 600.0
+    for connected in (150.0, 400.0, 599.0):
+        r = warmup.assess(readings(0.0), connected_s=connected)
+        assert r["state"] == "just_connected" and r["wait_min"] is None, (connected, r)
+        assert r["rate_c_per_min"] == pytest.approx(0.0, abs=0.02)  # the rate is kept
+        assert warmup.notice(r) == JUST_CONNECTED
+    r = warmup.assess(readings(0.0), connected_s=601.0)
+    assert r["state"] == "settled" and warmup.notice(r) is None
+    assert warmup.assess(readings(0.0))["state"] == "settled"  # no connection time: as before
+    # warming in the first minutes stays warming (its wait is the better words)
+    for connected in (150.0, 599.0):
+        r = warmup.assess(readings(0.3), connected_s=connected)
+        assert r["state"] == "warming" and r["wait_min"] == 13, r
+    # stale readings stay unknown
+    assert warmup.assess(readings(0.0), now=1000.0 + 360.0 + 30.0, connected_s=150.0)["state"] == "unknown"
+
+
+# the board's temperature once a minute, measured 2026-12-15 (D:\OpenHandScan-work\scratch\hw\warm_fixture.txt):
+# (seconds since the camera came on, degC)
+COLD_START = [  # thermal_b: a cold start, the scanner at room temperature
+    (3.4, 22.02), (63.4, 22.00), (123.4, 21.98), (183.4, 22.25), (243.4, 22.34), (303.4, 22.47), (363.5, 22.63),
+    (423.4, 23.00), (483.4, 23.04), (543.3, 23.07), (603.4, 23.29), (663.3, 23.53), (723.4, 23.82), (783.4, 23.75),
+    (843.4, 23.85), (903.5, 24.09), (963.4, 24.20), (1023.3, 24.24), (1083.4, 24.30), (1143.4, 24.43), (1203.4, 24.56),
+    (1263.3, 24.50), (1323.4, 24.75), (1383.3, 24.67), (1443.4, 24.73), (1503.3, 24.92), (1563.4, 24.88),
+    (1623.4, 25.05), (1683.4, 24.99), (1743.4, 25.00), (1803.5, 25.04), (1863.4, 25.02), (1923.3, 25.06),
+    (1983.4, 25.25), (2043.4, 25.19), (2103.3, 25.26), (2163.4, 25.23), (2223.4, 25.42), (2283.4, 25.23),
+    (2343.4, 25.30), (2403.4, 25.19), (2463.4, 25.30), (2523.3, 25.34), (2583.5, 25.30), (2643.3, 25.32),
+    (2703.5, 25.29)]
+QUICK_RESTART = [  # thermal_a "heat": the camera on again after a few minutes off, the room cooling
+    (3.5, 26.34), (63.3, 26.43), (123.4, 26.41), (183.4, 26.47), (243.3, 26.46), (303.3, 26.47), (363.3, 26.51),
+    (423.4, 26.45), (483.3, 26.54), (543.4, 26.59), (603.3, 26.55), (663.8, 26.61), (723.9, 26.64), (783.3, 26.50),
+    (843.5, 26.63), (903.6, 26.53), (963.4, 26.57), (1023.5, 26.52), (1083.4, 26.44), (1143.7, 26.57)]
+
+
+def _replay(rows: list[tuple[float, float]], step_s: int = 10) -> list[tuple[float, str]]:
+    """The minute readings joined by lines to one a second, and ``assess`` asked every ``step_s`` as the server asks
+    it: ``connected_s`` the time since the camera came on, ``previous`` the last "warming" / "settled"."""
+    per_s = []
+    for (t0, c0), (t1, c1) in zip(rows, rows[1:]):
+        k = math.ceil(t0)
+        while k < t1:
+            per_s.append((float(k), c0 + (c1 - c0) * (k - t0) / (t1 - t0)))
+            k += 1
+    out, previous = [], None
+    for i in range(0, len(per_s), step_s):
+        t = per_s[i][0]
+        r = warmup.assess(per_s[: i + 1], now=t, connected_s=t, previous=previous)
+        if r["state"] in ("warming", "settled"):
+            previous = r["state"]
+        out.append((t, r["state"]))
+    return out
+
+
+def test_the_cold_start_of_2026_12_15_is_never_called_settled_while_it_warms():
+    states = _replay(COLD_START)
+    assert not [t for t, s in states if s == "settled" and t < 25 * 60], [(t, s) for t, s in states if t < 25 * 60]
+    assert any(s == "warming" for t, s in states if t <= 6 * 60)
+    assert all(s == "warming" for t, s in states if 6 * 60 <= t < 25 * 60)
+    assert any(s == "settled" for t, s in states if t <= 35 * 60)
+
+
+def test_the_quick_restart_of_2026_12_15_is_not_called_settled_in_its_first_ten_minutes():
+    states = _replay(QUICK_RESTART)
+    assert all(s in ("just_connected",) for t, s in states if t < 10 * 60), states
+    assert all(s == "settled" for t, s in states if t > 10 * 60), states
 
 
 def test_now_earlier_than_the_newest_reading_drops_the_later_readings():

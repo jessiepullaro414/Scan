@@ -27,15 +27,25 @@ about one a second while the IMU streams; any clock in seconds, for example ``ti
   rounded up, within :data:`WAIT_RANGE_MIN` (5 to 20 minutes).
 
 * **just connected** (``"just_connected"``, review mend of 2026-12-14): too little data (as above, but
-  not stale readings) within :data:`JUST_CONNECTED_S` (5 minutes) of connecting. Those are the minutes
+  not stale readings) within :data:`JUST_CONNECTED_S` (10 minutes) of connecting. Those are the minutes
   when the owner calibrated cold, and when the rate cannot be read yet. With the camera closed the board
   idles at about 23.8 degC and warms once the camera streams, so a fresh connection is a fair sign of a
   scanner still warming up. The words say "probably" and give a fixed 15 minutes.
+  **A flat rate in those 10 minutes** is "just connected" too, not "settled" (the rate is kept in the
+  answer); a rising one stays "warming" (its wait is the better words). Measured 2026-12-15 overnight:
+  after a cold start the board read flat for its first 4 minutes (22.02, 21.98 degC...) and only then
+  rose (to 25.3 degC by 40 minutes) while the cameras' row tilt had already started to move (0.06 to
+  0.96 px per 1000 px, settled by about 22 minutes; the size reading by about 35), so the rule said
+  "settled" from 2 to 4.5 minutes; and with the camera on again after only a few minutes off (the room
+  cooling) the board never rose (26.34, 26.56, 25.85 degC) while the row tilt went 0.38 to 0.95 over the
+  first 15 minutes: the cameras cool within minutes of closing and take 10 to 15 minutes to come back,
+  and the board's sensor does not see it. (5 minutes before 2026-12-15.)
 
 The limits come from one evening's readings on one scanner: provisional until more are measured.
 ``minutes_connected`` (when the caller gives how long the board has been connected) is reported with
-the answer. It never decides "warming" or "settled" (the app may connect to a scanner that has been
-powered for a long time); it only turns "too little data" into "just connected".
+the answer. It never decides "warming" (the app may connect to a scanner that has been powered for a
+long time); in the first :data:`JUST_CONNECTED_S` it turns "too little data" and a flat rate into
+"just connected". Without it nothing of this applies.
 """
 from __future__ import annotations
 
@@ -55,7 +65,7 @@ WARMING_C_PER_MIN = 0.10  # from this rate up: still warming
 SETTLED_C_PER_MIN = 0.05  # once warming, it stays so until the rate falls under this
 TAU_MIN = 7.0  # the warm-up's time constant (minutes), for how long to wait
 WAIT_RANGE_MIN = (5, 20)  # the wait said, in whole minutes
-JUST_CONNECTED_S = 300.0  # too little data this soon after connecting: "just_connected"
+JUST_CONNECTED_S = 600.0  # this soon after connecting, too little data or a flat rate: "just_connected" (2026-12-15)
 JUST_CONNECTED_WAIT_MIN = 15  # the wait said then (no rate to work it out from)
 STATES = ("warming", "settled", "just_connected", "unknown")
 
@@ -136,7 +146,10 @@ def assess(samples: Iterable[Any], *, now: float | None = None, connected_s: flo
         return out(few, used=pts, why="too few temperature readings yet")
     rate = _slope_per_min(pts)
     limit = SETTLED_C_PER_MIN if previous == "warming" else WARMING_C_PER_MIN
-    return out("warming" if rate >= limit else "settled", rate, pts)
+    if rate >= limit:
+        return out("warming", rate, pts)
+    # a flat rate this soon after connecting is not "settled" (module docstring, 2026-12-15): the rate is kept
+    return out(few if few == "just_connected" else "settled", rate, pts)
 
 
 def notice(result: dict | None) -> str | None:
