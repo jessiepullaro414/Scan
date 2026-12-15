@@ -10111,6 +10111,26 @@ above.
 
 **Checks.** From a frozen copy of the change, with the default (off): the two recordings through the pipeline on the card track 211 of 385 and 53 of 366, as before the change; the scorecard (app chain, core set, on the card): 30 scene rows, every one identical; 15 pipeline, tracker and session test files: 406 passed and 3 skipped on the card, 398 passed and 11 skipped on the processor path; ruff clean on the changed files; the driver-timeout count 5 before and after. The reviewer's third reading: with the default, the new code changes no result, report or file.
 
+## Jobs wait while a scan runs (FEATURE_PLAN X4k, 2026-12-14)
+
+What was seen on the owner's scanner (Studio's log of 2026-12-14, rev1, no dot pattern, this mini PC):
+
+| scan | behind it | length | frames | camera skipped | live losses |
+|---|---|---|---|---|---|
+| 19:01:20 | Make mesh of two short scans, one for the whole scan | 243 s | 11,294 | 2,862 | 23 (35 frames; 7 found again with fitness under 0.35); a 2 s rewind covered 5 frames |
+| 19:06:18 | Make mesh of the scan above | 91 s | 4,244 | 1,218 | not counted |
+| 19:10:05 | nothing | 314 s | 17,841 | 972 | 7 (one of 12 frames) |
+
+The change: heavy jobs wait from just before a scan's start to its stop (APP_API, Jobs). Not measured yet on the scanner: a scan with a waiting Make mesh behind it.
+
+Tests (frozen copy of the index, 19 server test files that use the job runner or start scans, `-m "(slow or not slow) and not hardware"`):
+
+- graphics-card path: 300 passed (9.5 min); no driver timeout
+- processor path (`OHS_COMPUTE=cpu`): 300 passed (10.3 min)
+- `tests/test_server_jobs_yield.py` (16 tests): all 8 of the first version failed on the code before the change; the 3 that guard the review's mends (a finished job never shows the waiting words, a job that ends while its helper thread waits frees exactly one place, a failed start lets go) failed on the first version.
+- Independent review (read only): safe to commit, no lock held across a waiting point that starting, pausing, rewinding or stopping a scan needs; its mends (a wake-up in `hold`, the last check after the work, the place count, the hold taken before the start) are in.
+- Limits: a job waits at its next progress step only; stretches without one (building the mesh after the last frame, solver steps, GPU phases of the fine-walls stage) finish first. With more than 18 jobs queued a mesh edit asked for during a scan waits in line.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

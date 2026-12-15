@@ -1668,6 +1668,37 @@ dot projector").*
   again); the odometry's per-corner depth loop vectorised; offline processing at the live size as an option for
   dark recordings; Make mesh took 27 minutes for a 2-minute scan.
 
+### [x] X4k. A scan gets the PC: jobs wait while it runs (S)
+*From the owner's evening at the scanner, 2026-12-14: "it lost itself then when i rewinded it got all messed up"; "when i make a new scan i expect the last one to not process".*
+- **Seen:** Studio starts Make mesh after every Stop. The owner started a 4-minute scan while the meshes of two short scans were being made: the camera skipped 2,862 of about 14,000 frames, a 2 s rewind covered 5 frames, tracking lost itself 23 times and found its place again on weak matches (7 with fitness under 0.35). The next long scan, with nothing behind it, lost itself 7 times and skipped 972 of 17,841.
+- **Done:** from just before a scan's start to its stop the heavy job kinds wait at their next progress step, queued ones do not start, and they say "Waiting: a scan is running"; mesh edits run on; a waiting job can be cancelled; a failed start holds nothing (`ohs/server/jobs.py`, `Studio.start_scan`, `_stop_scan_locked`). Independent review: safe, no deadlock found; its mends are in. Numbers in VALIDATION.md.
+- **Left:** stretches without a progress step still compete with a scan (building the mesh after the last frame, solver steps); the calibration steps do not hold the jobs yet (the Lasers step refuses pictures that come too slowly); the owner's wish that a new scan drops the last scan's mesh job, or that Make mesh starts only when asked, is open (asked 2026-12-14, not answered); a visible Stop for a running Make mesh beside "New scan" is with the interface session.
+
+### [ ] X4l. The scanner says when it is still warming up (S)
+*Owner, 2026-12-14: "and yes build what you said abouve".*
+- **Seen:** the cameras were calibrated at 18:42, 27 C, just after connecting. The owner's Check at 18:58 already failed it (rows +0.34 px, sizes -0.74 %, "recalibrate"); the scans at 31 to 33 C read 0.5 to 0.9 px. The scan of the afternoon, calibrated and scanned at about 26 C, read 0.1 px. The scan's health check stayed quiet because it compares with the temperature of the calibration's last step (30.3 C, the motion sensor), not with the camera step's (27.1 C).
+- **What:** before a calibration step the app says when the board's temperature is still rising and suggests waiting (a notice, never a block); the health check compares a scan with the temperature of the camera step and of the laser step, each on its own; the guide says: connect, wait 15 to 20 minutes, then calibrate.
+
+### [ ] X4m. A step to focus and straighten the lasers (M)
+*Owner, 2026-12-14: "lets add a step to have them user focus the lasers and make them straight if that is the real issue! ... the heads of the lasers can be used to foucus. so help the uses!"*
+- **Measured first** (the Lasers step's saved pictures of 2026-12-13 and 14, one laser lit at a time, on the board's white margin; `D:\OpenHandScan-work\scratch\lasers_rec\quality\QUALITY.md`): all four lines are 3.1 to 4.0 mm wide on the board (11 to 15 px at half maximum, 1280 px wide picture), none flooded (peaks 157 to 195): out of focus, on both nights. The laser rated Poor ("vertical", 0.66 to 0.75 mm) is the widest and faintest of its pair; the step lost its line on the margin (23 points in 11 views, where 443 can be read) and fell back to a fit on board + margin with 57 % inliers. On its margin points alone its plane fits to 0.19 mm: it is not crooked. `horizontal_2` bows 0.4 to 1.2 mm over 260 mm, the same way on both nights; its fit is still good.
+- **Targets:** not the widths of today (those are the fault): a thin line, to be set once the owner has focused one; "done" means the thinnest point was found, not that a number was reached.
+- **What:** one laser lit at a time on a flat white surface; live per laser: the line's thickness (with the best value so far), its bow from a straight line, its angle, and a word when it floods the picture; targets from lasers that calibrate well. Engine first, the screen with the interface session, the guide with it.
+
+### [ ] X4n. The laser planes from a recording of the board (M)
+*Owner, 2026-12-14: "can we take more images in gerneral and you post process?"; "the smallest movement makes it give up".*
+- **Why:** the Lasers step lights the four lasers in turn and needs about 1.5 s of stillness per view. With all lasers on, the board and the lines are in the same picture and nothing has to hold still.
+- **What:** `tools/lasers_from_recording.py` (written, not yet run): every sharp picture of a scan of the board gives one view; fit, a held-out check on blocks of the recording, a comparison with the calibration; never writes the calibration. If it holds on the owner's recording: the Lasers step works this way.
+
+### [ ] X4o. No camera work nobody uses (S)
+*Owner, 2026-12-14: "when its processing we might want to turn off the window that has the camera open".*
+- **Seen in the code:** the idle preview already drops from 10 to 2 pictures a second while a mesh is made and is only worked out for an open Scan page, but the capture thread reads and unpacks all 60 pictures a second while the scanner is connected.
+- **What:** measure that cost on the real camera first (camera only); then no picture is unpacked that nothing uses while a job works, and the preview says it is paused. Camera code: review before the first run on the scanner.
+
+### [ ] X4p. The cameras' drift is followed during a scan (M, after a measurement)
+- **Seen:** in the 5-minute scan of 2026-12-14 the rows ran from +0.38 to +0.89 px (about 0.14 px a minute); the mesh's typical uncertainty was 0.84 mm.
+- **First:** the study in `D:\OpenHandScan-work\scratch\rowdrift` (written, not yet run): the mismatch's shape over the picture, and what correcting it does to the depth. A row correction cannot see the -0.74 % in size; that needs its own answer.
+
 ### [x] X5. A stress check, and lighter parts for 3D printing (L)
 *Asked for 2026-12-12, after a look at IMPLICIT (implicit.build: "lighter parts with lattices", in the browser).
 Ideas only: nothing of it is used.*

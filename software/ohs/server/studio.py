@@ -669,11 +669,15 @@ class Studio:
                                   emitters_on=lambda: dev.scan_emitters_on(mode), emitters_off=dev.emitters_off,
                                   notify=self.notify, has_emitters=dev.has_pico,
                                   on_record_stopped=lambda sid, why: self._events.put(("record_stopped", sid, why)))
+            # Make mesh, align and the like wait while the scan runs, from before its start: it needs every frame (a
+            # second start was refused above, so this never touches a running scan's hold)
+            self.jobs.hold()
             try:
                 session.start()
             except BaseException:
                 safe_call("stopping the failed scan", session.stop)
                 safe_call("removing the failed scan", lambda: self.projects.remove_scan(project_id, scan["id"]))
+                self.jobs.release()  # no scan runs: the jobs that waited go on
                 raise
             self.session = session
             self._aim = None  # the scan has the lasers and dots now: no late switch-off
@@ -741,7 +745,10 @@ class Studio:
         s.mark_stopping()
         self.publish_session()
         self.devices.detach()
-        summary = s.stop()
+        try:
+            summary = s.stop()
+        finally:
+            self.jobs.release()  # the scan is over: the jobs that waited go on
         fields: dict[str, Any] = {"status": "recorded", "n_frames": summary.get("n_frames", 0),
                                   "duration_s": round(float(summary.get("duration_s", 0.0)), 3)}
         if summary.get("error"):

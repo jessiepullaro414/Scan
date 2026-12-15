@@ -872,6 +872,7 @@ Everything in the M3 phase 2 section is implemented as written, with these clari
   - `voxel_mm` (fuse);
   - `recipe_id`, `recipe_name`, `scope` (recipes).
   - `mesh_kept` (Make mesh, and recipes with scope `all`; since 2026-11-21, UX_PLAN R2): whether the scan's earlier mesh is still its mesh (see Make mesh).
+- **Jobs wait while a scan runs (since 2026-12-14, FEATURE_PLAN X4k).** From just before a live scan starts until it has stopped (a paused scan counts), jobs of the kinds `process_scan`, `process_recipe`, `process_track`, `process_straighten`, `process_refine`, `process_spacetime`, `process_fuse`, `align`, `align_all`, `merge`, `reference_align`, `stress_check` and `stress_lighten` wait: a running one stays `running` with its `progress` kept, a queued one stays `queued`, and their `message` is "Waiting: a scan is running". They go on when the scan stops (the ones that were running first, then the queued ones in turn) and their earlier message comes back. `mesh_edit` and the other kinds are not held. A waiting job can be cancelled at once. A job past its point of no return does not wait. A scan whose start fails holds nothing. A running job waits at its next progress step, so a stage that reports no progress for a while (building the mesh after the last frame, a solver step) finishes that stretch first.
 - Results:
   - stage jobs and recipe `all`: `{project_id, scan_id, scan, message}`, where `message` is the stage's summary;
   - `mesh_edit`: `{project_id, scan_id, edit: EditEntry, message}`;

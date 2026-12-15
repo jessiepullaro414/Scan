@@ -270,6 +270,8 @@ Each row shows what the job is, the scan, the quality, when it started and what 
 
 To cancel a job, click **Cancel** on its row (or on the scan's row on the project page). Cancelling Make mesh leaves the scan as it was: an earlier mesh stays, and so does the recording.
 
+A scan gets the whole computer. If a mesh is still being made when you start the next scan, that job waits until you press **Stop**, so the scan gets every picture; so do aligning, merging and the stages of the Edit mesh page. The job's row says **Waiting: a scan is running** and keeps its progress. Mesh edits still work during a scan, and a waiting job can still be cancelled.
+
 ## Messages on this page
 
 | Message | What it means | What to do |

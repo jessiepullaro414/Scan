@@ -215,6 +215,8 @@ After **Stop** the recording is saved, and a card appears at the bottom of the v
 
 *After Stop: the mesh is being made from the recording.*
 
+You can start the next scan straight away. The mesh that is being made then waits until that scan has stopped (its row says **Waiting: a scan is running**), so the new scan is not slowed down. To drop the mesh of a scan you do not want, cancel its job in the [Jobs panel](projects.md#the-jobs-panel).
+
 - If **Make the mesh as soon as a scan stops** is on in [Settings](settings.md#after-a-scan) (the default), the mesh is made right away, at the quality the scan's preset names (Standard when it names none). The card shows **Making the mesh…** with its progress. You can turn the model or leave the page: the job keeps running (see **Jobs** in the top bar).
 - If it is off, the card says **Scan saved**. Press **Make mesh** to make it.
 - If the recording lost frames, the card warns in orange, for example **2 frames could not be saved (the disk may be full or unplugged), and the camera skipped 7 frames (the PC or the USB link may have been too slow).** The scan is kept and its mesh can be made as usual. The scan's row on the project page warns too (**N frames lost**, the sentence on hover). Scans saved before the app counted these frames say nothing.
