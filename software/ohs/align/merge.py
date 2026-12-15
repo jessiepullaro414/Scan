@@ -427,6 +427,13 @@ def merge_scans(scans: Sequence[ScanInput], out_dir: str | Path, params: Process
     pipe = FramePipeline(cals[plan[0][6]], pp)
     cur = plan[0][6]
     planes: set[str] = set()
+    left_out: dict[str, dict] = {}  # sheets that cannot measure depth, of any scan's calibration (FramePipeline)
+
+    def take_left_out(pipe: Any) -> None:  # its counts (n_*) summed over the pipelines of the merge
+        for name, why in (getattr(pipe, "planes_left_out", None) or {}).items():
+            e = left_out.setdefault(name, {})
+            for key, v in why.items():
+                e[key] = e.get(key, 0) + v if key.startswith("n_") else v
     per_scan = []
     k = 0
     # the mesh model's pool (ENGINE_PLAN R2-5): the scan and frame at which it first had no room for new surface; one
@@ -440,6 +447,7 @@ def merge_scans(scans: Sequence[ScanInput], out_dir: str | Path, params: Process
         for name, reader, poses, positions, T, support, ci in plan:
             if ci != cur:  # another calibration: its own pipeline, fusing into the same model
                 planes |= set(pipe.planes)
+                take_left_out(pipe)
                 cloud, model = pipe.laser_cloud(), pipe.release_model()
                 pipe.close()
                 try:
@@ -530,6 +538,7 @@ def merge_scans(scans: Sequence[ScanInput], out_dir: str | Path, params: Process
         save_points_ply(out / "laser_points.ply", laser_pts)
         files["laser_points"] = str(out / "laser_points.ply")
         planes |= set(pipe.planes)
+        take_left_out(pipe)
         warnings: list[str] = []
         for s, entry in zip(per_scan, tables):
             if entry is None:
@@ -550,6 +559,8 @@ def merge_scans(scans: Sequence[ScanInput], out_dir: str | Path, params: Process
             "files": files,
             "warnings": warnings,
         }
+        if left_out:  # as process_recording reports it (only when a sheet was left out: a sound build's report as before)
+            report["lasers"]["left_out"] = {name: dict(why) for name, why in left_out.items()}
         if any(isinstance(pl[5], SupportMap) for pl in plan):
             report["mesh"]["n_faces_table_removed"] = n_faces_table
             report["lasers"]["n_points_table_removed"] = int(on_table.sum())

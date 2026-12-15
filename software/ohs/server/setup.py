@@ -71,9 +71,38 @@ BAR_MM = 100.0
 MAX_CAMERA_INDEX = 8
 FORMAT_VERSION = 1
 SCAN_HEALTH_KEEP = 20  # processed scans kept in setup.json for the calibration's status (FEATURE_PLAN H3)
+#: the laser step's line when a calibrated laser's sheet cannot measure depth (ohs.vision.laser.sheet_quality): its line
+#: runs level with the cameras, or (in theory only) its upright sheet passes too close to them
+LASER_LEVEL_WORDS = ("The {names} {lasers} cannot measure depth: {its} {line} level with the cameras. Turn {its} {lens} "
+                     "a quarter turn so the line is upright, then calibrate the lasers again")
+LASER_CLOSE_WORDS = ("The {names} {lasers} cannot measure depth: {its} {sheet} too close to the cameras. Check how "
+                     "{it} {is_} mounted and aimed, then calibrate the lasers again")
 
 
 # --------------------------------------------------------------------------- small helpers
+def lasers_that_cannot_measure(calib: Any) -> str | None:
+    """The laser step's words when calibrated lasers of ``calib`` cannot measure depth (their sheet
+    passes nearly through a camera centre: ``ohs.vision.laser.measuring_planes``; scans leave them
+    out), else None."""
+    try:
+        from ohs.server.calib_guide import line_label
+        from ohs.vision.laser import is_line_name, measuring_planes
+
+        planes = {n: p for n, p in (getattr(calib, "lasers", None) or {}).items() if is_line_name(n)}
+        _, out = measuring_planes(planes, float(calib.stereo.baseline))
+    except Exception:  # words only: the step reads as before
+        log.exception("checking whether the calibrated lasers can measure failed")
+        return None
+    if not out:
+        return None
+    many = len(out) > 1
+    words = LASER_LEVEL_WORDS if all(w.get("line") == "horizontal" for w in out.values()) else LASER_CLOSE_WORDS
+    return words.format(names=" and the ".join(line_label(n) for n in out), lasers="lasers" if many else "laser",
+                        its="their" if many else "its", line="lines run" if many else "line runs",
+                        lens="lenses" if many else "lens", sheet="sheets pass" if many else "sheet passes",
+                        it="they" if many else "it", is_="are" if many else "is")
+
+
 def parse_iso(text: str | None) -> datetime | None:
     if not text:
         return None
@@ -417,21 +446,26 @@ class SetupManager:
             configured = cal["lasers_configured"]
             missing = cal["lasers_missing"]
             two = tuple(configured) == STANDARD_LINES
-            if not missing:
+            # a calibrated laser that cannot measure depth (scans leave it out) is said whatever else the step says
+            cannot = lasers_that_cannot_measure(calib) if lasers else None
+            if not missing and cannot:  # every laser calibrated, but one cannot measure depth
+                out.append(step("lasers", "warn", cannot, modified))
+            elif not missing:
                 s, w = part_summary("lasers", "Both laser lines calibrated" if len(configured) == 2 else
                                     f"All {len(configured)} laser lines calibrated")
                 out.append(step("lasers", "done", s, w))
             elif two and lasers:  # the two standard lasers: the words of the two-laser app
                 other = "horizontal" if "vertical" in lasers else "vertical"
                 out.append(step("lasers", "warn", f"Only the {lasers[0]} laser is calibrated: calibrate the "
-                                                  f"{other} one too", modified))
+                                                  f"{other} one too" + (f". {cannot}" if cannot else ""), modified))
             elif len(missing) < len(configured):
                 from ohs.server.calib_guide import line_label
 
                 names = " and the ".join(line_label(n) for n in missing)
                 out.append(step("lasers", "warn", f"{len(configured) - len(missing)} of {len(configured)} lasers "
                                                   f"calibrated: calibrate the lasers again for the {names} "
-                                                  f"laser{'s' if len(missing) > 1 else ''}", modified))
+                                                  f"laser{'s' if len(missing) > 1 else ''}"
+                                                  + (f". {cannot}" if cannot else ""), modified))
             else:
                 out.append(step("lasers", "todo", "Calibrate the laser lines with the board (about 3 minutes)"))
             if calib.imu is not None:

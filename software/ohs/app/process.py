@@ -985,6 +985,13 @@ def process_recording(
             # dropped because they disagreed with their frame's dense depth (reflections, glints)
             "n_rejected_by_depth": {name: int(n) for name, n in pipe.laser_rejected.items()},
         }
+        if getattr(pipe, "planes_left_out", None):
+            # sheets that cannot measure depth (they pass nearly through a camera centre): no points from them
+            report["lasers"]["left_out"] = {name: dict(why) for name, why in pipe.planes_left_out.items()}
+            for name, why in pipe.planes_left_out.items():  # what leaving it out cost, once per scan
+                log.info("the %s laser was left out (it cannot measure depth): %d points other lasers would have "
+                         "taken and %d of its own were dropped where its line could not be told apart",
+                         name, int(why.get("n_partner_points_dropped", 0)), int(why.get("n_own_points_dropped", 0)))
         if health is not None:
             try:
                 report["health"] = health.block(calib=calib, calib_source=calib_source, meta=reader.meta, rows=rows,

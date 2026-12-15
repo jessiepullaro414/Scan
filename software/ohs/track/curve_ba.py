@@ -12,7 +12,10 @@ poses so that they do:
 1. **Curves** (:func:`frame_curves`): the lines of up to ``max_frames`` tracked frames, spread over
    the scan, extracted at full resolution, triangulated, checked against the right image, with
    unit tangents from their neighbours along each line (:func:`curve_tangents`; a line fitted over
-   a short stretch is a setting, ``tangent_fit_mm``, off by default).
+   a short stretch is a setting, ``tangent_fit_mm``, off by default). Each plane takes the line
+   that runs its way in the picture, from the plane (:func:`~ohs.vision.laser.plane_family`), and a
+   sheet that cannot measure depth gives no curve (:func:`~ohs.vision.laser.measuring_planes`; the
+   report's ``planes_left_out``).
 2. **Crossings** (:func:`find_crossings`): point pairs from curves of different frames within
    ``radius_mm`` whose tangents differ by at least ``min_angle_deg``; the closest points of the two
    local lines must lie within ``local_mm`` of the samples. One crossing per pair of curves. Its
@@ -125,24 +128,43 @@ class CurveParams:
 
 
 # --------------------------------------------------------------------------- 1. curves
-def frame_curves(reader: Any, calib: Any, frames: Sequence[int], params: CurveParams | None = None,
-                 cancelled: Callable[[], bool] | None = None,
-                 progress: Progress | None = None) -> dict[int, list[Curve]]:
-    """``{frame index: [(line, points, tangents)]}``: each frame's laser curves at full resolution,
-    triangulated on the calibrated planes and checked against the right image (frame C, mm)."""
+def _curve_lasers(calib: Any) -> tuple[Any, Any, dict, dict]:
+    """``(rectifier, laser params, line planes, left out)`` of the curves (:func:`frame_curves`): the
+    full-resolution rectifier, its laser parameters (two lines of a family with four lasers), the
+    calibration's laser-line planes and the ones that cannot measure depth with those parameters
+    (:func:`ohs.vision.laser.measuring_planes`)."""
     from ohs.app.pipeline import default_laser_params, effective_scale  # noqa: PLC0415
-    from ohs.vision.laser import (  # noqa: PLC0415
-        assign_planes, extract_laser_lines, is_line_name, line_family, lines_per_family, measuring_camera, stereo_check,
-        triangulate_plane, triangulate_right)
+    from ohs.vision.laser import is_line_name, lines_per_family, measuring_planes  # noqa: PLC0415
     from ohs.vision.rectify import Rectifier  # noqa: PLC0415
 
     rect = Rectifier(calib.stereo, 1.0)
-    K, B = rect.K, rect.baseline
     lp = default_laser_params(effective_scale(rect.image_size[0]))
     planes = {n: pl for n, pl in (calib.lasers or {}).items() if is_line_name(n)}
     if lines_per_family(planes) != lp.lines_per_family:  # four lasers: two lines of each family
         lp = replace(lp, lines_per_family=lines_per_family(planes))
-    family = {n: [m for m in planes if line_family(m) == line_family(n)] for n in planes}
+    _, left_out = measuring_planes(planes, rect.baseline, lp, right_image=bool(lp.stereo_check))
+    return rect, lp, planes, left_out
+
+
+def frame_curves(reader: Any, calib: Any, frames: Sequence[int], params: CurveParams | None = None,
+                 cancelled: Callable[[], bool] | None = None,
+                 progress: Progress | None = None,
+                 left_out_counts: dict[str, dict[str, int]] | None = None) -> dict[int, list[Curve]]:
+    """``{frame index: [(line, points, tangents)]}``: each frame's laser curves at full resolution,
+    triangulated on the calibrated planes and checked against the right image (frame C, mm).
+    ``left_out_counts``: gets what the rules for sheets left out dropped
+    (:func:`ohs.vision.laser.assign_planes` ``counts``)."""
+    from ohs.vision.laser import (  # noqa: PLC0415
+        assign_planes, extract_laser_lines, measuring_camera, plane_family, stereo_check, triangulate_plane,
+        triangulate_right)
+
+    rect, lp, planes, left_out = _curve_lasers(calib)
+    K, B = rect.K, rect.baseline
+    # a sheet that cannot measure depth gives no curve (laser_curve_adjustment reports it); the extraction still
+    # looks for its line, and its plane still takes part in deciding which plane each point of its family is on (so its
+    # line's pixels go to no other sheet). Each plane's line is taken from the family it runs in, from the plane.
+    fam_of = {n: plane_family(pl) for n, pl in planes.items()}
+    family = {n: [m for m in planes if fam_of[m] == fam_of[n]] for n in planes}
     pos_of = {int(i): k for k, i in enumerate(reader.indices)}
     out: dict[int, list[Curve]] = {}
     for done, f in enumerate(frames):
@@ -150,7 +172,7 @@ def frame_curves(reader: Any, calib: Any, frames: Sequence[int], params: CurvePa
             raise InterruptedError("cancelled")
         if progress is not None:
             progress(done / max(len(frames), 1), f"reading the laser lines of frame {done + 1} of {len(frames)}")
-        if int(f) not in pos_of or not planes:
+        if int(f) not in pos_of or len(left_out) == len(planes):
             continue
         fr = reader.frame(pos_of[int(f)])
         L, R = rect.rectify(fr.left, fr.right)
@@ -159,26 +181,30 @@ def frame_curves(reader: Any, calib: Any, frames: Sequence[int], params: CurvePa
         curves: list[Curve] = []
         labels: dict[str, np.ndarray] = {}  # several planes of a family: which plane each point is on
         for name, plane in planes.items():
-            uv, seg = ll.get(name), ll.segments(name)
+            if name in left_out:  # it decided which plane its family's points are on (above / below), no curve
+                continue
+            key = fam_of[name]
+            uv, seg = ll.get(key), ll.segments(key)
             if len(uv) < 5:
                 continue
             fam = family[name]
             if len(fam) > 1:
-                key = line_family(name)
                 if key not in labels:
                     labels[key] = assign_planes(uv, [planes[m] for m in fam], K, B, lp,
-                                                lr.get(name) if lr is not None else None)[1]
+                                                lr.get(key) if lr is not None else None,
+                                                skip=[k for k, m in enumerate(fam) if m in left_out],
+                                                counts=left_out_counts, names=fam)[1]
                 P = triangulate_plane(uv, K, plane)
                 ok = labels[key] == fam.index(name)
             else:
                 P = triangulate_plane(uv, K, plane)
                 ok = np.isfinite(P[:, 2]) & (P[:, 2] >= lp.min_depth_mm) & (P[:, 2] <= lp.max_depth_mm)
                 if lr is not None and ok.any():
-                    ok &= stereo_check(P, lr.get(name), K, B, lp.stereo_tol_px)
+                    ok &= stereo_check(P, lr.get(key), K, B, lp.stereo_tol_px)
             if lr is not None and lp.triangulate_from == "farther" and measuring_camera(plane, B) == "right" and ok.any():
                 # measured from the right camera, the farther one (ohs.vision.laser.measuring_camera)
                 i = np.flatnonzero(ok)
-                Q, good_r = triangulate_right(uv[i], plane, K, B, lr.get(name), lr.segments(name), lp.stereo_tol_px)
+                Q, good_r = triangulate_right(uv[i], plane, K, B, lr.get(key), lr.segments(key), lp.stereo_tol_px)
                 good_r &= (Q[:, 2] >= lp.min_depth_mm) & (Q[:, 2] <= lp.max_depth_mm)
                 P = P.copy()
                 P[i] = Q
@@ -777,6 +803,18 @@ def laser_curve_adjustment(rec_path: str | Path, calib: Any, trajectory: Sequenc
     report: dict[str, Any] = {"frames": 0, "crossings": 0, "miss_mm": None, "holdout": None, "moved_mm": 0.0,
                               "moved_deg": 0.0, "changed": False, "reason": "", "verdict": "", "warning": None,
                               "timings_s": timings, "params": asdict(p)}
+    left_out: dict[str, dict] = {}
+    if calib.lasers:
+        from ohs.vision.laser import LEFT_OUT_COUNTS  # noqa: PLC0415
+
+        left_out = _curve_lasers(calib)[3]  # with the curves' own laser parameters (frame_curves)
+        if left_out:  # sheets that cannot measure depth give no curves (frame_curves): said once, and kept here
+            for why in left_out.values():
+                why.update(dict.fromkeys(LEFT_OUT_COUNTS, 0))  # what the rules for it dropped (frame_curves)
+            report["planes_left_out"] = left_out
+            log.warning("laser-curve adjustment: the %s laser%s cannot measure depth and %s left out",
+                        " and ".join(sorted(left_out)), "s" if len(left_out) > 1 else "",
+                        "are" if len(left_out) > 1 else "is")
 
     def finish(poses: dict[int, np.ndarray], reason: str, verdict: str) -> tuple[dict[int, np.ndarray], dict]:
         report["reason"], report["verdict"] = reason, verdict
@@ -824,7 +862,8 @@ def laser_curve_adjustment(rec_path: str | Path, calib: Any, trajectory: Sequenc
         solve, solve_frames, start, tied = sel, frames, poses_in, None
     report["frames"] = len(frames)
     t0 = time.perf_counter()
-    curves = frame_curves(reader, calib, frames, p, cancelled=cancelled, progress=lambda f, m: say(0.6 * f, m))
+    curves = frame_curves(reader, calib, frames, p, cancelled=cancelled, progress=lambda f, m: say(0.6 * f, m),
+                          left_out_counts=left_out if left_out else None)
     timings["curves"] = round(time.perf_counter() - t0, 2)
     if turn is not None:
         turn.part["laser_frames"]["with_curves"] = sum(1 for f in turn.laser if curves.get(f))

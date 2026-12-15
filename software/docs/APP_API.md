@@ -3198,6 +3198,11 @@ type LightSummary = {
 - The stress is an estimate and the summary says so (`estimate`, `warnings`): linear elastic, small deflections,
   resolved to the cube pitch, printed plastic weaker across its layers, closed cavities that keep powder or resin.
 
+## Laser sheets that cannot measure (since 2026-12-15, FEATURE_PLAN X4r-1)
+
+- A scan's and a merge's report: `lasers.left_out` is present only when a sheet was left out: `{name: {lever_mm, line, n_partner_points_dropped, n_own_points_dropped}}`; `lasers.planes` then lists only the sheets that gave points. The curve adjustment's report has `planes_left_out` with the same content.
+- The laser calibration's report: `lasers[name].sheet` = `{line, measured_from, lever_mm, depth_per_px_mm, measures}` with `measures` one of `"ok"`, `"weak"`, `"cannot"`. A `"cannot"` sheet makes the step's grade poor; the Setup steps' laser step is then `warn`.
+
 ## A scan's recording: frame files (since 2026-12-15, FEATURE_PLAN X4q-2)
 
 - `recording/frames.csv`: the `file` of a frame may end in `.pgm` (uncompressed) or `.png`; readers take the name from the row.

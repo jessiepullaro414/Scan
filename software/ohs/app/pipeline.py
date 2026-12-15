@@ -18,7 +18,11 @@ together. Live scanning runs it at ``scale=0.5`` for feedback, and offline proce
    points it drops, per line). Every calibrated plane whose name is a laser line is used; with
    two planes of a family (four lasers) the extraction looks for two lines of it
    (``LaserParams.lines_per_family``, set from the planes) and ``laser_points`` decides which
-   plane each point is on.
+   plane each point is on. A plane's family is the way its line runs in the picture, from the
+   plane (:func:`~ohs.vision.laser.plane_family`), not its name. A sheet that cannot measure depth
+   (it passes nearly through a camera centre: :func:`~ohs.vision.laser.measuring_planes`) is left
+   out of the points, said once in the log and kept in :attr:`FramePipeline.planes_left_out` (the
+   report's ``lasers.left_out``); its line still counts for how many lines the extraction looks for.
 4. **Pose**.
 
    * ``"markerless"``: :class:`~ohs.track.markerless.MarkerlessTracker` frame-to-model ICP. The
@@ -276,8 +280,8 @@ from ohs.track.recon_tsdf import (BACK_VOXELS, GUARD_PX_1280, OPPOSITE_VOXELS, S
                                   gap_guard_mask)
 from ohs.types import ImuSample, LaserPlane, ScannerCalibration, StereoFrame, TrackResult
 from ohs.vision.depth import SIGMA_MODELS, DepthEstimator, DepthParams
-from ohs.vision.laser import (LaserLines, LaserParams, compiled_link_rows, extract_laser_lines, is_line_name,
-                              laser_points, lines_per_family)
+from ohs.vision.laser import (LEVER_CANNOT_MM, LaserLines, LaserParams, compiled_link_rows, extract_laser_lines,
+                              is_line_name, laser_points, lines_per_family, measuring_planes, LEFT_OUT_COUNTS)
 from ohs.vision.rectify import Rectifier
 
 __all__ = [
@@ -770,8 +774,23 @@ class FramePipeline:
             planes = {n: pl for n, pl in (calib.lasers or {}).items() if is_line_name(n)}
             if not planes:
                 log.info("no calibrated laser planes: laser triangulation is skipped")
-        self.planes = planes
-        # as many lines of a family in the image as the calibration has planes of it (four lasers: 2)
+        # a sheet that cannot measure depth (it passes nearly through a camera centre: ohs.vision.laser.LEVER_CANNOT_MM)
+        # gives no laser points; it is told once here and in the report (process: report["lasers"]["left_out"]). Its line is still in
+        # the picture, so the extraction below still looks for it: nothing of another laser's line may be lost to it,
+        # and its plane still takes part in deciding which plane each point is on (laser_points' exclude): its line's
+        # pixels must not be put on another sheet of its family. The lever is the one of the camera that measures (the
+        # right image is used with the stereo check on).
+        self.planes, self.planes_left_out = measuring_planes(planes, self.baseline, self.laser_params,
+                                                             right_image=bool(self.laser_params.stereo_check))
+        self._laser_planes = planes  # every laser plane: the labelling's (self.planes: those that give points)
+        self._laser_skip = frozenset(self.planes_left_out)
+        for name, why in self.planes_left_out.items():
+            why.update(dict.fromkeys(LEFT_OUT_COUNTS, 0))  # what the rules for it dropped, over the scan (laser_points)
+            log.warning("the %s laser cannot measure depth: its sheet passes %.1f mm from the camera that would measure "
+                        "it (under %.0f mm); its line is left out of the laser points", name, why["lever_mm"],
+                        LEVER_CANNOT_MM)
+        # as many lines of a family in the image as the calibration has planes of it (four lasers: 2), each in the
+        # family its line runs in (ohs.vision.laser.plane_family)
         per_family = lines_per_family(planes)
         if per_family != self.laser_params.lines_per_family:
             self.laser_params = replace(self.laser_params, lines_per_family=per_family)
@@ -1107,11 +1126,13 @@ class FramePipeline:
         # laser_triangulate_cpu are the work's own times
         fut_pts = None
         rejected: dict[str, int] = {}
+        dropped: dict[str, dict[str, int]] = {}  # what the rules for a sheet left out dropped (laser_points)
         gaps: dict[str, list[np.ndarray]] | None = {} if self.laser_depth_gaps is not None else None
         if futs is not None:
             fut_pts = self._laser_pool.submit(_lines_then_points, futs, partial(
-                laser_points, left_r, right_r, self.K, self.baseline, self.planes, self.laser_params,
-                depth=depth if seen is None else seen, depth_sigma=sigma, rejected=rejected, depth_gaps=gaps))
+                laser_points, left_r, right_r, self.K, self.baseline, self._laser_planes, self.laser_params,
+                depth=depth if seen is None else seen, depth_sigma=sigma, rejected=rejected, depth_gaps=gaps,
+                exclude=self._laser_skip, left_out_counts=dropped))
 
         t0 = time.perf_counter()
         if pose is not None:
@@ -1141,6 +1162,7 @@ class FramePipeline:
             lines, lines_r, pts, tim["laser_extract_cpu"], tim["laser_triangulate_cpu"], t_lines = fut_pts.result()
             for name, n in rejected.items():
                 self.laser_rejected[name] = self.laser_rejected.get(name, 0) + n
+            self._add_left_out_counts(dropped)
             if gaps and self.laser_depth_gaps is not None:
                 for name, arrs in gaps.items():
                     self.laser_depth_gaps.setdefault(name, []).append(np.concatenate(arrs))
@@ -1203,12 +1225,23 @@ class FramePipeline:
             futs = (self._laser_pool.submit(_timed, extract_laser_lines, left_r, self.laser_params),
                     self._laser_pool.submit(_timed, extract_laser_lines, right_r, self.laser_params)
                     if self.laser_params.stereo_check else None)
+            dropped: dict[str, dict[str, int]] = {}
             lines, lines_r, pts, tim["laser_extract_cpu"], tim["laser_triangulate_cpu"], _ = _lines_then_points(
-                futs, partial(laser_points, left_r, right_r, self.K, self.baseline, self.planes, self.laser_params))
+                futs, partial(laser_points, left_r, right_r, self.K, self.baseline, self._laser_planes, self.laser_params,
+                              exclude=self._laser_skip, left_out_counts=dropped))
+            self._add_left_out_counts(dropped)
         tim["total"] = _ms(t_start)
         if keep_images:
             return LaserFrameResult(int(frame.index), float(frame.t_host), pts, lines, lines_r, tim, left_r, right_r)
         return LaserFrameResult(int(frame.index), float(frame.t_host), pts, lines, lines_r, tim)
+
+    def _add_left_out_counts(self, dropped: dict[str, dict[str, int]]) -> None:
+        """Add a frame's counts of what the rules for sheets left out dropped to :attr:`planes_left_out`."""
+        for name, c in dropped.items():
+            entry = self.planes_left_out.get(name)
+            if entry is not None:
+                for key, n in c.items():
+                    entry[key] = entry.get(key, 0) + int(n)
 
     def add_laser_frame(self, pts: dict[str, np.ndarray], T_wc: np.ndarray) -> int:
         """Add a laser frame's points (camera frame C, :meth:`laser_frame`) to the laser cloud at the pose placed for
@@ -1863,6 +1896,8 @@ class FramePipeline:
             self.markers.reset()
         self.cloud.clear()
         self.laser_rejected = {}
+        for entry in self.planes_left_out.values():
+            entry.update(dict.fromkeys(LEFT_OUT_COUNTS, 0))
         if self.laser_depth_gaps is not None:
             self.laser_depth_gaps = {}
         self._trajectory = []

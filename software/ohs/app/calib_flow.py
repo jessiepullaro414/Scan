@@ -56,7 +56,8 @@ from ohs.geometry import pixels_to_rays, ray_plane_intersect, rotation_angle_deg
 from ohs.io.recording import RecordingReader
 from ohs.track.imu_prior import GyroPredictor
 from ohs.types import ImuCalibration, LaserPlane, ScannerCalibration, StereoCalibration
-from ohs.vision.laser import LINE_NAMES, LaserParams, extract_laser_lines, is_line_name, line_family, lines_per_family, stereo_check
+from ohs.vision.laser import (LINE_NAMES, LaserParams, extract_laser_lines, is_line_name, line_family, lines_per_family,
+                              sheet_report, stereo_check)
 from ohs.vision.rectify import Rectifier
 
 __all__ = [
@@ -367,6 +368,20 @@ def lasers_from_recording(
             r = check_laser_planes(group or {name: plane}, observations, K, region=region_used[name])
             res[name] = {k: v for k, v in r["lasers"][name].items() if k != "per_observation"}
         report["residuals"] = res
+        # can each sheet measure depth (ohs.vision.laser.sheet_quality)? A sheet through (nearly) a camera centre fits
+        # as well as any, but its line hardly moves with the depth: the step says so (calib_results). The plane is kept:
+        # it is what the laser does, and a scan leaves such a sheet out by itself.
+        stereo = getattr(calib, "stereo", None)  # a stand-in calibration without cameras: nothing to say
+        base = float(stereo.baseline) if stereo is not None else None
+        for name, plane in planes.items():
+            if base is not None and is_line_name(name) and name in report["lasers"]:
+                sheet = sheet_report(plane, K, base)
+                report["lasers"][name]["sheet"] = sheet
+                if sheet["measures"] != "ok":
+                    log.warning("laser %r: its sheet passes %.1f mm from the %s camera (%s mm of depth per pixel at "
+                                "300 mm): it %s", name, sheet["lever_mm"], sheet["measured_from"],
+                                sheet["depth_per_px_mm"], "cannot measure depth" if sheet["measures"] == "cannot"
+                                else "measures depth less precisely than the others")
     if calib.lasers:
         report["change_vs_input"] = {n: _plane_change(calib.lasers[n], planes[n]) for n in planes if n in calib.lasers}
     # one laser at a time, channels not in geometric order: the planes were named by geometry

@@ -16,7 +16,10 @@ outliers). Grades:
   views each; good = both, < 0.15 mm, margin only; usable = both, < 0.3 mm (or a plane that needed
   the printed pattern too); poor = one plane only, or worse residuals; failed = none. "Both" means
   every configured laser (``[lasers] lines``, the report's ``names``): with four lasers, a missing
-  plane makes the result poor. ``planes`` lists every configured laser with its fit.
+  plane makes the result poor. ``planes`` lists every configured laser with its fit. A laser whose
+  sheet cannot measure depth (it passes nearly through a camera centre, the report's ``sheet``:
+  ``ohs.vision.laser.sheet_quality``) makes the result poor too, whatever its fit, with a sentence
+  saying what to turn; a weak one gets a warning only.
 * **imu**: excellent = the engine's verdict good, residual < 0.1 deg and the board seen in >= 90 %
   of the frames; good = verdict good; usable = residual < 0.5 deg and < 20 % outliers; else poor.
 * **check**: good (excellent with wide margins) when the engine says the calibration holds,
@@ -280,6 +283,37 @@ def _margin_where(name: str) -> str:
     return "above or below" if is_line_name(name) and line_family(name) == "vertical" else "left or right of"
 
 
+def _sheet(entry: dict) -> dict | None:
+    """The engine's word on whether a laser's sheet can measure depth (``ohs.vision.laser.sheet_report``)."""
+    s = entry.get("sheet")
+    return s if isinstance(s, dict) and s.get("measures") in ("ok", "weak", "cannot") else None
+
+
+#: what the person is told about a laser whose sheet cannot measure depth (tests/test_server_error_words.py checks
+#: these): a level line (the laser level with the cameras), or, in theory only, an upright one
+_SHEET_LEVEL_WORDS = ("The {label} laser's line runs level with the cameras, so it cannot measure depth. Turn its lens a "
+                      "quarter turn so the line is upright, then do this step again.")
+_SHEET_CLOSE_WORDS = ("The {label} laser's sheet passes too close to the cameras, so it cannot measure depth. Check how "
+                      "the laser is mounted and aimed, then do this step again.")
+#: ... and about one that measures depth, but poorly (a warning)
+_SHEET_WEAK_WORDS = ("The {label} laser's line passes {where} from the cameras, so it measures depth less precisely "
+                     "than a laser farther from them.")
+
+
+def _sheet_words(name: str, sheet: dict) -> str | None:
+    """What the person is told about a sheet that cannot measure depth or measures it poorly (None: it
+    measures well). A sheet whose line runs up and down is never closer than half the baseline to the
+    camera that measures it, so only a level line can fail: a laser beside the cameras must draw an
+    upright line."""
+    label = _label(name)
+    lever = _num(sheet.get("lever_mm"))
+    if sheet.get("measures") == "cannot":
+        return (_SHEET_LEVEL_WORDS if sheet.get("line") == "horizontal" else _SHEET_CLOSE_WORDS).format(label=label)
+    if sheet.get("measures") == "weak":
+        return _SHEET_WEAK_WORDS.format(label=label, where=f"only {lever:.0f} mm" if lever is not None else "close")
+    return None
+
+
 def _planes_list(names: Sequence[str], planes: dict, report: dict) -> list[dict]:
     """``CalibResult.planes``: one row per configured laser."""
     lasers = report.get("lasers") or {}
@@ -334,6 +368,15 @@ def _lasers(planes: dict, report: dict, view_ids: Sequence[int], truth: tuple | 
         metrics.append(metric(f"{title} laser: where", "white margin" if on_margin else
                               "margin and printed pattern (the margin alone had too few points)", on_margin,
                               "Laser stripes are measured best on the blank paper around the pattern."))
+        sheet = _sheet(e)
+        if sheet is not None and sheet["measures"] != "ok":  # a sheet that measures well adds no row
+            dpp, lever = _num(sheet.get("depth_per_px_mm")), _num(sheet.get("lever_mm"))
+            metrics.append(metric(f"{title} laser: depth", ("n/a" if dpp is None else
+                                  f"{dpp:.1f} mm of depth per pixel at 300 mm")
+                                  + ("" if lever is None else f", {lever:.0f} mm from the camera (want over 40 mm)"),
+                                  False if sheet["measures"] == "cannot" else None,
+                                  "How far in depth a point moves when its line moves by one pixel. A laser measures "
+                                  "depth only when its sheet passes well clear of the cameras."))
     frames = int(report.get("frames", len(view_ids)))
     with_board = int(report.get("frames_with_board", 0))
     metrics.append(metric("Views with the board", f"{with_board} of {frames}", with_board >= frames,
@@ -352,7 +395,12 @@ def _lasers(planes: dict, report: dict, view_ids: Sequence[int], truth: tuple | 
     fallback = [n for n in fitted if region.get(n) != "margin"]
     n_obs = min(int((lasers.get(n) or {}).get("n_observations", 0)) for n in fitted)
     both = len(fitted) == len(names)  # every configured laser
-    if both and not fallback and worst < 0.05 and n_obs >= 6:
+    # a sheet that cannot measure depth fails the step whatever its fit (ohs.vision.laser.sheet_quality)
+    cannot = [n for n in fitted if (_sheet(lasers.get(n) or {}) or {}).get("measures") == "cannot"]
+    weak = [n for n in fitted if (_sheet(lasers.get(n) or {}) or {}).get("measures") == "weak"]
+    if cannot:
+        grade = "poor"
+    elif both and not fallback and worst < 0.05 and n_obs >= 6:
         grade = "excellent"
     elif both and not fallback and worst < 0.15:
         grade = "good"
@@ -360,6 +408,10 @@ def _lasers(planes: dict, report: dict, view_ids: Sequence[int], truth: tuple | 
         grade = "usable"
     else:
         grade = "poor"
+    for n in cannot:
+        adv.append(advice(_sheet_words(n, _sheet(lasers[n])) or "", None))
+    for n in weak:
+        adv.append(advice(_sheet_words(n, _sheet(lasers[n])) or "", None))
     missing = [n for n in names if n not in fitted]
     for n in missing:
         adv.append(advice(f"Add views where the {_label(n)} line crosses the white margin {_margin_where(n)} the pattern.",
@@ -392,7 +444,13 @@ def _lasers(planes: dict, report: dict, view_ids: Sequence[int], truth: tuple | 
                       "which is less accurate." if fallback else "but the fit is looser than it should be."))
     else:
         headline = "Poor laser calibration"
-        if not both:
+        if cannot:
+            who = " and the ".join(_label(n) for n in cannot)
+            many = len(cannot) > 1
+            verdict = (f"The {who} laser{'s' if many else ''} cannot measure depth as {'they are' if many else 'it is'} "
+                       f"set up, so scans get no points from {'them' if many else 'it'}. The advice below says what "
+                       "to change.")
+        elif not both:
             if two:
                 verdict = (f"Only the {_label(fitted[0])} laser could be calibrated; the {_label(missing[0])} line was "
                            "not found often enough.")

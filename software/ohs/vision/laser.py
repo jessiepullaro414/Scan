@@ -13,6 +13,13 @@ holds all lines of a family together), and :func:`laser_points` decides per poin
 its family it lies on (see "Several lines per family" below). With one line per family
 (``lines_per_family=1``, the default) everything below is exactly the 2-laser design.
 
+Once a plane is calibrated, which family its line belongs to comes from the plane, not from its name
+(:func:`plane_family`; for every plane a calibration makes the two agree, so this changes nothing
+there): a channel called ``"horizontal"`` whose lens was turned to throw an upright sheet is
+triangulated from the upright lines. Names stay labels. :func:`sheet_quality` says whether a sheet
+can measure depth at all (its lever, :data:`LEVER_CANNOT_MM`); the pipeline and the crossings leave
+out a sheet that cannot (:func:`measuring_planes`).
+
 Per line (described for the vertical one, where ``t`` = row and ``c`` = column):
 
 1. **Ridge detection with dot suppression.** A separable filter: across the line, the
@@ -116,7 +123,7 @@ import logging
 import math
 import os
 import threading
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -134,6 +141,17 @@ __all__ = [
     "line_family",
     "is_line_name",
     "lines_per_family",
+    "plane_family",
+    "right_camera_measures",
+    "sheet_lever_mm",
+    "sheet_quality",
+    "depth_per_px",
+    "sheet_report",
+    "measuring_planes",
+    "left_out_stereo_tol",
+    "LEFT_OUT_COUNTS",
+    "LEVER_CANNOT_MM",
+    "LEVER_WEAK_MM",
     "extract_laser_lines",
     "stereo_residual",
     "assign_planes",
@@ -167,8 +185,16 @@ def line_family(name: str) -> str:
 
 def lines_per_family(names) -> int:
     """The most laser lines of one family among ``names`` (plane names; others ignored), at least 1:
-    the :attr:`LaserParams.lines_per_family` a calibration with these planes needs."""
-    fams = [line_family(n) for n in names if is_line_name(n)]
+    the :attr:`LaserParams.lines_per_family` a calibration with these planes needs.
+
+    ``names`` may be the planes themselves (a mapping name -> :class:`~ohs.types.LaserPlane`, as
+    ``ScannerCalibration.lasers``): then each plane counts in the family its line runs in
+    (:func:`plane_family`), whatever its name. Names alone (no plane yet) count by name."""
+    if isinstance(names, Mapping):
+        fams = [plane_family(p) if isinstance(p, LaserPlane) else line_family(n)
+                for n, p in names.items() if is_line_name(n)]
+    else:
+        fams = [line_family(n) for n in names if is_line_name(n)]
     return max([fams.count(f) for f in LINE_NAMES] + [1])
 
 
@@ -179,6 +205,131 @@ def is_line_name(name: str) -> bool:
     except KeyError:
         return False
     return True
+
+
+def plane_family(plane: LaserPlane) -> str:
+    """How the line of laser sheet ``plane`` runs in the picture: ``"vertical"`` or ``"horizontal"``,
+    from the plane itself, not from its name.
+
+    On a surface square to the cameras at any depth ``z`` the sheet ``n.X + d = 0`` draws the line
+    ``n_x x + n_y y = -(n_z + d/z)`` in normalised image coordinates; in a rectified picture
+    (``f_x = f_y``) it runs up and down when ``|n_x| > |n_y|`` and across when ``|n_y| > |n_x|``.
+    Only an exact tie (a sheet at 45 deg) falls back to the name's family (``"vertical"`` for any
+    other name). For every plane a calibration makes the two agree: the extraction sorts the lines
+    by how they run in the picture, and the laser step names each laser by the line it draws."""
+    n = np.asarray(plane.normal, dtype=np.float64).reshape(3)
+    ax, ay = abs(float(n[0])), abs(float(n[1]))
+    if ax > ay:
+        return "vertical"
+    if ay > ax:
+        return "horizontal"
+    name = getattr(plane, "name", "")
+    return line_family(name) if is_line_name(name) else "vertical"
+
+
+#: Can a sheet measure depth? Its *lever* is the distance from the centre of the camera that measures
+#: it (:func:`measuring_camera`, the farther one) to the sheet. A laser point's depth error grows as
+#: ``z / lever`` times an error of the plane: with the plane's offset known to 0.05-0.1 mm (the fits'
+#: rms and ``d_std_mm``) that is 0.75-1.5 mm at 300 mm for a 20 mm lever, as much as or more than the
+#: dense stereo depth's own scatter there (``DEPTH_SIGMA_REL``: 0.75 mm; the depth check's tolerance
+#: 3 mm), and one pixel of line shift is 4 mm of depth (f = 1080 px). Under :data:`LEVER_CANNOT_MM`
+#: the sheet cannot measure: the owner's "horizontal" sheet ran 4.8 mm from the left and 9.1 mm from
+#: the right camera (8.9 mm of depth per pixel at 300 mm). Up to :data:`LEVER_WEAK_MM` it measures,
+#: but no better than the dense depth (warned). The designed sheets have about 55-115 mm (the owner's
+#: other three: 107, 82 and 74 mm). An upright sheet
+#: aimed ahead is at least ``|n_x|`` times half the baseline (about 30 mm) from the farther camera, so
+#: in practice only a line that runs across the picture, a laser level with the cameras, falls under
+#: the limit.
+LEVER_CANNOT_MM = 20.0
+LEVER_WEAK_MM = 40.0
+#: the working distance at which :func:`depth_per_px` is reported (mm)
+SHEET_DEPTH_MM = 300.0
+
+
+def right_camera_measures(params: "LaserParams | None" = None, right_image: bool = True) -> bool:
+    """Can the right camera measure a sheet (:func:`laser_points`' ``_remeasure``)? Only with a right
+    image, the stereo check on and ``triangulate_from="farther"`` (``params`` None: the defaults);
+    otherwise every sheet is measured from the left camera."""
+    return bool(right_image) and (params is None or (bool(params.stereo_check) and params.triangulate_from == "farther"))
+
+
+def sheet_lever_mm(plane: LaserPlane, baseline_mm: float, params: "LaserParams | None" = None,
+                   right_image: bool = True) -> float:
+    """Distance (mm) from the centre of the camera that measures ``plane`` to the sheet: the
+    triangulation's lever (see :data:`LEVER_CANNOT_MM`). That camera is the farther one
+    (:func:`measuring_camera`) when the right camera can measure (:func:`right_camera_measures` of
+    ``params`` and ``right_image``; the defaults: it can), else the left one."""
+    n = np.asarray(plane.normal, dtype=np.float64)
+    s = float(np.linalg.norm(n))
+    left = abs(float(plane.d)) / s
+    if not right_camera_measures(params, right_image):
+        return left
+    return max(left, abs(float(n[0]) * float(baseline_mm) + float(plane.d)) / s)
+
+
+def sheet_quality(plane: LaserPlane, baseline_mm: float, params: "LaserParams | None" = None,
+                  right_image: bool = True) -> str:
+    """``"cannot"`` (lever under :data:`LEVER_CANNOT_MM`), ``"weak"`` (under :data:`LEVER_WEAK_MM`) or
+    ``"ok"``: can ``plane`` measure depth (:func:`sheet_lever_mm`, with ``params`` and ``right_image``)?"""
+    lever = sheet_lever_mm(plane, baseline_mm, params, right_image)
+    return "cannot" if lever < LEVER_CANNOT_MM else "weak" if lever < LEVER_WEAK_MM else "ok"
+
+
+def depth_per_px(plane: LaserPlane, K: np.ndarray, baseline_mm: float, z_mm: float = SHEET_DEPTH_MM) -> float:
+    """Depth change (mm) per pixel of line shift at depth ``z_mm``, seen by the camera that measures
+    ``plane``: at the sheet's point at that depth nearest the camera's optical axis, the pixel is moved
+    one pixel across the line and its ray intersected with the sheet again. ``inf`` for a sheet square
+    to the optical axis (its line does not move with the depth)."""
+    n = np.asarray(plane.normal, dtype=np.float64)
+    d = float(plane.d)
+    c = np.array([float(baseline_mm), 0.0, 0.0]) if measuring_camera(plane, baseline_mm) == "right" else np.zeros(3)
+    nxy = float(n[0] ** 2 + n[1] ** 2)
+    if nxy < 1e-12:
+        return math.inf
+    a = c + np.array([0.0, 0.0, float(z_mm)])
+    P = a - (float(n @ a) + d) / nxy * np.array([n[0], n[1], 0.0])
+    fx, fy = float(K[0, 0]), float(K[1, 1])
+    X = P - c
+    x, y = X[0] / X[2], X[1] / X[2]
+    e = np.array([n[0] / fx, n[1] / fy])  # the line's normal in pixels
+    e /= float(np.linalg.norm(e))
+    ray = np.array([x + e[0] / fx, y + e[1] / fy, 1.0])
+    den = float(n @ ray)
+    if abs(den) < 1e-15:
+        return math.inf
+    s = -(float(n @ c) + d) / den
+    return abs(float(c[2] + s * ray[2]) - float(P[2]))
+
+
+def sheet_report(plane: LaserPlane, K: np.ndarray, baseline_mm: float) -> dict:
+    """What a calibrated sheet can measure, for a report: ``line`` (:func:`plane_family`),
+    ``measured_from`` (:func:`measuring_camera`), ``lever_mm``, ``depth_per_px_mm`` (at
+    :data:`SHEET_DEPTH_MM`) and ``measures`` (:func:`sheet_quality`)."""
+    dpp = depth_per_px(plane, K, baseline_mm)
+    return {"line": plane_family(plane), "measured_from": measuring_camera(plane, baseline_mm),
+            "lever_mm": round(sheet_lever_mm(plane, baseline_mm), 2),
+            "depth_per_px_mm": round(dpp, 3) if math.isfinite(dpp) else None,
+            "measures": sheet_quality(plane, baseline_mm)}
+
+
+def measuring_planes(planes: Mapping[str, LaserPlane], baseline_mm: float, params: "LaserParams | None" = None,
+                     right_image: bool = True) -> tuple[dict[str, LaserPlane], dict[str, dict]]:
+    """``(kept, left_out)``: the planes that can measure depth, and per plane left out (lever under
+    :data:`LEVER_CANNOT_MM`) ``{"lever_mm", "line"}``. A weak sheet is kept. The lever is the one of
+    the camera that will measure (:func:`sheet_lever_mm` with ``params`` and ``right_image``).
+
+    A sheet left out still belongs to the scan's picture: callers pass every plane to
+    :func:`laser_points` with the left-out names in ``exclude`` (and decide each line's plane among
+    all of them), so that its line's pixels are never put on another sheet of its family."""
+    kept: dict[str, LaserPlane] = {}
+    left_out: dict[str, dict] = {}
+    for name, plane in planes.items():
+        if sheet_quality(plane, baseline_mm, params, right_image) == "cannot":
+            left_out[name] = {"lever_mm": round(sheet_lever_mm(plane, baseline_mm, params, right_image), 2),
+                              "line": plane_family(plane)}
+        else:
+            kept[name] = plane
+    return kept, left_out
 
 
 # --------------------------------------------------------------------------- parameters / result
@@ -1156,8 +1307,18 @@ def laser_points(
     depth_sigma: np.ndarray | None = None,
     rejected: dict[str, int] | None = None,
     depth_gaps: dict[str, list[np.ndarray]] | None = None,
+    exclude: Collection[str] = (),
+    left_out_counts: dict[str, dict[str, int]] | None = None,
 ) -> dict[str, np.ndarray]:
     """Validated laser points (mm, frame C) per calibrated plane: ``{name: (N,3)}``.
+
+    ``exclude``: names of planes that give no points (a sheet that cannot measure depth,
+    :func:`measuring_planes`). They still take part in deciding which plane each point of their
+    family is on (:func:`_plane_labels`, ``skip``), so that their line's pixels go to no other plane;
+    their own points are left out of the result, and of ``rejected`` and ``depth_gaps``.
+    ``left_out_counts`` (when given) gets, per plane left out that shares its family with another,
+    what those rules dropped (:data:`LEFT_OUT_COUNTS`, :func:`_left_out_counts`): nothing is dropped
+    uncounted.
 
     Extracts the lines in the left image (unless ``lines_left`` is given), triangulates them on
     their planes, keeps depths within ``[min_depth_mm, max_depth_mm]`` and, if
@@ -1187,31 +1348,40 @@ def laser_points(
         lines_right = extract_laser_lines(right_r, p)
     use_depth = (p.depth_check and depth is not None and left_r is not None
                  and depth.shape[:2] == np.asarray(left_r).shape[:2])
+    skip = frozenset(exclude)
+    if skip:  # counted here, then handed on without the planes left out
+        rejected_all, gaps_all = rejected, depth_gaps
+        rejected = {} if rejected_all is not None else None
+        depth_gaps = {} if gaps_all is not None else None
     families: dict[str, list[str]] = {}
-    for name in planes:
+    fam_of: dict[str, str] = {}  # the family a plane's line runs in, from the plane (plane_family), not its name
+    for name, plane in planes.items():
         if not is_line_name(name):
             log.warning("laser_points: ignoring plane %r (a laser line's name starts with one of %s)", name, LINE_NAMES)
             continue
-        families.setdefault(line_family(name), []).append(name)
+        fam_of[name] = plane_family(plane)
+        families.setdefault(fam_of[name], []).append(name)
     multi: dict[str, np.ndarray] = {}
     for fam, names in families.items():
         if len(names) > 1:
             multi.update(_assign_planes(lines_left.get(fam), [planes[n] for n in names], names, K, baseline, p,
                                         lines_right.get(fam) if do_check else None,
                                         depth if use_depth else None, depth_sigma, rejected,
-                                        lines_right.segments(fam) if do_check else None, depth_gaps))
+                                        lines_right.segments(fam) if do_check else None, depth_gaps, skip,
+                                        left_out_counts))
     out: dict[str, np.ndarray] = {}
     for name, plane in planes.items():
-        if not is_line_name(name):
+        if not is_line_name(name) or name in skip:
             continue
         if name in multi:
             out[name] = multi[name]
             continue
-        P = triangulate_plane(lines_left.get(name), K, plane)
+        fam = fam_of[name]
+        P = triangulate_plane(lines_left.get(fam), K, plane)
         z = P[:, 2]
         ok = np.isfinite(z) & (z >= p.min_depth_mm) & (z <= p.max_depth_mm)
         if do_check and ok.any():
-            ok &= stereo_check(P, lines_right.get(name), K, baseline, p.stereo_tol_px)
+            ok &= stereo_check(P, lines_right.get(fam), K, baseline, p.stereo_tol_px)
         if use_depth and ok.any():
             if depth_gaps is not None:
                 depth_gaps.setdefault(name, []).append(depth_gap(P[ok], depth, K))
@@ -1222,8 +1392,17 @@ def laser_points(
             ok[keep[~agree]] = False
         out[name] = P[ok]
         if do_check and p.triangulate_from == "farther" and measuring_camera(plane, baseline) == "right":
-            out[name] = _remeasure(lines_left.get(name)[ok], P[ok], plane, K, baseline, p, lines_right.get(name),
-                                   lines_right.segments(name), depth if use_depth else None, depth_sigma)
+            out[name] = _remeasure(lines_left.get(fam)[ok], P[ok], plane, K, baseline, p, lines_right.get(fam),
+                                   lines_right.segments(fam), depth if use_depth else None, depth_sigma)
+    if skip:
+        if rejected_all is not None:
+            for name, k in rejected.items():
+                if name not in skip:
+                    rejected_all[name] = rejected_all.get(name, 0) + k
+        if gaps_all is not None:
+            for name, g in depth_gaps.items():
+                if name not in skip:
+                    gaps_all.setdefault(name, []).extend(g)
     return out
 
 
@@ -1231,15 +1410,25 @@ def _assign_planes(uv: np.ndarray, planes: list[LaserPlane], names: list[str], K
                    p: LaserParams, right_uv: np.ndarray | None, depth: np.ndarray | None,
                    depth_sigma: np.ndarray | None, rejected: dict[str, int] | None,
                    right_seg: np.ndarray | None = None,
-                   depth_gaps: dict[str, list[np.ndarray]] | None = None) -> dict[str, np.ndarray]:
+                   depth_gaps: dict[str, list[np.ndarray]] | None = None,
+                   skip: Collection[str] = (),
+                   counts: dict[str, dict[str, int]] | None = None) -> dict[str, np.ndarray]:
     """The points of one family split between its planes (see :func:`laser_points`): ``{name: (N,3)}``.
 
     The plane of each point is decided in the left image; a plane the right camera measures
     then gets its points from there (:func:`_remeasure`). ``depth_gaps`` measures each plane's
-    points and the ones the depth check dropped that are counted as its rejected ones."""
-    P, label, lost, blame = _plane_labels(uv, planes, K, baseline, p, right_uv, depth, depth_sigma)
+    points and the ones the depth check dropped that are counted as its rejected ones. Planes in
+    ``skip`` take part in the decision but give no points (not in the result); ``counts`` gets
+    what the rules for them dropped (:func:`_left_out_counts`)."""
+    sk = [k for k, name in enumerate(names) if name in skip]
+    P, label, lost, blame = _plane_labels(uv, planes, K, baseline, p, right_uv, depth, depth_sigma, sk)
+    if sk and counts is not None:
+        _left_out_counts(counts, names, sk, label, lost, blame,
+                         _plane_labels(uv, planes, K, baseline, p, right_uv, depth, depth_sigma)[1])
     if rejected is not None and depth is not None:
         for k, name in enumerate(names):
+            if k in sk:  # counted as the left-out sheet's own points dropped (counts), not as rejected
+                continue
             rejected[name] = rejected.get(name, 0) + int((lost & (blame == k)).sum())
     if depth_gaps is not None and depth is not None:
         for k, name in enumerate(names):
@@ -1248,22 +1437,53 @@ def _assign_planes(uv: np.ndarray, planes: list[LaserPlane], names: list[str], K
                 depth_gaps.setdefault(name, []).append(depth_gap(P[k][sel], depth, K))
     out = {}
     for k, name in enumerate(names):
+        if name in skip:
+            continue
         mine = label == k
         out[name] = _remeasure(uv[mine], P[k][mine], planes[k], K, baseline, p, right_uv, right_seg, depth, depth_sigma)
     return out
 
 
+#: the counts of a sheet left out (:func:`_left_out_counts`; reports: ``lasers.left_out.<name>``)
+LEFT_OUT_COUNTS = ("n_partner_points_dropped", "n_own_points_dropped")
+
+
+def _left_out_counts(counts: dict[str, dict[str, int]], names: Sequence[str], sk: Sequence[int], label: np.ndarray,
+                     lost: np.ndarray, blame: np.ndarray, label_before: np.ndarray) -> None:
+    """Add to ``counts[name of the family's first plane left out]`` what the rules for planes left out
+    dropped (:func:`_plane_labels` with ``skip``), against the same pixels labelled without them
+    (``label_before``): ``n_partner_points_dropped``, points another plane of the family would have
+    taken (near where the sheets meet, or the left-out line's pixels it took by mistake: which line a
+    pixel is on cannot be told there); ``n_own_points_dropped``, points that would have gone to the plane
+    left out and went nowhere, and those the depth check dropped while that plane may hold them."""
+    c = counts.setdefault(names[sk[0]], dict.fromkeys(LEFT_OUT_COUNTS, 0))
+    partner = sum(int(((label_before == k) & (label != k)).sum()) for k in range(len(names)) if k not in sk)
+    mine = np.isin(label_before, sk)
+    own = int((mine & (label == -1) & ~lost).sum()) + int((lost & np.isin(blame, sk)).sum())
+    c["n_partner_points_dropped"] = c.get("n_partner_points_dropped", 0) + partner
+    c["n_own_points_dropped"] = c.get("n_own_points_dropped", 0) + own
+
+
 def assign_planes(uv: np.ndarray, planes: list[LaserPlane], K: np.ndarray, baseline: float,
                   params: LaserParams | None = None, right_uv: np.ndarray | None = None,
-                  depth: np.ndarray | None = None, depth_sigma: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+                  depth: np.ndarray | None = None, depth_sigma: np.ndarray | None = None,
+                  skip: Collection[int] = (), counts: dict[str, dict[str, int]] | None = None,
+                  names: Sequence[str] | None = None) -> tuple[np.ndarray, np.ndarray]:
     """Which of the planes ``planes`` (one family's) each left-image point ``uv`` (N,2) lies on.
 
     The rule of :func:`laser_points`: ``right_uv`` are the family's right-image ridge points
     (``None``: no stereo check), ``depth`` / ``depth_sigma`` the dense depth (``None``: no depth
-    check). Returns ``(P, label)``: ``P`` (M,N,3) the points triangulated on every plane, ``label``
-    (N,) the index of the plane each point goes to, -1 for none."""
-    P, label, _, _ = _plane_labels(np.asarray(uv, dtype=np.float64).reshape(-1, 2), list(planes), K, baseline,
-                                   params if params is not None else LaserParams(), right_uv, depth, depth_sigma)
+    check); ``skip`` the indices of planes left out (:func:`measuring_planes`; their points are not
+    used, but no other plane takes their line). ``counts`` (with ``skip`` and the planes' ``names``)
+    gets what the rules for them dropped (:func:`_left_out_counts`). Returns ``(P, label)``: ``P``
+    (M,N,3) the points triangulated on every plane, ``label`` (N,) the index of the plane each point
+    goes to, -1 for none."""
+    uv = np.asarray(uv, dtype=np.float64).reshape(-1, 2)
+    p = params if params is not None else LaserParams()
+    P, label, lost, blame = _plane_labels(uv, list(planes), K, baseline, p, right_uv, depth, depth_sigma, skip)
+    if skip and counts is not None:
+        _left_out_counts(counts, list(names) if names is not None else [pl.name for pl in planes], list(skip), label,
+                         lost, blame, _plane_labels(uv, list(planes), K, baseline, p, right_uv, depth, depth_sigma)[1])
     return P, label
 
 
@@ -1280,14 +1500,97 @@ def _nanmedian_rows(x: np.ndarray) -> np.ndarray:
     return np.where(k > 0, (lo + hi) / 2.0, np.nan)
 
 
+#: the widest stereo tolerance of a sheet left out (:func:`left_out_stereo_tol`), as a share of the image width
+LEFT_OUT_TOL_WIDTH = 0.1
+
+
+def left_out_stereo_tol(plane: LaserPlane, baseline_mm: float, tol_px: float, width_px: float) -> float:
+    """The tolerance (px) with which a right ridge point is taken as the line of a sheet left out
+    (:func:`measuring_planes`, :func:`_right_explained`): ``tol_px`` times ``1 + B / distance`` (put
+    on the sheet from the right camera and seen from the left one, a point moves ``B / distance`` px
+    per px of line; the distance from the right camera to the sheet), at most
+    :data:`LEFT_OUT_TOL_WIDTH` of the image width (a sheet through the camera centre: no bound; the
+    owner's 9.1 mm: 11 px of 1280)."""
+    n = np.asarray(plane.normal, dtype=np.float64)
+    dist = abs(float(n[0]) * float(baseline_mm) + float(plane.d)) / float(np.linalg.norm(n))
+    cap = LEFT_OUT_TOL_WIDTH * float(width_px)
+    if dist <= 0.0:
+        return max(float(tol_px), cap)
+    return max(float(tol_px), min(float(tol_px) * (1.0 + float(baseline_mm) / dist), cap))
+
+
+def _right_match(points_c: np.ndarray, right_uv: np.ndarray, K: np.ndarray, baseline_mm: float, tol_px: float,
+                 tree: Any) -> np.ndarray:
+    """Index into ``right_uv`` of the right ridge point each point (frame C) is matched to by
+    :func:`stereo_residual` (``len(right_uv)`` where none is within ``tol_px``)."""
+    P = np.asarray(points_c, dtype=np.float64).reshape(-1, 3)
+    out = np.full(len(P), len(right_uv), np.int64)
+    finite = np.all(np.isfinite(P), axis=1) & (P[:, 2] > 0)
+    if not finite.any() or tree is None:
+        return out
+    Q = P[finite]
+    x, y = Q[:, 0] / Q[:, 2], Q[:, 1] / Q[:, 2]
+    u_r = K[0, 0] * x + K[0, 1] * y + K[0, 2] - K[0, 0] * float(baseline_mm) / Q[:, 2]
+    _, j = tree.query(np.stack([u_r, K[1, 1] * y + K[1, 2]], axis=1), k=1, distance_upper_bound=float(tol_px))
+    out[np.flatnonzero(finite)] = j
+    return out
+
+
+def _right_explained(right_uv: np.ndarray, plane: LaserPlane, K: np.ndarray, baseline_mm: float, left_tree: Any,
+                     tol_px: float) -> np.ndarray:
+    """Mask of right ridge points that the line of ``plane`` explains: put on the sheet from the
+    right camera (its ray from ``(B, 0, 0)``), the point lies in front of the cameras and projects
+    into the left image within ``tol_px`` of a left ridge point (``left_tree``, the family's)."""
+    R = np.asarray(right_uv, dtype=np.float64).reshape(-1, 2)
+    out = np.zeros(len(R), bool)
+    if len(R) == 0:
+        return out
+    n = np.asarray(plane.normal, dtype=np.float64)
+    c = np.array([float(baseline_mm), 0.0, 0.0])
+    rays = pixels_to_rays(R, K)
+    den = rays @ n
+    with np.errstate(divide="ignore", invalid="ignore"):
+        s = -(float(n @ c) + float(plane.d)) / den
+    Q = c + s[:, None] * rays
+    good = np.isfinite(s) & (s > 0) & (np.abs(den) > 1e-12) & (Q[:, 2] > 0)
+    if not good.any():
+        return out
+    Qg = Q[good]
+    u_l = K[0, 0] * Qg[:, 0] / Qg[:, 2] + K[0, 1] * Qg[:, 1] / Qg[:, 2] + K[0, 2]
+    d, _ = left_tree.query(np.stack([u_l, R[good, 1]], axis=1), k=1, distance_upper_bound=float(tol_px))
+    out[np.flatnonzero(good)] = np.isfinite(d)
+    return out
+
+
 def _plane_labels(uv: np.ndarray, planes: list[LaserPlane], K: np.ndarray, baseline: float, p: LaserParams,
-                  right_uv: np.ndarray | None, depth: np.ndarray | None, depth_sigma: np.ndarray | None):
+                  right_uv: np.ndarray | None, depth: np.ndarray | None, depth_sigma: np.ndarray | None,
+                  skip: Collection[int] = ()):
     """``(P, label, lost, blame)``: :func:`assign_planes`, and the points the depth check dropped on
-    every plane they otherwise passed on (``lost``) with the plane of the best stereo residual there."""
+    every plane they otherwise passed on (``lost``) with the plane of the best stereo residual there.
+
+    ``skip``: indices of planes that give no points (a sheet that cannot measure depth). Its line's
+    pixels must go to no other plane. Its depth range is any depth in front of the camera: a surface
+    beyond ``max_depth_mm`` (a room wall behind the part) or nearer than ``min_depth_mm`` puts its line
+    where another plane meets the ray inside the range. Its own stereo check fails where the right
+    picture cannot show that part of its line (its right position left of the family's first right
+    ridge point, or within :func:`left_out_stereo_tol` of it, as its depth is noisy), while another
+    plane's prediction, shifted along the row, still lands on its line there (a level line runs
+    along the rows). So such a pixel (at ``min_depth_mm`` or farther on its sheet) whose match for
+    another plane is a right ridge point its line explains (:func:`_right_explained`: put on its
+    sheet from the right camera, that point projects onto a left ridge point) counts as possibly its
+    too. Nearer than ``min_depth_mm`` and out of the right picture, its line cannot be told from
+    another's without the dense depth. A point it may hold never goes to another plane by the
+    agreement rule (near where the sheets meet, its point "agrees" with another plane's while lying
+    millimetres off the surface): such a point is dropped, unless the dense depth rules the plane
+    left out. A point the depth check drops while the plane left out may hold it is blamed on that
+    plane (``blame``), not on another laser."""
     n, m = len(uv), len(planes)
+    skip = list(skip)
     P = np.stack([triangulate_plane(uv, K, pl) for pl in planes]) if n else np.zeros((m, 0, 3))
     z = P[:, :, 2]
     ok = np.isfinite(z) & (z >= p.min_depth_mm) & (z <= p.max_depth_mm)
+    for k in skip:  # any depth in front of the camera (docstring)
+        ok[k] = np.isfinite(z[k]) & (z[k] > 0)
     in_range = ok.copy()
     resid = np.zeros((m, n))
     if right_uv is not None:
@@ -1296,6 +1599,32 @@ def _plane_labels(uv: np.ndarray, planes: list[LaserPlane], K: np.ndarray, basel
         for k in range(m):
             resid[k] = stereo_residual(P[k], ruv, K, baseline, p.stereo_tol_px, tree) if ok[k].any() else np.inf
         ok &= np.isfinite(resid)
+        if skip and n and len(ruv):
+            # where the right image cannot show the line left out (its right position left of every right ridge
+            # point of the family, or within the tolerance its noisy depth needs of the first): possibly its
+            # (docstring)
+            first = float(ruv[:, 0].min())
+            left_tree = cKDTree(uv)
+            for k in skip:
+                tol = left_out_stereo_tol(planes[k], baseline, p.stereo_tol_px, 2.0 * float(K[0, 2]) + 1.0)
+                zk = np.where(np.isfinite(z[k]) & (z[k] > 0), z[k], np.inf)
+                u_r = uv[:, 0] - float(K[0, 0]) * float(baseline) / zk
+                unseen = np.isfinite(z[k]) & (z[k] >= p.min_depth_mm) & ~ok[k] & (u_r < first + tol)
+                if not unseen.any():
+                    continue
+                # ... and another plane's match there is a right ridge point of the line left out
+                expl = _right_explained(ruv, planes[k], K, baseline, left_tree, 2.0 * p.stereo_tol_px)
+                theirs = np.zeros(n, bool)
+                for j in range(m):
+                    if j in skip:
+                        continue
+                    i = np.flatnonzero(ok[j] & unseen)
+                    if len(i):
+                        idx = _right_match(P[j, i], ruv, K, baseline, p.stereo_tol_px, tree)
+                        hit = idx < len(ruv)
+                        theirs[i[hit][expl[idx[hit]]]] = True
+                ok[k] |= theirs
+                resid[k] = np.where(theirs, float(p.stereo_tol_px), resid[k])
     passed = ok.copy()
     dz = np.zeros((m, n))
     if depth is not None:
@@ -1339,7 +1668,7 @@ def _plane_labels(uv: np.ndarray, planes: list[LaserPlane], K: np.ndarray, basel
         here[seen] = _nanmedian_rows(samples[:, seen])
         s_here[seen] = _nanmedian_rows(sig[:, seen])
         tol = np.maximum(float(p.depth_check_min_mm), float(p.depth_check_k) * s_here)
-        along_rows = all(is_line_name(pl.name) and line_family(pl.name) == "horizontal" for pl in planes)
+        along_rows = all(plane_family(pl) == "horizontal" for pl in planes)  # how the line runs: from the plane
         possible = (in_range if along_rows else ok) & (seen & passed.any(axis=0))[None, :]
         gapz = np.where(possible, np.abs(z - here[None, :]), np.inf)
         possible &= ~(gapz > gapz.min(axis=0)[None, :] + tol[None, :])
@@ -1353,6 +1682,8 @@ def _plane_labels(uv: np.ndarray, planes: list[LaserPlane], K: np.ndarray, basel
         mean = Pz.sum(axis=0) / np.maximum(n_pos, 1)[:, None]
         spread = np.where(possible, np.linalg.norm(Pz - mean[None], axis=2), 0.0).max(axis=0)
         unsure = (n_pos > 1) & ~(spread <= 0.5 * float(p.family_agree_mm))
+        if skip:  # a plane left out agrees with nothing (docstring)
+            unsure |= (n_pos > 1) & possible[skip].any(axis=0)
         passed[:, unsure] = False
     if right_uv is not None:
         score = np.where(passed, resid, np.inf)
@@ -1368,6 +1699,9 @@ def _plane_labels(uv: np.ndarray, planes: list[LaserPlane], K: np.ndarray, basel
         blame = np.argmin(np.where(ok, resid, np.inf), axis=0) if n else np.zeros(0, np.int64)
     else:
         blame = np.argmax(ok, axis=0) if n else np.zeros(0, np.int64)
+    if skip and n:  # a dropped point the plane left out may hold is its (docstring)
+        s_ok = ok[skip]
+        blame = np.where(s_ok.any(axis=0), np.asarray(skip)[np.argmax(s_ok, axis=0)], blame)
     return P, label, lost, blame
 
 

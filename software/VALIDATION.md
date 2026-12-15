@@ -10468,6 +10468,31 @@ A scan made in the app is now written as `.pgm` frame files (the same pixels, no
 - The stored report digests of `tests/test_app_process_unchanged.py` were out of date since X4l (2026-12-14), which added an empty `steps` entry to the report's temperature part: the reports of the two code states differ in that key only, every result file is identical. The digests follow it. The test runs on the processor path only, which is how it was missed.
 - Not checked on the real scanner: the camera writing 123 MB a second to the drive for a whole scan without "Saving is behind".
 
+## A laser is judged by its calibrated plane, and one that cannot measure is left out (FEATURE_PLAN X4r-1, 2026-12-15)
+
+**Corrects "two line lenses turned for the wrong place" above: it is one.** A laser point is measured again from the camera farther from the sheet (`triangulate_from = "farther"`, the default, with the stereo check on). From the owner's calibration, the distance from that camera to each sheet and the depth one pixel is worth at 300 mm:
+
+| sheet | measured from | distance | depth per pixel at 300 mm | |
+|---|---|---|---|---|
+| vertical | left | 106.9 mm | 0.78 mm | measures |
+| horizontal | right | 9.1 mm (4.8 mm from the left) | 8.9 mm | cannot measure |
+| vertical_2 | right | 81.6 mm (22.1 mm from the left) | 1.0 mm | measures |
+| horizontal_2 | left | 73.6 mm | 1.1 mm | measures |
+
+The "horizontal" sheet had the best plane fit of the four (0.054 mm): a fit says nothing about whether a sheet can measure. The designed layouts give 47 to 110 mm for every sheet.
+
+**Changed.**
+
+- `ohs/vision/laser.py`: a sheet's line direction comes from its plane (`plane_family`), names are labels; `sheet_lever_mm`, `sheet_quality` (under 20 mm cannot measure, 20 to 40 mm weak), `depth_per_px`, `sheet_report`, `measuring_planes`. The distance is the one to the camera that will really measure (the left one when the right picture is not used: the owner's vertical_2 is then 22 mm, weak).
+- A sheet that cannot measure gives no points in a scan, in Make mesh, in a merge and in the curve crossings. It still takes part in deciding which line each laser pixel belongs to, so that its line is never measured on another sheet of the same direction. Before that was in, a test with the owner's four planes put 104 of 1157 points of the left-out line on its partner's plane, 348 mm deep on a wall at 400 mm; now none, also with the line on a wall at 900 mm.
+- Counted, never silent: a scan's report lists the sheet under `lasers.left_out` with its distance and `n_partner_points_dropped` / `n_own_points_dropped`, and the log says it once a scan. Where the two sheets meet (282 mm) 6 of the partner's 998 points are dropped.
+- The laser step of calibration grades such a sheet poor with a red row and a sentence saying what to do; a weak sheet gets a warning; the Setup page's laser step says it too.
+- Four lasers through `process_recording` with the owner's sheet: the sheet left out (524 of its own points dropped, none of its partner's), the partner's error 1.32 mm (p95), against 1.30 mm with a sound sheet in its place.
+
+**Checked.** Tests on a frozen copy, 24 files: 473 passed and 15 skipped on the graphics-card path, 478 passed and 10 skipped on the processor path (`test_laser_sheet_roles` 26; the unchanged-result test passes: a scanner whose sheets all measure gets the same results bit for bit). Three independent reads: not good (the ghost points above), good with mends (a far wall, the uncounted drops, an uncapped tolerance), good to commit.
+
+**Known limits.** Nearer than 100 mm and outside the right camera's picture, the left-out line cannot be told from its partner without dense depth. With no right picture at all and no dense depth, the partner loses points over half its range (counted). During a live scan the app shows no notice (the log and the report do). Not changed here: the laser brightness is still set by name family, `mesh/check.py` `working_distance` still uses every sheet, the simulator draws lines by name. Not seen on the real scanner yet.
+
 ## A scan's recording is compressed again while the app is idle (FEATURE_PLAN X4q-2 piece B, 2026-12-15)
 
 A background thread turns a recording's `.pgm` frames into PNG files (the same pixels) and deletes the `.pgm` files, so a scan ends at about the size it had before X4q-2 (43 against 123 MB a second on the measured scan). It works only while no scan, calibration or job is active and none is held, with two low-priority threads, and stops within one frame when anything starts (`ohs.io.recording.compact_recording`, `RecordingCompactor`; `ohs/server/studio.py`).
