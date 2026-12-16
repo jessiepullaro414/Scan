@@ -417,7 +417,8 @@ def test_the_hold_is_let_go_even_when_the_scan_stop_fails():
             raise RuntimeError("the recording could not be closed")
 
     fake = SimpleNamespace(session=_Session(), publish_session=lambda: None,
-                           devices=SimpleNamespace(detach=lambda: None), jobs=jr)
+                           devices=SimpleNamespace(detach=lambda: None, imu_link_counts=lambda: None), jobs=jr,
+                           compactor=SimpleNamespace(kick=lambda: None))
     try:
         jr.hold()
         with pytest.raises(RuntimeError):
