@@ -12,6 +12,7 @@ import {
   Download,
   FileCheck,
   FlaskConical,
+  Info,
   Lightbulb,
   Plus,
   RotateCcw,
@@ -264,6 +265,16 @@ export function ResultView({ kind }: { kind: CalibKind }) {
           </Section>
           <div className="space-y-5">
             {r.planes && r.planes.length > 2 ? <PlanesList planes={r.planes} /> : null}
+            {r.notes?.length ? (
+              <ul className="space-y-1.5" aria-label="Good to know">
+                {r.notes.map((n, i) => (
+                  <li key={i} className="flex items-start gap-2 text-sm text-muted">
+                    <Info size={15} className="mt-0.5 shrink-0" aria-hidden />
+                    <span>{sentence(n)}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
             {r.advice.length ? (
               <Section title={r.ok === true ? "To make it even better" : "What to do"} icon={Lightbulb}>
                 <AdviceList advice={r.advice} kind={kind} />

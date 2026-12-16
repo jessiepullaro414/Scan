@@ -72,7 +72,8 @@ LASER_CHECK_NAMES = {"v": "vertical line laser (right)", "v2": "vertical line la
 def emitter_checks(cfg: Any, pico: Any) -> list[tuple[str, int, tuple[str, ...] | None]]:
     """``(check name, level index, only)`` per emitter to switch on alone: one per laser when every
     laser has its own channel and the firmware can light it alone, else one per family (both lasers
-    of a pair together), then the dot projector."""
+    of a pair together), then the dot projector. A laser is named and lit at its family's level by its
+    name, on the channel that lights it (``[lasers] channels``)."""
     lasers = getattr(cfg, "lasers", None)
     if lasers is None or not lasers.separate() or not getattr(pico, "per_laser", False):
         return [(name, i, None) for name, i in EMITTERS]
@@ -80,7 +81,10 @@ def emitter_checks(cfg: Any, pico: Any) -> list[tuple[str, int, tuple[str, ...] 
     for line in lasers.lines:
         ch = lasers.channel_of(line)
         if ch is not None:
-            out.append((LASER_CHECK_NAMES[ch], 0 if ch.startswith("v") else 1, (ch,)))
+            named = lasers.named_channel(line) if hasattr(lasers, "named_channel") else ch
+            vertical = line == "vertical" or line.startswith("vertical_")
+            check = LASER_CHECK_NAMES.get(named or "", f"{'vertical' if vertical else 'horizontal'} line laser ({line})")
+            out.append((check, 0 if vertical else 1, (ch,)))
     out.append(("dot projector", 2, None))
     return out
 CHANGED_DN = 25  # an emitter "shows" in the camera if this many DN brighter ...

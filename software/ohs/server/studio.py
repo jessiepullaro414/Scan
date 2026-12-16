@@ -91,9 +91,20 @@ STATUS_HZ = 10.0
 #: the lasers and dots that a trigger press lit to aim the scanner switch off by themselves after this long (seconds)
 #: without another press; levels set on the Device page are never timed out
 AIM_TIMEOUT_S = 120.0
+#: said when a wiring is saved while a laser calibration exists (the Wiring selectors say it too, SettingsPage)
+WIRING_REFIT_TEXT = ("If you also turned or swapped a laser, the saved laser calibration no longer fits: run the Lasers "
+                     "step again before you scan.")
 
 #: the settings check's problems with the line lasers (``ohs.app.config``), in words (UX_PLAN U9)
 _LASER_WORDS = (
+    # the wiring ([lasers] channels) first: its "are not in lasers.lines" is not the brightness's
+    (re.compile(r"lasers\.channels needs lasers\.own_channels"), "Choosing a wire per laser needs each laser on its own wire"),
+    (re.compile(r"lasers\.channels: .* are not in lasers\.lines"),
+     "A wire is given for a laser that is not in the list of line lasers"),
+    (re.compile(r"lasers\.channels\.\S+ must be one of"), "A laser's wire must be wire 1, 2, 3 or 4"),
+    (re.compile(r"lasers\.channels: channel \S+ is given to more than one laser"), "Two lasers are on the same wire"),
+    (re.compile(r"lasers\.channels: \S+, left out, keeps channel"),
+     "A laser you gave no wire keeps its standard wire, which you gave to another laser: choose a wire for it too"),
     (re.compile(r"needs at least one (vertical|horizontal) line"), r"The line lasers need at least one \1 line"),
     (re.compile(r"named twice"), "A line laser is named twice"),
     (re.compile(r"do not start with a laser family"),
@@ -663,7 +674,16 @@ class Studio:
             self._aim = None  # levels set by hand are never timed out: cleared before they go out
             s = self.session
             state = s.state if s is not None else "idle"
-            self.devices.set_emitters(levels, scanning=state in ("scanning", "paused"), apply=state != "paused")
+            # under the step's emit lock (LOCK ORDER: Studio._lock -> _emit_lock): the lasers the laser step lights
+            # alone (Pico.lit_only, which the levels keep) do not change between reading them and sending
+            emit_lock = getattr(c, "_emit_lock", None) if c is not None and c.active else None
+            if emit_lock is not None:
+                emit_lock.acquire()
+            try:
+                self.devices.set_emitters(levels, scanning=state in ("scanning", "paused"), apply=state != "paused")
+            finally:
+                if emit_lock is not None:
+                    emit_lock.release()
         return self.devices.state()
 
     # ------------------------------------------------------------------ scanning
@@ -709,6 +729,11 @@ class Studio:
             if not dev.connected:
                 raise ApiError(409, "No scanner is connected.",
                                "Connect the camera, a replay or the simulator in the scanner panel first.")
+            too_old = dev.wiring_too_old() if dev.source == "camera" else None
+            if too_old is not None:  # every laser would stay dark (the scan would start blind but for one notice)
+                from ohs.server.devices import _too_old_words  # noqa: PLC0415
+
+                raise ApiError(409, *_too_old_words(too_old))
             calib = dev.calib
             if calib is None and dev.source == "replay":  # Setup cannot calibrate a replay (UX_PLAN R20)
                 raise ApiError(409, "This recording has no calibration, so it cannot be scanned from.",
@@ -967,6 +992,8 @@ class Studio:
             if not f.metadata.get("toml", True):
                 continue
             out[f.name] = jsonable(dataclasses.asdict(getattr(cfg, f.name)))
+        if isinstance(out.get("lasers"), dict) and not out["lasers"].get("channels"):
+            out["lasers"].pop("channels", None)  # no wiring set: the lasers section as before
         out["source"] = str(cfg.source) if cfg.source else None
         out["warnings"] = list(cfg.warnings)
         out["effective"] = {"projects_dir": str(self.projects_dir), "demo_dir": str(self.demo_dir),
@@ -1033,35 +1060,47 @@ class Studio:
         return self.settings()
 
     def set_laser_settings(self, lines: list[str] | None = None, own_channels: bool | None = None,
-                           brightness: dict[str, float] | None = None) -> dict:
+                           brightness: dict[str, float] | None = None, channels: dict[str, str] | None = None) -> dict:
         """Save any of ``lasers.lines`` (the build's line lasers), ``lasers.own_channels`` (each
-        laser on its own Pico channel) and ``lasers.brightness`` (a laser's level in percent of its
-        family's) to the config file. The result is checked as the config checks it (422 when it is
-        not a valid laser set). A change of ``lines`` without ``brightness`` drops the brightness of
-        lasers that are no longer listed. ``lines`` and ``own_channels`` are refused during a scan
-        or a calibration; ``brightness`` alone only during a calibration, and the connected Pico
-        takes it at once. Calibrated planes are never deleted: the setup then lists the configured
+        laser on its own Pico channel), ``lasers.brightness`` (a laser's level in percent of its
+        family's) and ``lasers.channels`` (which channel lights each laser, the whole map; {}: every
+        laser on the channel its name gives) to the config file. The result is checked as the config
+        checks it (422 when it is not a valid laser set). A change of ``lines`` without ``brightness``
+        drops the brightness of lasers that are no longer listed, and without ``channels`` their wires
+        (the whole map when the rest no longer fits); ``own_channels`` false without ``channels`` drops
+        the map. ``lines``, ``own_channels`` and ``channels`` are refused during a scan or a calibration;
+        ``brightness`` alone only during a calibration. The connected Pico takes the brightness and the
+        wiring at once. Calibrated planes are never deleted: the setup then lists the configured
         lasers that have no plane yet (``calibration.lasers_missing``)."""
         from ohs.app.config import ConfigError, LasersConfig, set_config_values
 
-        if lines is None and own_channels is None and brightness is None:
+        if lines is None and own_channels is None and brightness is None and channels is None:
             raise ApiError(422, "There is nothing to change in the line lasers.",
                            "Change the lasers, their wiring or their brightness, then save.")
-        wiring = lines is not None or own_channels is not None
+        wiring = lines is not None or own_channels is not None or channels is not None
         with self._lock:
             cur = self.cfg.lasers
             new = LasersConfig(
                 lines=list(cur.lines) if lines is None else [str(n) for n in lines],
                 own_channels=bool(cur.own_channels) if own_channels is None else bool(own_channels),
-                brightness={str(k): v for k, v in (brightness if brightness is not None else cur.brightness).items()})
+                brightness={str(k): v for k, v in (brightness if brightness is not None else cur.brightness).items()},
+                channels={str(k): v for k, v in (channels if channels is not None else cur.channels).items()})
             if brightness is None:  # lasers that are gone take their brightness with them
                 new.brightness = {k: v for k, v in new.brightness.items() if k in new.lines}
+            if channels is None:  # ... and their wires; a map that no longer fits, or wires shared in pairs: none
+                new.channels = {k: v for k, v in new.channels.items() if k in new.lines} if new.own_channels else {}
+                if new._channel_problems():
+                    new.channels = {}
             problems = new.problems()
             if problems:
                 log.info("line lasers refused: %s", "; ".join(problems))
                 bright = all(p.startswith("lasers.brightness") for p in problems)
+                wires = all(p.startswith("lasers.channels") for p in problems)
                 if bright:
                     hint = "Give each laser's brightness in percent, from 0 to 100."
+                elif wires:
+                    hint = ("Pick a different wire (1 to 4) for each laser, under Wiring in Line lasers, with "
+                            '"Each laser has its own wire" on.')
                 else:
                     hint = "List every line laser once; each one is a vertical or a horizontal line."
                 words = [_laser_words(p) for p in problems]
@@ -1073,6 +1112,8 @@ class Studio:
                 raise ApiError(409, "A scan is running.", f"Stop the scan before changing {what}.")
             if self.calibration.active:
                 raise self.calibration.busy(f"Finish or cancel it before changing {what}.")
+            if wiring and self.jobs.active("selftest"):  # it lights each laser by its wire, as the settings were
+                raise ApiError(409, "The self-test is running.", f"Wait until it has finished before changing {what}.")
             changes: dict[str, Any] = {}
             if new.lines != list(cur.lines):
                 changes["lines"] = new.lines
@@ -1080,6 +1121,10 @@ class Studio:
                 changes["own_channels"] = new.own_channels
             if {k: float(v) for k, v in new.brightness.items()} != {k: float(v) for k, v in cur.brightness.items()}:
                 changes["brightness"] = {k: float(v) for k, v in new.brightness.items()}
+            had_wiring = bool(cur.channels)
+            cleared = channels is None and had_wiring and not new.channels  # by a change of lines or own_channels
+            if dict(new.channels) != dict(cur.channels):
+                changes["channels"] = dict(new.channels)
             if changes:
                 try:
                     set_config_values({"lasers": changes}, self.config_path, cfg=self.cfg)
@@ -1087,17 +1132,29 @@ class Studio:
                     log.warning("the line lasers could not be saved to %s: %s", self.config_path, e)
                     raise ApiError(500, f"The line lasers could not be saved to the settings file "
                                         f"{self.config_path}.", SETTINGS_FILE_HINT) from e
-        if "brightness" in changes or "own_channels" in changes:
-            safe_call("sending the laser brightness to the Pico",
-                      lambda: self.devices.set_laser_scales(self.cfg.lasers.channel_scales()))
+        # the brightness and the wiring to the connected board (a change of lines alone only matters with a wiring)
+        if changes.keys() & {"brightness", "own_channels", "channels"} or ("lines" in changes and had_wiring):
+            safe_call("sending the laser brightness and wiring to the Pico",
+                      lambda: self.devices.set_laser_scales(self.cfg.lasers.channel_scales(),
+                                                            self.cfg.lasers.channel_families(),
+                                                            self.cfg.lasers.wired()))
+        cleared_words = (" The wires chosen under Wiring were cleared, so every laser is on the wire its name gives "
+                         "again." if cleared else "")
+        refit = ""
+        if "channels" in changes and new.channels:  # a laser turned or swapped as well would not fit the planes
+            calibrated = safe_call("reading the setup", lambda: self.setup.state()["calibration"]["lasers"])
+            refit = " " + WIRING_REFIT_TEXT if calibrated else ""
         if "lines" in changes:
             n = len(new.lines)
             self.notify("info", f"Line lasers saved: {n} laser{'s' if n != 1 else ''}."
                         + ("" if not self.setup.state()["calibration"]["lasers_missing"] else
-                           " Calibrate the lasers (the Lasers step in Setup) for the new ones."))
+                           " Calibrate the lasers (the Lasers step in Setup) for the new ones.") + cleared_words)
         elif "own_channels" in changes:
             self.notify("info", "Laser wiring saved: " + ("each laser has its own wire." if new.own_channels
-                                                          else "each pair of lasers shares one wire."))
+                                                          else "each pair of lasers shares one wire.") + cleared_words)
+        elif "channels" in changes:
+            self.notify("info", "Laser wiring saved: " + ("each laser is lit from the wire you chose." if new.channels
+                                                          else "every laser is on the wire its name gives.") + refit)
         elif "brightness" in changes:
             self.notify("info", "Laser brightness saved.")
         safe_call("publishing the setup", self.setup.publish)

@@ -83,6 +83,27 @@ _NO_IMU_CALIB = ("The motion sensor (IMU) is not calibrated, so scanning holds o
 _LASERS_NOT_ON = "The lasers and dots could not be switched on. Check the USB cable of the control board."
 
 
+def _too_old_words(version: str) -> tuple[str, str]:
+    """(what happened, what to do) when the board's firmware cannot follow the wiring in the settings."""
+    return (f"The control board's firmware ({version}) is too old for the laser wiring chosen in the settings, so "
+            "no laser was switched on.",
+            "Update the firmware to 1.2.0 or later (firmware/main.py), or set every laser back to the wire its name "
+            "gives under Settings › Line lasers › Wiring.")
+
+
+def _wiring_refusal(e: BaseException) -> tuple[str, str] | None:
+    """:func:`_too_old_words` for a :class:`ohs.devices.pico.WiringFirmwareError`, else None."""
+    from ohs.devices.pico import WiringFirmwareError  # noqa: PLC0415 - the board client is imported when used
+
+    return _too_old_words(e.version) if isinstance(e, WiringFirmwareError) else None
+
+
+def _not_on_words(e: BaseException) -> str:
+    """The notice when the lasers and dots could not be switched on: the real reason when it is known."""
+    why = _wiring_refusal(e)
+    return _LASERS_NOT_ON if why is None else f"{why[0]} {why[1]}"
+
+
 def _lower(busy: Any) -> str:
     """What the device is doing (``busy``: "Connecting to the camera..."), for the middle of a sentence."""
     s = str(busy or "busy").strip().rstrip(".…")
@@ -1031,7 +1052,7 @@ class DeviceManager:
         except Exception as e:
             log.warning("the emitters could not be switched on: %s", e)
             if not quiet:
-                self._notify("warn", _LASERS_NOT_ON)
+                self._notify("warn", _not_on_words(e))
             return False
         finally:
             self._on_change()
@@ -1048,8 +1069,18 @@ class DeviceManager:
             c.pico.set_emitters(*levels)
         except Exception as e:
             log.warning("the emitters could not be switched on: %s", e)
-            self._notify("warn", _LASERS_NOT_ON)
+            self._notify("warn", _not_on_words(e))
         self._on_change()
+
+    def wiring_too_old(self) -> str | None:
+        """The control board's firmware version when the settings choose each laser's wire and that
+        firmware (before 1.2.0) cannot follow it (every request that lights a laser is refused), else None."""
+        c = self._conn
+        if c is None or c.pico is None or not getattr(c.pico, "connected", False):
+            return None
+        if not getattr(c.pico, "laser_wired", False) or getattr(c.pico, "per_laser", True):
+            return None
+        return str((getattr(c.pico, "hello", None) or {}).get("version") or "?")
 
     def pico_per_laser(self) -> bool:
         """Is a Pico connected whose firmware sets each laser on its own (1.2.0+)?"""
@@ -1057,27 +1088,56 @@ class DeviceManager:
         return bool(c is not None and c.pico is not None and getattr(c.pico, "connected", False)
                     and getattr(c.pico, "per_laser", False))
 
-    def set_laser_scales(self, scales: tuple[float, float, float, float]) -> None:
-        """Each laser's brightness share (``LasersConfig.channel_scales``) to the connected Pico; the
-        lasers that are on take it at once. Nothing happens without a Pico."""
+    def set_laser_scales(self, scales: tuple[float, float, float, float],
+                         families: tuple[int, int, int, int] | None = None, wired: bool | None = None) -> None:
+        """Each laser's brightness share (``LasersConfig.channel_scales``) and, given, whose level drives
+        each channel (``LasersConfig.channel_families``, the wiring) to the connected Pico; the lasers
+        that are on take them at once. Only the same lasers light again: when only some were lit
+        (``Pico.lit_only``, one at a time), those again, and every laser goes off instead when the
+        wiring changed (a channel may now light another laser). ``wired``: does a wiring apply
+        (``LasersConfig.wired``, ``Pico.laser_wired``); a change of it counts as a change of the wiring.
+        Nothing happens without a Pico."""
         c = self._conn
         if c is None or c.pico is None or not hasattr(c.pico, "laser_scales"):
             return
+        rewired = ((families is not None and hasattr(c.pico, "laser_families")
+                    and tuple(families) != tuple(c.pico.laser_families))
+                   or (wired is not None and hasattr(c.pico, "laser_wired") and bool(wired) != bool(c.pico.laser_wired)))
         c.pico.laser_scales = tuple(scales)
+        if families is not None and hasattr(c.pico, "laser_families"):
+            c.pico.laser_families = tuple(families)
+        if wired is not None and hasattr(c.pico, "laser_wired"):
+            c.pico.laser_wired = bool(wired)
         if getattr(c.pico, "connected", False) and any(getattr(c.pico, "emitters", (0, 0, 0))):
+            only = getattr(c.pico, "lit_only", None)
             try:
-                c.pico.set_emitters(*c.pico.emitters)
+                if only is not None and rewired:
+                    c.pico.all_off()
+                elif only is not None:
+                    c.pico.set_emitters(*c.pico.emitters, only=tuple(only))
+                else:
+                    c.pico.set_emitters(*c.pico.emitters)
             except Exception as e:
-                log.warning("the new laser brightness could not be applied: %s", e)
-                self._notify("warn", "The new laser brightness could not be set. Check the USB cable of the "
-                                     "control board.")
+                log.warning("the new laser brightness or wiring could not be applied: %s", e)
+                if rewired:  # the board may still light the wires as before: every laser off
+                    self._emitters_off(c)
+                old = _wiring_refusal(e)
+                if old is not None:  # the firmware cannot follow the new wiring (nothing lights now)
+                    self._notify("warn", f"{old[0]} {old[1]}")
+                else:
+                    self._notify("warn", "The new laser brightness could not be set. Check the USB cable of the "
+                                         "control board." if not rewired else
+                                 "The new laser wiring could not be set, so the lasers are off. Check the USB cable "
+                                 "of the control board, and its firmware (1.2.0 or later).")
         self._on_change()
 
     def set_emitters(self, levels: dict, scanning: bool = False, apply: bool = True) -> None:
         """Set some or all levels (percent). Ignored (no error) without a Pico, e.g. for replay and sim.
 
         ``scanning``: also keep them as this scan's levels (used on resume); ``apply=False`` only
-        stores them (paused scan).
+        stores them (paused scan). While a step lights only some lasers (``Pico.lit_only``: the laser
+        step's one at a time, the self-test's checks), the new levels light those only: a level set by
+        hand never lights a laser the step left off.
         """
         c = self._conn
         if c is None:
@@ -1099,10 +1159,17 @@ class DeviceManager:
             cur[k] = fv
         new = tuple(cur[n] for n in _LEVEL_NAMES)
         if apply:
+            only = getattr(c.pico, "lit_only", None)
             try:
-                c.pico.set_emitters(*new)
+                if only is None:
+                    c.pico.set_emitters(*new)
+                else:
+                    c.pico.set_emitters(*new, only=tuple(only))
             except Exception as e:
                 log.warning("the Pico did not accept the emitter levels: %s", e)
+                old = _wiring_refusal(e)
+                if old is not None:
+                    raise ApiError(409, *old) from e
                 raise ApiError(503, "The control board did not take the new brightness.",
                                "Check its USB cable, then press Connect again.") from e
         if scanning:

@@ -83,6 +83,9 @@ PAPERS = ("letter", "a4")
 THIN_WALLS = ("auto", "on", "off")  # as ohs.app.pipeline.THIN_WALLS
 #: the laser line families, as ``ohs.vision.laser.LINE_NAMES`` (not imported here: it pulls in OpenCV)
 LASER_FAMILIES = ("vertical", "horizontal")
+#: the control board's laser channels, as ``ohs.devices.pico.LASER_CHANNELS`` (first vertical, first horizontal,
+#: second vertical, second horizontal)
+LASER_CHANNELS = ("v", "h", "v2", "h2")
 
 #: Built-in emitter profiles: (vertical line laser, horizontal line laser, dot projector), percent.
 DEFAULT_PROFILES: dict[str, tuple[float, float, float]] = {
@@ -259,15 +262,22 @@ class LasersConfig:
     light one at a time; false when each pair is wired to one channel. ``brightness``: a laser's
     level in percent of its family's (``[emitters]`` levels); a laser left out gets 100. On a pair
     that shares a channel only the first laser's counts.
+
+    ``channels``: which channel lights each laser, when the wires are not where the names put them
+    (e.g. a laser module turned a quarter in its bore: ``{ vertical_2 = "h", horizontal = "v2" }``),
+    instead of swapping two leads. Empty (the default): each laser on the channel its name gives
+    (:meth:`named_channel`). A laser left out keeps that channel. Only with ``own_channels``.
+    :meth:`channel_of` is the one place the map is applied; everything that lights a laser asks it.
     """
 
     lines: list[str] = field(default_factory=lambda: ["vertical", "horizontal"])
     own_channels: bool = True
     brightness: dict[str, float] = field(default_factory=dict)
+    channels: dict[str, str] = field(default_factory=dict)
 
-    def channel_of(self, name: str) -> str | None:
-        """The Pico channel that drives laser ``name``: "v", "h" (the first of each family), "v2",
-        "h2" (the second), or None (not a configured laser, or a third one of its family)."""
+    def named_channel(self, name: str) -> str | None:
+        """The channel laser ``name``'s name gives: "v", "h" (the first of each family in ``lines``),
+        "v2", "h2" (the second), or None (not a configured laser, or a third one of its family)."""
         for fam, ch in (("vertical", "v"), ("horizontal", "h")):
             members = [n for n in self.lines if n == fam or n.startswith(fam + "_")]
             if name in members:
@@ -275,22 +285,85 @@ class LasersConfig:
                 return ch if i == 0 else (ch + "2" if i == 1 else None)
         return None
 
+    def _wiring(self) -> dict[str, str | None] | None:
+        """Each configured laser's channel by ``channels`` (a laser left out: :meth:`named_channel`), or
+        None while no map applies: none given, ``own_channels`` false, or a map with a problem (which
+        :meth:`problems` reports, so the configuration is refused; its lasers then keep their names' channels)."""
+        if not self.channels or not self.own_channels or self._channel_problems():
+            return None
+        return {n: self.channels.get(n, self.named_channel(n)) for n in self.lines}
+
+    def wired(self) -> bool:
+        """Does a wiring (``channels``) apply: given, with ``own_channels``, and without a problem?"""
+        return self._wiring() is not None
+
+    def channel_of(self, name: str) -> str | None:
+        """The Pico channel that drives laser ``name``: "v", "h", "v2", "h2", or None (not a configured
+        laser, or a third one of its family). ``channels`` when it is set, else :meth:`named_channel`."""
+        wiring = self._wiring()
+        return self.named_channel(name) if wiring is None else wiring.get(name)
+
     def separate(self) -> bool:
         """Can the lasers of a family be lit on their own (own channels, and a family has two)?"""
         return bool(self.own_channels) and any(self.channel_of(n) in ("v2", "h2") for n in self.lines)
 
     def channel_scales(self) -> tuple[float, float, float, float]:
         """Each channel's share of its family's level, for :class:`ohs.devices.pico.Pico`:
-        (V, H, V2, H2). A channel no laser uses follows its family's first one."""
+        (V, H, V2, H2): the share of the laser on that channel. A channel no laser uses follows its
+        family's first one, except with ``channels``: then it stays off (no wire is lit that the
+        settings do not list)."""
         by_ch = {self.channel_of(n): n for n in self.lines}
         share = {ch: min(100.0, max(0.0, float(self.brightness.get(n, 100.0)))) / 100.0 for ch, n in by_ch.items() if ch}
         v, h = share.get("v", 1.0), share.get("h", 1.0)
         if not self.own_channels:
             return v, h, v, h
+        if self._wiring() is not None:
+            return share.get("v", 0.0), share.get("h", 0.0), share.get("v2", 0.0), share.get("h2", 0.0)
         return v, h, share.get("v2", v), share.get("h2", h)
 
+    def channel_families(self) -> tuple[int, int, int, int]:
+        """Whose level drives each channel, for :class:`ohs.devices.pico.Pico`: (V, H, V2, H2), 0 for
+        the vertical lasers' level, 1 for the horizontal lasers'. Without ``channels`` (0, 1, 0, 1);
+        with it, the family of the laser on that channel (a channel no laser uses keeps its own)."""
+        fams = [0, 1, 0, 1]
+        for n in self.lines:
+            ch = self.channel_of(n)
+            if ch in LASER_CHANNELS:
+                fams[LASER_CHANNELS.index(ch)] = 0 if n == "vertical" or n.startswith("vertical_") else 1
+        return fams[0], fams[1], fams[2], fams[3]
+
+    def _channel_problems(self) -> list[str]:
+        """What is wrong with ``channels`` (empty when there is no map, or it is a valid one)."""
+        if not self.channels:
+            return []
+        errs: list[str] = []
+        if not self.own_channels:
+            errs.append("lasers.channels needs lasers.own_channels = true (each laser on its own wire)")
+        unknown = sorted(str(n) for n in self.channels if n not in self.lines)
+        if unknown:
+            errs.append(f"lasers.channels: {unknown} are not in lasers.lines")
+        for n, ch in self.channels.items():
+            if ch not in LASER_CHANNELS:
+                errs.append(f"lasers.channels.{n} must be one of {', '.join(LASER_CHANNELS)} (got {ch!r})")
+        if errs:
+            return errs
+        given: dict[str, list[str]] = {}
+        for n in self.lines:
+            ch = self.channels.get(n)
+            if ch is not None:
+                given.setdefault(ch, []).append(n)
+        for ch, names in given.items():
+            if len(names) > 1:
+                errs.append(f"lasers.channels: channel {ch} is given to more than one laser ({', '.join(names)})")
+        for n in self.lines:
+            ch = self.named_channel(n)
+            if n not in self.channels and ch is not None and ch in given:
+                errs.append(f"lasers.channels: {n}, left out, keeps channel {ch}, which {given[ch][0]} has; "
+                            f"give {n} a channel too")
+        return errs
+
     def problems(self) -> list[str]:
-        """What is wrong with ``lines`` and ``brightness`` (empty when it is a valid laser set)."""
+        """What is wrong with ``lines``, ``brightness`` and ``channels`` (empty when it is a valid laser set)."""
         errs: list[str] = []
         lines = list(self.lines)
         bad = [n for n in lines if not any(n == f or n.startswith(f + "_") for f in LASER_FAMILIES)]
@@ -313,6 +386,8 @@ class LasersConfig:
                 ok = False
             if not ok:
                 errs.append(f"lasers.brightness.{n} must be a percent in 0..100 (got {v!r})")
+        if not errs:  # the map is checked against a valid laser set
+            errs += self._channel_problems()
         return errs
 
 
@@ -594,6 +669,13 @@ _KEY_DOCS = {
         'A laser\'s level in percent of its family\'s level, e.g. { vertical_2 = 85 }. Lasers left out\n'
         "get 100. Use it to even out lasers of different strength; 0 switches a laser off."
     ),
+    "lasers.channels": (
+        'Which Pico channel lights each laser, when the wires are not where the names put them: "v" (GP2,\n'
+        'pin 4), "h" (GP3, pin 5), "v2" (GP0, pin 1), "h2" (GP1, pin 2). E.g. two laser modules turned a\n'
+        'quarter in their bores: { vertical_2 = "h", horizontal = "v2" }. A laser left out keeps the channel its\n'
+        "name gives (the first of a family on v / h, the second on v2 / h2); no channel twice. Only with\n"
+        "own_channels = true. Empty: every laser on the channel its name gives."
+    ),
     "camera.index": "OpenCV index of the stereo camera.",
     "camera.backend": (
         '"auto" (Windows: Media Foundation then DirectShow; Linux: V4L2), "dshow", "msmf", "v4l2" or "any".\n'
@@ -802,7 +884,7 @@ def _comment(lines: list[str], text: str | None) -> None:
 #: dict fields written as one inline table (``brightness = { vertical_2 = 85.0 }``) and replaced as
 #: a whole when a file sets them; other dict fields (``emitters.profiles``) are tables of their own
 #: whose keys a file adds to the defaults
-INLINE_TABLES = {"lasers.brightness"}
+INLINE_TABLES = {"lasers.brightness", "lasers.channels"}
 
 
 def _emit_table(obj: Any, path: str, lines: list[str], comments: bool) -> None:

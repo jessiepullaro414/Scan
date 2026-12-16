@@ -531,7 +531,8 @@ def test_b5_a_frame_is_named_by_what_it_shows_and_the_wiring_is_told_once(tmp_pa
     told = [m for lv, m in notes if "wired" in m]
     assert told == ["The lasers are wired in another order than the settings say (switched on alone, the vertical "
                     "laser drew a horizontal line and the horizontal laser drew a vertical line). The laser step "
-                    "allows for it."], notes
+                    "allows for it. To light each laser by its own name, choose its wire under Settings › Line "
+                    "lasers › Wiring."], notes
     table = [r.getMessage() for r in caplog.records if "laser wiring" in r.getMessage()]
     assert len(table) == 1 and (  # BRIEF6 6: once a session (it was written at every stored view)"vertical -> horizontal -> horizontal, horizontal -> vertical -> vertical, "
                                 "vertical_2 -> vertical -> vertical_2, horizontal_2 -> horizontal -> horizontal_2") in table[0]

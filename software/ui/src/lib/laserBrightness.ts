@@ -23,6 +23,10 @@ export function laserSettingsOf(settings: Record<string, unknown> | null | undef
     for (const [k, v] of Object.entries(o.brightness as Record<string, unknown>)) if (typeof v === "number" && Number.isFinite(v)) b[k] = v;
     out.brightness = b;
   }
+  if (o.channels && typeof o.channels === "object" && !Array.isArray(o.channels)) {
+    const c = Object.entries(o.channels as Record<string, unknown>);
+    if (c.every(([, v]) => typeof v === "string")) out.channels = Object.fromEntries(c) as Record<string, string>;
+  }
   return out;
 }
 

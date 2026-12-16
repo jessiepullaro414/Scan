@@ -42,6 +42,7 @@ const SPECIAL: Record<string, string> = {
   max_waiting_mb: "Most memory waiting for the disk",
   max_waiting_seconds: "Most time waiting for the disk",
   own_channels: "Each laser has its own wire",
+  channels: "Wiring (which wire lights each laser)",
   lines: "Line lasers",
   export: "Files written",
   // the lasers and dots' uses (emitters.profiles), by the names of what they light

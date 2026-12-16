@@ -93,10 +93,11 @@ It is saved in the settings file as `[lasers] lines`.
 
 *Line lasers set to Four, with the brightness of each laser.*
 
-With two lasers in a family (the 4-laser build), two more settings appear:
+With two lasers in a family (the 4-laser build), more settings appear:
 
 - **Each laser has its own wire (firmware 1.2.0 or later)**: lets each laser have its own brightness, and lets the laser calibration light them one at a time. The default is on. Turn it off if each pair of lasers shares one wire. Saved as `[lasers] own_channels`.
 - **Brightness**: one slider per laser (**Vertical**, **Vertical 2**, **Horizontal**, **Horizontal 2**), in percent of its family's level. The family's level is the lasers and dots slider on the Device page, shown once the camera and the control board are connected. Turn down a laser whose line looks brighter than the others. The default is 100 %. When each pair shares one wire, there is one slider per pair (**Vertical lasers**, **Horizontal lasers**). Saved as `[lasers] brightness`.
+- **Wiring** (closed at first; only while each laser has its own wire): which wire of the control board lights each laser. You need it only if your lasers are wired differently from the build guide, for example when the Lasers step says **The two vertical lasers are wired the other way round from what their names say.** The calibration is right without it; with it, the brightness sliders and the self-test name the right laser. Picking a wire that another laser has swaps the two. It needs firmware 1.2.0 or later: with older firmware the app lights no laser and says so. If you also turned or swapped a laser, run the [Lasers step](setup.md#step-5-lasers) again before you scan. Saved as `[lasers] channels`.
 
 ## About
 

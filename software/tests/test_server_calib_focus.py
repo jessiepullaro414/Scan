@@ -770,7 +770,11 @@ def test_requests_and_presses_together_never_light_two_lasers_and_never_deadlock
     r.cal.cancel()
     assert lit_while_active and all(len(x) <= 1 for x in lit_while_active), [x for x in lit_while_active if len(x) > 1]
     # (the board's own commands are not checked here: a press between two steps lights the aim light, as it should)
-    assert not r.cal.active and all_off(r)
+    assert not r.cal.active
+    if r.st._aim is not None:  # a press after the last step ended lit the aim light, its answer (test_lasers_owned.py)
+        assert lit_lasers(r.emits()[-1])[0] == 4, r.emits()[-3:]
+        r.st._handle_trigger("long")  # which a long press switches off
+    assert all_off(r)
 
 
 def test_closing_the_app_during_the_step_switches_every_laser_off(rig_factory):

@@ -28,10 +28,12 @@ import type { LaserSettingsBody, Settings, ThinWalls } from "../api/types";
 import { Badge } from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
 import { EmptyState, Skeleton } from "../components/ui/Feedback";
-import { Segmented, Slider, Switch } from "../components/ui/Form";
+import { Segmented, Select, Slider, Switch } from "../components/ui/Form";
 import { Code, KeyValue, Page, PageHeader, Section } from "../components/ui/Layout";
 import { ADVANCED_TITLE, advancedSections, settingLabel } from "../lib/settingsWords";
 import { brightnessRows, laserSettingsOf } from "../lib/laserBrightness";
+import { WIRES, chooseWire, isWire, wiringRows } from "../lib/laserWiring";
+import { Disclosure } from "./setup/common";
 import { FOUR_LASERS, TWO_LASERS, laserChoice, laserColor, laserLabel, type LaserChoice } from "../lib/laserSet";
 import { useConnection } from "../store/connection";
 import { configPathOf } from "../store/setup";
@@ -372,6 +374,7 @@ function LaserBrightness({ settings, onSaved }: { settings: Settings; onSaved: (
   const rows = brightnessRows(lasers ? { ...lasers, brightness: local } : null);
   if (!lasers || !rows) return null;
   const own = lasers.own_channels !== false;
+  const wiring = wiringRows(lasers);
 
   const send = async (body: LaserSettingsBody) => {
     setSaving(true);
@@ -432,6 +435,46 @@ function LaserBrightness({ settings, onSaved }: { settings: Settings; onSaved: (
       </div>
       {!own ? (
         <div className="text-xs text-subtle">Each pair of lasers shares one wire, so both lasers of a pair get the same brightness.</div>
+      ) : null}
+      {wiring ? (
+        <Disclosure title="Wiring" size="sm">
+          <div className="mb-2 text-xs text-subtle">
+            Which wire of the control board lights each laser. Wires 1 and 2 are the first vertical and horizontal lasers' wires
+            (pins 4 and 5), wires 3 and 4 the second ones' (pins 1 and 2), as in the build guide. If a laser draws the other kind
+            of line after you turned it in its holder, pick its wire here instead of swapping wires in the grip. Picking a wire
+            that another laser has swaps the two.
+          </div>
+          <div className="space-y-2" aria-label="Laser wiring">
+            {wiring.map((r) => (
+              <div key={r.name} className="flex items-center justify-between gap-3">
+                <label htmlFor={`laser-wire-${r.name}`} className="flex items-center gap-1.5 text-sm text-fg">
+                  <span className="h-2 w-2 rounded-full" style={{ background: laserColor(r.name, lasers.lines) }} aria-hidden />
+                  {r.label}
+                </label>
+                <Select
+                  id={`laser-wire-${r.name}`}
+                  className="w-44"
+                  value={r.wire}
+                  disabled={saving}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    if (isWire(v) && v !== r.wire) void send({ channels: chooseWire(lasers, r.name, v) });
+                  }}
+                >
+                  {WIRES.map((w) => (
+                    <option key={w.value} value={w.value}>
+                      {w.label}
+                    </option>
+                  ))}
+                </Select>
+              </div>
+            ))}
+          </div>
+          <div className="mt-2 text-xs text-subtle">
+            If you also turned or swapped a laser, the saved laser calibration no longer fits: run the Lasers step again before you
+            scan.
+          </div>
+        </Disclosure>
       ) : null}
       {error ? (
         <div className="text-xs text-danger" role="alert">

@@ -550,6 +550,8 @@ export type CalibResult = {
   report_url: string;
   /** lasers only: one row per configured laser (missing from an older server). */
   planes?: CalibPlaneRow[];
+  /** information, not advice (e.g. two lasers of a direction lit from each other's wire); absent when none. */
+  notes?: string[];
 };
 
 export type CalibPlaneRow = {
@@ -739,10 +741,13 @@ export type ThinWalls = "auto" | "on" | "off";
 export type ProcessSettingsBody = { thin_walls?: ThinWalls; stress_check?: boolean };
 /** `[lasers]`, any of: `lines`, the build's line lasers, e.g. ["vertical", "horizontal", "vertical_2", "horizontal_2"];
  * `own_channels`, each laser on its own Pico channel (firmware 1.2.0+); `brightness`, the whole map of laser name ->
- * percent of its family's level (a laser left out gets 100). */
-export type LaserSettingsBody = { lines?: string[]; own_channels?: boolean; brightness?: Record<string, number> };
-/** `lasers` of `Settings`; `own_channels` and `brightness` are missing from an older server. */
-export type LaserSettings = { lines: string[]; own_channels?: boolean; brightness?: Record<string, number> };
+ * percent of its family's level (a laser left out gets 100); `channels`, the whole map of laser name -> the control
+ * board's wire that lights it ("v", "h", "v2", "h2"; a laser left out keeps the wire its name gives; {}: every laser on
+ * the wire its name gives; only with `own_channels`). */
+export type LaserSettingsBody = { lines?: string[]; own_channels?: boolean; brightness?: Record<string, number>; channels?: Record<string, string> };
+/** `lasers` of `Settings`; `own_channels` and `brightness` are missing from an older server; `channels` is missing
+ * while every laser is on the wire its name gives. */
+export type LaserSettings = { lines: string[]; own_channels?: boolean; brightness?: Record<string, number>; channels?: Record<string, string> };
 export type OpenFolderReply = { opened: boolean; dir: string };
 export type CaptureReply = { view: CalibView; session: CalibSession };
 export type SaveReply = { session: CalibSession; setup: SetupState };

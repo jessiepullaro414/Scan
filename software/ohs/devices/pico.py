@@ -61,6 +61,11 @@ a time for the laser calibration). While the second lasers would follow the firs
 three-level ``EMIT`` goes out, exactly as before, so a 2-laser build and older firmware see no
 change. Firmware before 1.2.0 cannot set the second lasers on their own: their scales are then
 ignored (with one warning) and ``only`` raises :class:`PicoError`.
+``laser_families`` says whose level drives each channel (``[lasers] channels``, a laser on another
+wire than its name gives: ``LasersConfig.channel_families``): (V, H, V2, H2), 0 the vertical
+level, 1 the horizontal one; (0, 1, 0, 1) by default, exactly as before. Firmware before 1.2.0
+cannot follow a wiring that drives a channel with the other family's level: any request that lights
+a laser then raises :class:`PicoError` and nothing is sent (all off, and the dots alone, still go out).
 
 The dots and the lasers in turn
 -------------------------------
@@ -77,7 +82,7 @@ app, the recorder and the settings do not use it yet.
 Deviations from ARCHITECTURE.md: none in the contract API. Extras are ``PicoParams.resync_s``,
 ``sync_samples``, ``timeout_s`` and ``drift_prior_ppm``; ``Pico.status()``,
 ``device_to_host()``, the switching in turn (above), and the ``hello``, ``connected``, ``emitters``, ``channels``, ``laser_scales``,
-``per_laser``, ``imu_scales``,
+``laser_families``, ``lit_only``, ``per_laser``, ``imu_scales``,
 ``clock_model``, ``temperature_c`` and ``stats`` properties; ``PicoError``; ``read_events()``
 also returns ``temperature`` events. The firmware already sends unwrapped
 64-bit ``t_us`` values (see firmware/main.py), so the host does not unwrap them.
@@ -120,6 +125,18 @@ _STAT_KEYS = ("lines", "imu", "imu_gaps", "imu_dropped", "imu_unscaled", "events
 
 class PicoError(RuntimeError):
     """The firmware answered a command with an ``E ...`` error line."""
+
+
+class WiringFirmwareError(PicoError):
+    """Nothing was sent: the settings choose each laser's wire (``laser_wired``), and the firmware
+    (before 1.2.0) drives each pair of lasers together, so it would light other wires than the chosen
+    ones. ``version``: the firmware's."""
+
+    def __init__(self, version: str) -> None:
+        super().__init__(f"firmware {version or '?'} drives each pair of lasers together, so it cannot follow the "
+                         "laser wiring in the settings; update it to 1.2.0 or later (firmware/main.py), or clear the "
+                         "wiring")
+        self.version = version or "?"
 
 
 _IDLE_POLL_S = 0.002  # the reader's look at ``in_waiting`` while nothing has come
@@ -311,6 +328,8 @@ def _drain(dq: collections.deque) -> list:
 #: The firmware's laser channels, in ``EMIT`` order after the dots: (first vertical, first
 #: horizontal, second vertical, second horizontal) are "v", "h", "v2", "h2".
 LASER_CHANNELS = ("v", "h", "v2", "h2")
+#: whose level drives each laser channel by default: (V, H, V2, H2), 0 the vertical lasers', 1 the horizontal lasers'
+NAMED_FAMILIES = (0, 1, 0, 1)
 PER_LASER_FIRMWARE = (1, 2, 0)  # the first firmware with a channel per laser
 ALT_FIRMWARE = (1, 3, 0)  # the first firmware that switches the dots and the lasers in turn
 
@@ -364,6 +383,9 @@ class Pico:
         self._laser_scales = (1.0, 1.0, 1.0, 1.0)
         if laser_scales is not None:
             self.laser_scales = laser_scales
+        self._laser_families: tuple[int, int, int, int] = NAMED_FAMILIES
+        self._laser_wired = False  # the settings choose each laser's wire ([lasers] channels)
+        self._only: tuple[str, ...] | None = None  # the channels the last confirmed EMIT was limited to
         self._transport = transport
         self._owns_transport = transport is None
         self._port_name: str | None = None if transport is None else "<injected>"
@@ -444,6 +466,7 @@ class Pico:
         _drain(self._evt_q)
         self._scales, self._imu_rate, self._levels, self._error = None, 0, (0, 0, 0), None
         self._channels = (0, 0, 0, 0, 0)
+        self._only = None
         self._off_requested = False
         self._alt = None
         self._temp_c = None
@@ -609,6 +632,35 @@ class Pico:
         self._laser_scales = s  # type: ignore[assignment]
 
     @property
+    def laser_families(self) -> tuple[int, int, int, int]:
+        """Whose level drives each laser channel (V, H, V2, H2): 0 the vertical lasers', 1 the
+        horizontal lasers' (module docstring, "A channel per laser")."""
+        return self._laser_families
+
+    @laser_families.setter
+    def laser_families(self, families) -> None:
+        f = tuple(families)
+        if len(f) != 4 or not all(isinstance(x, int) and not isinstance(x, bool) and x in (0, 1) for x in f):
+            raise ValueError(f"laser_families must be four of 0 (vertical) or 1 (horizontal), got {families!r}")
+        self._laser_families = f  # type: ignore[assignment]
+
+    @property
+    def laser_wired(self) -> bool:
+        """Do the settings choose each laser's wire (``[lasers] channels``)? Then firmware before 1.2.0,
+        which drives each pair of lasers together, is refused every request that lights a laser
+        (:class:`WiringFirmwareError`): its pairs would light other wires than the chosen ones."""
+        return self._laser_wired
+
+    @laser_wired.setter
+    def laser_wired(self, wired) -> None:
+        self._laser_wired = bool(wired)
+
+    @property
+    def lit_only(self) -> tuple[str, ...] | None:
+        """The channels the last confirmed :meth:`set_emitters` was limited to (``only``), or None: no limit."""
+        return self._only
+
+    @property
     def imu_scales(self) -> tuple[float, float] | None:
         """(rad/s per LSB, m/s^2 per LSB) from the last ``OK IMU`` reply."""
         return self._scales
@@ -655,10 +707,12 @@ class Pico:
         """Set the emitter levels in percent (clamped to 0..100, rounded to integers): the vertical
         lasers, the horizontal lasers and the dots. Each laser gets its family's level times its
         ``laser_scales`` share; ``only`` (channel names of :data:`LASER_CHANNELS`) lights just those
-        lasers, the others off (module docstring, "A channel per laser")."""
+        lasers, the others off (module docstring, "A channel per laser"). Each channel takes the level of
+        the family ``laser_families`` gives it."""
         fam = (_pct(vertical), _pct(horizontal), _pct(dots))
         sv, sh, sv2, sh2 = self._laser_scales
-        ch = [fam[0] * sv, fam[1] * sh, fam[2], fam[0] * sv2, fam[1] * sh2]
+        fv, fh, fv2, fh2 = families = self._laser_families
+        ch = [fam[fv] * sv, fam[fh] * sh, fam[2], fam[fv2] * sv2, fam[fh2] * sh2]
         if only is not None:
             keep = set(only)
             unknown = keep - set(LASER_CHANNELS)
@@ -669,6 +723,11 @@ class Pico:
                     ch[i] = 0.0
         req = tuple(_pct(x) for x in ch)
         own = req[3] != req[0] or req[4] != req[1]
+        if ((self._laser_wired or families != NAMED_FAMILIES) and not self.per_laser
+                and any(req[i] for i in (0, 1, 3, 4))):
+            # any chosen wiring: the pairs would light other wires than the chosen ones (a wire left unused, or one
+            # at the other kind of laser's level), so nothing that lights a laser is sent
+            raise WiringFirmwareError(str(self.hello.get("version") or ""))
         if own and not self.per_laser:
             if only is not None:
                 raise PicoError(f"firmware {self.hello.get('version') or '?'} drives each pair of lasers together; "
@@ -700,7 +759,13 @@ class Pico:
             if got != req:
                 log.warning("firmware set emitters to %s (requested %s)", got, req)
             self._channels = got  # type: ignore[assignment]
-            self._levels = fam if got == req else got[:3]  # type: ignore[assignment]
+            if got == req:
+                self._levels = fam
+            else:  # as the board took them: each family's level from the first channel it drives
+                pos = (0, 1, 3, 4)
+                self._levels = tuple(got[pos[families.index(k)]] if k in families else got[k]  # type: ignore[assignment]
+                                     for k in (0, 1)) + (got[2],)
+            self._only = None if only is None else tuple(only)
             self._off_requested = False
 
     def all_off(self) -> None:
@@ -1026,6 +1091,7 @@ class Pico:
             msg = line[2:]
             if msg.startswith("emitters-off"):
                 self._levels, self._channels = (0, 0, 0), (0, 0, 0, 0, 0)
+                self._only = None
                 self._alt = None  # the firmware stops the switching in turn with them
                 self._stop_reason = msg[len("emitters-off"):].strip() or None
                 self._stats["emitters_off"] += 1  # after the levels: a reader of the count sees them at 0

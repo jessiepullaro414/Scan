@@ -546,7 +546,18 @@ def _lasers(planes: dict, report: dict, view_ids: Sequence[int], truth: tuple | 
             verdict = f"The laser points scatter around the lines ({fit} median): the laser points would be inaccurate."
     r = _result("lasers", grade, headline, verdict, metrics, adv, per_view, truth)
     r["planes"] = _planes_list(names, planes, report)
+    notes = [_renamed_words(fam) for fam, f in (report.get("families") or {}).items() if (f or {}).get("renamed")]
+    if notes:  # information, not advice: the planes are right either way
+        r["notes"] = notes
     return r
+
+
+def _renamed_words(fam: str) -> str:
+    """One laser at a time found by geometry that the two lasers of ``fam`` are lit from each other's wire
+    (``ohs.calib.laser_planes._name_by_geometry``): said once, in the result, as information."""
+    return (f"The two {fam} lasers are wired the other way round from what their names say. The calibration allows "
+            "for it. To make the brightness sliders and the self-test name the right one, choose their wires under "
+            "Settings › Line lasers › Wiring.")
 
 
 def _family_of(name: str) -> str | None:

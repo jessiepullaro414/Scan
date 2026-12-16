@@ -135,15 +135,22 @@ def make_camera(cfg: Any, replay: str | Path | None = None) -> Any:
 
 
 def make_pico(cfg: Any) -> Pico:
-    """Session Pico client (not opened yet), with each laser's brightness (``[lasers]``)."""
+    """Session Pico client (not opened yet), with each laser's brightness and wire (``[lasers]``)."""
     return with_laser_scales(Pico(cfg.pico), cfg)
 
 
 def with_laser_scales(pico: Any, cfg: Any) -> Any:
-    """``pico`` with each laser's brightness share from ``[lasers]`` (a client without
-    ``laser_scales``, e.g. a stand-in, is returned as it is)."""
+    """``pico`` with each laser's brightness share and the wiring (whose level drives each channel,
+    ``[lasers] channels``) from ``[lasers]`` (a client without ``laser_scales``, e.g. a stand-in, is
+    returned as it is). Every board client the app makes comes through here (a reconnect too)."""
     if hasattr(pico, "laser_scales") and getattr(cfg, "lasers", None) is not None:
         pico.laser_scales = cfg.lasers.channel_scales()
+        families = getattr(cfg.lasers, "channel_families", None)
+        if hasattr(pico, "laser_families") and callable(families):
+            pico.laser_families = families()
+        wired = getattr(cfg.lasers, "wired", None)
+        if hasattr(pico, "laser_wired") and callable(wired):
+            pico.laser_wired = wired()
     return pico
 
 

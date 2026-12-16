@@ -141,6 +141,7 @@ class LaserSettingsBody(BaseModel):
     lines: Optional[List[str]] = Field(None, max_length=16)
     own_channels: Optional[bool] = None
     brightness: Optional[Dict[str, float]] = Field(None, max_length=16)
+    channels: Optional[Dict[str, str]] = Field(None, max_length=16)  # laser name -> "v" | "h" | "v2" | "h2"
 
 
 class PrintablesBody(BaseModel):
@@ -1340,7 +1341,7 @@ def create_app(config: Any = None, *, projects_dir: Any = None, static_dir: Any 
 
     @app.post("/api/settings/lasers")
     def settings_lasers(body: LaserSettingsBody) -> JSONResponse:
-        return _json(st.set_laser_settings(body.lines, body.own_channels, body.brightness))
+        return _json(st.set_laser_settings(body.lines, body.own_channels, body.brightness, body.channels))
 
     @app.get("/api/setup/printables")
     def printables_state() -> JSONResponse:

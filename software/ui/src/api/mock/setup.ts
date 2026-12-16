@@ -370,14 +370,14 @@ export class MockSetup {
     return this.host.settings;
   }
 
-  /** Any of `lasers.lines`, `own_channels` and `brightness`, checked as the engine's config checks them. Planes
+  /** Any of `lasers.lines`, `own_channels`, `brightness` and `channels`, checked as the engine's config checks them. Planes
    * already calibrated are kept. The brightness alone may change during a scan, like the emitter sliders. */
   private setLasers(body: Record<string, unknown>) {
     const cur = (this.host.settings.lasers ?? {}) as { lines?: string[]; own_channels?: boolean; brightness?: Record<string, number> };
     const curLines = cur.lines ?? ["vertical", "horizontal"];
     const curBright = cur.brightness ?? {};
-    if (body.lines === undefined && body.own_channels === undefined && body.brightness === undefined)
-      throw new HttpError(422, "nothing to change", "Send lines, own_channels or brightness.");
+    if (body.lines === undefined && body.own_channels === undefined && body.brightness === undefined && body.channels === undefined)
+      throw new HttpError(422, "nothing to change", "Send lines, own_channels, brightness or channels.");
     const lines = body.lines === undefined ? curLines : body.lines;
     if (!Array.isArray(lines) || !lines.every((x) => typeof x === "string"))
       throw new HttpError(422, "lines must be a list of laser names", 'Send for example {"lines": ["vertical", "horizontal"]}.');
@@ -403,14 +403,30 @@ export class MockSetup {
     if (unknown.length) throw new HttpError(422, `lasers.brightness: ${JSON.stringify(unknown.sort())} are not in lasers.lines`, bHint);
     for (const [k, v] of Object.entries(bright))
       if (!Number.isFinite(v) || v < 0 || v > 100) throw new HttpError(422, `lasers.brightness.${k} must be a percent in 0..100 (got ${String(v)})`, bHint);
-    const wiring = body.lines !== undefined || body.own_channels !== undefined;
+    // which wire lights each laser: dropped with the lasers that are gone, and all of it when the pairs share wires
+    const curWires = ((cur as { channels?: Record<string, string> }).channels ?? {}) as Record<string, string>;
+    const givenWires = body.channels;
+    if (givenWires !== undefined && (givenWires === null || typeof givenWires !== "object" || Array.isArray(givenWires)))
+      throw new HttpError(422, "channels must be a table of laser name -> wire", 'Send for example {"channels": {"vertical_2": "h", "horizontal": "v2"}}.');
+    const wires: Record<string, string> = {};
+    if (own || givenWires !== undefined)
+      for (const [k, v] of Object.entries((givenWires as Record<string, unknown> | undefined) ?? curWires))
+        if (givenWires !== undefined || lines.includes(k)) wires[k] = String(v);
+    const wHint = "Pick a different wire (1 to 4) for each laser.";
+    if (Object.keys(wires).length && !own) throw new HttpError(422, "Wires per laser need each laser on its own wire.", wHint);
+    if (Object.keys(wires).some((k) => !lines.includes(k))) throw new HttpError(422, "A wire is given for a laser that is not in the list of line lasers.", wHint);
+    if (Object.values(wires).some((v) => !["v", "h", "v2", "h2"].includes(v))) throw new HttpError(422, "A laser's wire must be wire 1, 2, 3 or 4.", wHint);
+    if (new Set(Object.values(wires)).size !== Object.values(wires).length) throw new HttpError(422, "Two lasers are on the same wire.", wHint);
+    const wiring = body.lines !== undefined || body.own_channels !== undefined || givenWires !== undefined;
     const what = wiring ? "the line lasers" : "the laser brightness";
     if (wiring && this.host.scanning()) throw new HttpError(409, "A scan is running", `Stop the scan before changing ${what}.`);
     if (this.calibrating()) throw new HttpError(409, "A calibration is running", `Finish or cancel it before changing ${what}.`);
     const linesChanged = lines.join() !== curLines.join();
     const ownChanged = own !== (cur.own_channels ?? true);
-    this.host.settings.lasers = { lines: [...lines], own_channels: own, brightness: bright };
-    if (linesChanged) {
+    const wiresChanged = JSON.stringify(wires) !== JSON.stringify(curWires);
+    this.host.settings.lasers = { lines: [...lines], own_channels: own, brightness: bright, ...(Object.keys(wires).length ? { channels: wires } : {}) };
+    if (wiresChanged && !linesChanged && !ownChanged) this.host.log("info", "Laser wiring saved: each laser lights from the wire you chose");
+    else if (linesChanged) {
       const missing = this.state().calibration.lasers_missing ?? [];
       this.host.log("info", `Line lasers saved: ${lines.length} lasers${missing.length && this.hasStereo() ? "; calibrate the lasers (setup step 5) for the new ones" : ""}`);
     } else if (ownChanged) this.host.log("info", `Laser wiring saved: ${own ? "each laser has its own wire" : "each pair of lasers shares one wire"}`);

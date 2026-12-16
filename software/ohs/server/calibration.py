@@ -216,21 +216,29 @@ def _lit_points(d: Any, name: str) -> int:
     return int(d.margin.get(guide._family(name), 0))
 
 
-def _channel_order(names: Any) -> list[str]:
+def _channel_order(names: Any, of: Callable[[str], Any] | None = None) -> list[str]:
     """The configured lasers (their channels) in the board's channel order (v, h, v2, h2), the same in
-    every view and session: a laser's name only picks its channel here (``LasersConfig.channel_of``, the
-    rule the control board is driven by), what it draws is seen."""
+    every view and session: a laser's name only picks its channel here (``of``: ``LasersConfig.channel_of``
+    of the settings, the rule the control board is driven by; default: the channel each name gives), what
+    it draws is seen. With a wiring that puts a family's lasers on its channels in another order than they
+    are listed (``[lasers] channels``), that family's lasers keep their listed order in their places, so
+    that the first line of a family seen is named as the first laser of that family (``_given_names``)."""
     from ohs.app.config import LasersConfig
     from ohs.devices.pico import LASER_CHANNELS
 
     names = list(names)
-    of = LasersConfig(lines=names).channel_of
+    of = of or LasersConfig(lines=names).channel_of
 
     def rank(n: str) -> int:
         ch = of(n)
         return LASER_CHANNELS.index(ch) if ch in LASER_CHANNELS else len(LASER_CHANNELS)
 
-    return sorted(names, key=rank)
+    out = sorted(names, key=rank)
+    for members in guide.families(names).values():
+        slots = [i for i, n in enumerate(out) if n in members]
+        for i, n in zip(slots, members):
+            out[i] = n
+    return out
 
 
 def _family_points(d: Any) -> dict[str, int]:
@@ -277,7 +285,33 @@ def _wiring_notice(drew: list) -> str | None:
     if not odd:
         return None
     return (f"The lasers are wired in another order than the settings say (switched on alone, {_drew_words(odd)}). "
-            "The laser step allows for it.")
+            "The laser step allows for it. To light each laser by its own name, choose its wire under "
+            "Settings › Line lasers › Wiring.")
+
+
+_LINE_WORD = {"vertical": "an upright", "horizontal": "a level"}
+
+
+def _chip(name: str) -> str:
+    """A laser's name as the app's chips and Settings show it: "Vertical", "Vertical 2"."""
+    fam = guide._family(name)
+    rest = name[len(fam) + 1:].replace("_", " ")
+    return fam.capitalize() + (f" {rest}" if rest else "")
+
+
+def _turned_notice(drew: list) -> str | None:
+    """Plain words for the lasers that, lit alone, drew a line of the other direction than their names say
+    (``drew`` = [(laser lit, family seen)]), or None when none did: a laser turned in its holder, or on another
+    wire than the settings say."""
+    odd = [(n, fam) for n, fam in drew if guide._family(n) != fam]
+    if not odd:
+        return None
+    lit = " and ".join(f"“{_chip(n)}”" for n, _ in odd)
+    if len(odd) == 1:
+        return (f"The laser lit for {lit} draws {_LINE_WORD.get(odd[0][1], 'another')} line. Turn that laser a quarter "
+                "turn in its holder, or choose another wire for it under Settings › Line lasers › Wiring.")
+    return (f"The lasers lit for {lit} draw lines of the other direction. Turn those lasers a quarter turn in their "
+            "holders, or choose other wires for them under Settings › Line lasers › Wiring.")
 
 def _burst_moved() -> ApiError:
     # hand-held: mostly the scanner still arriving at the spot right after "steady" (BRIEF6)
@@ -532,7 +566,8 @@ class CalibrationSession:
                  on_view: Callable[[int | None, str], None] | None = None, budget: dict | None = None,
                  set_levels: Callable[[dict], bool] | None = None, ceiling: dict | None = None,
                  board_levels: Callable[[], dict | None] | None = None,
-                 set_exposure: Callable[[float], bool] | None = None, exposure: float | None = None) -> None:
+                 set_exposure: Callable[[float], bool] | None = None, exposure: float | None = None,
+                 channel_of: Callable[[str], Any] | None = None) -> None:
         if kind not in KINDS:
             raise ValueError(f"unknown calibration kind {kind!r}")
         from ohs.app.live import LatestSlot
@@ -616,6 +651,8 @@ class CalibrationSession:
         self._next_lit = BURST_INDEX0
         self._t_burst_notice: float | None = None  # when a refused automatic capture was last told
         self._wiring_told = False  # the notice that the lasers are wired in another order was given
+        self._turned_told = False  # the notice that a laser drew the other direction (a refused view) was given
+        self._channel_of = channel_of  # the settings' laser -> channel ([lasers] channels); None: by the names
         self._wiring_logged: str | None = None  # the channel table last written to the log
         # channel -> family each channel drew in the first stored view: the same in every view of the session
         self._wiring: dict[str, str] | None = None
@@ -1083,7 +1120,7 @@ class CalibrationSession:
     def _begin_burst(self, frame: Any, d: guide.Detection, auto: bool) -> dict:
         """Start lighting the lasers one at a time for a view of ``frame`` (module docstring)."""
         now = _clock()
-        burst = {"frame": frame, "d": d, "auto": auto, "names": _channel_order(self.lines), "i": 0, "got": [],
+        burst = {"frame": frame, "d": d, "auto": auto, "names": _channel_order(self.lines, self._channel_of), "i": 0, "got": [],
                  "after": _NOT_YET, "done": threading.Event(), "result": None, "prev": d, "why": None,
                  "t0": now, "t_switch": now, "deadline": now + BURST_DEADLINE_S, "looked": 0, "seen": [],
                  "phase": "dark", "drew": []}
@@ -1226,6 +1263,7 @@ class CalibrationSession:
         given = _given_names(self.lines, burst["drew"])
         if given is None:
             burst["why"] = "misfit"
+            safe_call("telling a laser that drew the other direction", lambda: self._tell_turned(burst["drew"]))
             self._end_burst(burst, _burst_misfit(self.lines, burst["drew"]))
             return
         burst["got"].append((given[-1], frame))
@@ -1269,6 +1307,15 @@ class CalibrationSession:
             if self._burst is burst:
                 self._burst = None
         burst["done"].set()
+
+    def _tell_turned(self, drew: list) -> None:
+        """A view refused because the lines do not fit the settings: when a laser lit alone drew a line of the other
+        direction than its name says, a notice in plain words (:func:`_turned_notice`), once a session."""
+        text = _turned_notice(drew)
+        if text is None or self._turned_told:
+            return
+        self._turned_told = True
+        self._notify("warn", text)
 
     def _tell_wiring(self, burst: dict) -> None:
         """A view stored: when a channel drew another family than its name says, one INFO line with the
@@ -1980,8 +2027,14 @@ class CalibrationManager:
                 light, why_not = self._one_at_a_time(kind, source, cam, tuple(lines), current)
                 if why_not:
                     warn = why_not
+                channel_of = None  # the burst's order on the board's wires ([lasers] channels); the simulator: by names
                 if light is not None:
                     meta["one_at_a_time"] = True
+                    lasers_cfg = getattr(st.cfg, "lasers", None)
+                    if source != "sim" and lasers_cfg is not None:
+                        channel_of = lasers_cfg.channel_of
+                        if getattr(lasers_cfg, "channels", None):  # the wiring in the recording, only when one is set
+                            meta["laser_channels"] = {n: channel_of(n) for n in lines}
                 from ohs.app.live import recorder_budget
 
                 s = CalibrationSession(
@@ -1996,7 +2049,8 @@ class CalibrationManager:
                                       getattr(dev, "view_listener", lambda: None)),
                     budget=recorder_budget(st.cfg), set_levels=set_levels, ceiling=ceiling,
                     board_levels=board_levels,
-                    set_exposure=dev.set_camera_exposure if exposure is not None else None, exposure=exposure)
+                    set_exposure=dev.set_camera_exposure if exposure is not None else None, exposure=exposure,
+                    channel_of=channel_of)
                 box["s"] = s
                 s.start()
                 self._emitters_on(s)
