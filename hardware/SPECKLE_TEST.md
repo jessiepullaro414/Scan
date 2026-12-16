@@ -42,7 +42,8 @@ holder out too.
 - The 12 mm 650 nm dot laser.
 - A diffuser: one layer of **Scotch Magic tape** (the frosted kind), or a 10 × 10 mm square of the
   white diffusion film from the LED kit.
-- One M2 screw for the pinch (any length from 4 to 6 mm). The cartridge reuses the LED cartridge's
+- One M2 screw for the pinch: M2 × 4 to 6 for the cartridge, M2 × 6 to 8 for the nose (its wall
+  is about 5 mm thick). The cartridge reuses the LED cartridge's
   four M2 × 8 screws and the lens holder's two screws.
 
 ## Fitting the cartridge
