@@ -210,6 +210,7 @@ import numpy as np
 
 from ohs.compute import launches
 from ohs.compute.launches import GpuResetError
+from ohs.hostmem import available_bytes
 
 __all__ = ["ConfidenceTsdf", "BRICK", "RECON_BACKENDS", "voxel_sigma", "mesh_sigma_terms", "bias_scale", "pixel_weights",
            "gap_guard_mask", "sigma_without_incidence", "GUARD_PX_1280", "SIGMA_GUARD_PX_1280", "GUARD_SEED", "BACK_VOXELS", "BACK_WEIGHT", "OPPOSITE_VOXELS",
@@ -257,6 +258,12 @@ CHUNK_BYTES = 64 << 20
 # The pool (module docstring, "Layout"; ENGINE_PLAN SR8): it grows by this share of itself until the bricks fit (by half:
 # 77,598 bricks get 104,976, not 131,072 as by doubling), and meshing takes the bricks in pieces of this many
 POOL_GROWTH = 0.5
+SPILL_SHARE = 0.125  # a pool at its card share moves at least this share of it to the computer's memory at once (X4r-14)
+# a move works in pieces of this many bricks (one launch of recon_copy_slots each, 8.4 M words: milliseconds), through a
+# stage of one channel of a piece (32 MiB, made at the first move, outside the card's share); the computer keeps this
+# much free beyond what the bricks in its memory need
+MOVE_PIECE_BRICKS = 16384
+HOST_MARGIN_BYTES = 2 << 30
 MESH_PIECE_BRICKS = 4096
 _CANARY = 0x5AC3E197  # the self-check's pattern (module docstring, "Short launches")
 _CANARY_WORDS = 4096
@@ -693,8 +700,25 @@ __kernel void recon_bricks(
         recon_ray_bricks(u0 + khi % step, v0 + khi / step, zhi, fx, fy, cx, cy, sk, r00, r01, r02, r10, r11, r12,
                          r20, r21, r22, t0, t1, t2, trunc, table, shift, out, count);
 }
+
+/* Copy n bricks (512 words each) from src to dst, every word as it is (X4r-14: a move to the computer's memory gathers
+   the bricks into a stage; the compaction moves bricks within a channel, whose two slot sets never overlap). A brick's
+   slot is its list's entry, or base + its number with seq. One work-item a word. */
+__kernel void recon_copy_slots(__global uint *dst, __global const uint *src, __global const int *dst_slot,
+                               __global const int *src_slot, const int dst_seq, const int src_seq, const int dst_base,
+                               const int src_base, const int n) {
+    const long g = (long)get_global_id(0);
+    const long b = g >> 9;
+    if (b >= n)
+        return;
+    const long l = g & 511;
+    const long d = dst_seq ? (long)dst_base + b : (long)dst_slot[b];
+    const long s = src_seq ? (long)src_base + b : (long)src_slot[b];
+    dst[(d << 9) + l] = src[(s << 9) + l];
+}
 """
 _I, _F = np.int32, np.float32
+_COPY_ARGS = [None, None, None, None, _I, _I, _I, _I, _I]
 _ARGS = ([None] * 12 + [_I] + [None, None] + [_I, _I, _I] + [None, None] + [_F] * 5 + [_F] * 12 + [_F] * 10
          + [None] * 3 + [_F] + [None] * 3 + [_I])
 _GAP_ROW_ARGS = [None, None, _I, _I, _I, _F, _F, None, _I]
@@ -722,6 +746,30 @@ def _chunks(nbytes: int, size: int | None = None) -> list[tuple[int, int, bool]]
     size = max(4, int(CHUNK_BYTES if size is None else size) // 4 * 4)
     out = [(o, min(size, nbytes - o), o + size >= nbytes) for o in range(0, nbytes, size)]
     return out or [(0, 0, True)]
+
+
+def copy_slots_numpy(dst: np.ndarray, src: np.ndarray, dst_slots: np.ndarray, src_slots: np.ndarray) -> None:
+    """What ``recon_copy_slots`` does, in numpy: the bricks (``NVOX`` words each) at ``src_slots`` of ``src`` to
+    ``dst_slots`` of ``dst``, every word as it is (``dst`` and ``src`` may be one array when the slot sets are apart)."""
+    d, s = dst.reshape(-1, NVOX), src.reshape(-1, NVOX)
+    d[np.asarray(dst_slots, dtype=np.int64)] = s[np.asarray(src_slots, dtype=np.int64)]
+
+
+def card_share_bricks(mem_mb: float, max_alloc_mb: float, n_channels: int, initial: int) -> int:
+    """The pool's share of a graphics card (bricks): each channel's buffer must fit one allocation, and half the
+    memory is kept free (the limit before X4r-14, unchanged; a move's stage is made outside it, at the first move)."""
+    by_alloc = int(max_alloc_mb * 2 ** 20 // (NVOX * 4))
+    by_mem = int(mem_mb * 2 ** 20 * 0.5 // (NVOX * 4 * n_channels))
+    return max(int(initial), min(by_alloc, by_mem))
+
+
+def move_commands(n_out: int, n_moved: int, n_channels: int) -> int:
+    """The commands one move queues on the graphics card (X4r-14): per piece of ``MOVE_PIECE_BRICKS`` bricks going to
+    the computer's memory its slot list and, per channel, a gather and the stage's read; per piece of the ``n_moved``
+    bricks the compaction moves both slot lists and a launch a channel; then the freed slots' fill per channel."""
+    po, pm = -(-n_out // MOVE_PIECE_BRICKS), -(-n_moved // MOVE_PIECE_BRICKS)
+    reads = sum(len(_chunks(min(MOVE_PIECE_BRICKS, n_out - p * MOVE_PIECE_BRICKS) * NVOX * 4)) for p in range(po))
+    return po + n_channels * (po + reads) + pm * (2 + n_channels) + n_channels * len(_chunks(n_out * NVOX * 4))
 
 
 _OOM_CODES = ("MEM_OBJECT_ALLOCATION_FAILURE", "OUT_OF_RESOURCES", "OUT_OF_HOST_MEMORY")
@@ -923,8 +971,14 @@ class ConfidenceTsdf:
         surface (mm), ``None`` (the default): no second mean, no extra channels; and the shares
         ``(from, full)`` between which a voxel's value goes from the first mean to the second.
     initial_bricks, max_bricks:
-        Pool size at the start, and its limit (bricks beyond it are dropped, with a warning in the log, and
-        counted: :meth:`capacity_status`).
+        Pool size at the start, and the limit of the whole model (bricks beyond it are dropped, with a warning in the
+        log, and counted: :meth:`capacity_status`). ``None`` (the default): 2^20 bricks.
+    resident_bricks:
+        The most bricks the pool holds at once (X4r-14). When it holds that many, the bricks the longest untouched
+        go to the computer's memory, exactly as they are, and come back when a frame reaches them again: the model
+        and its mesh are the same as with room for all, and nothing is left out. ``None`` (the default): on the
+        graphics card half its memory (what the pool's limit was before), on the CPU ``max_bricks`` (the pool is in
+        the computer's memory already). Never more than ``max_bricks``.
     block_search:
         The brick search also takes each block's nearest and farthest valid pixel (module docstring, "The block
         search"); ``None`` (the default): ``BLOCK_SEARCH`` (off: the samples alone, as before). True: on (to
@@ -943,7 +997,7 @@ class ConfidenceTsdf:
                  opposite_shares: tuple[float, float] = (OPPOSITE_FROM, OPPOSITE_FULL),
                  sigma_guard_mm: float | None = None, sigma_guard_px: float | None = None,
                  sigma_guard_angle: bool = True, block_search: bool | None = None,
-                 footprint: bool | None = None) -> None:
+                 footprint: bool | None = None, resident_bricks: int | None = None) -> None:
         self.block_search = bool(BLOCK_SEARCH if block_search is None else block_search)
         self.footprint = bool(FOOTPRINT if footprint is None else footprint)
         self.voxel_mm, self.trunc_mm = float(voxel_mm), float(trunc_mm)
@@ -987,14 +1041,16 @@ class ConfidenceTsdf:
                 self._init_gpu(dev)
             elif backend == "gpu":
                 raise RuntimeError("ConfidenceTsdf backend \"gpu\" but no GPU is available (see ohs.compute)")
+        card = None
+        if self.dev is not None:
+            card = card_share_bricks(self.dev.mem_mb, self.dev.max_alloc_mb, len(self._channels) + 1, self._initial)
         if max_bricks is None:
-            if self.dev is not None:  # each channel buffer must fit one allocation; keep half the memory free
-                by_alloc = int(self.dev.max_alloc_mb * 2 ** 20 // (NVOX * 4))
-                by_mem = int(self.dev.mem_mb * 2 ** 20 * 0.5 // (NVOX * 4 * (len(self._channels) + 1)))
-                max_bricks = max(self._initial, min(by_alloc, by_mem))
-            else:
-                max_bricks = 1 << 20
+            max_bricks = 1 << 20
         self.max_bricks = int(max_bricks)
+        if resident_bricks is None:
+            resident_bricks = card if card is not None else self.max_bricks
+        # the pool's own limit: the rest of a larger model waits in the computer's memory (X4r-14)
+        self.resident_max = max(1, min(int(resident_bricks), self.max_bricks))
         L = np.stack(np.meshgrid(np.arange(BRICK), np.arange(BRICK), np.arange(BRICK), indexing="ij"), axis=-1)
         self._local = L[..., ::-1].reshape(NVOX, 3).astype(np.int64)  # (x, y, z) of voxel l = z * 64 + y * 8 + x
         self._allowed: np.ndarray | None = None  # limit_bricks: the encoded bricks it may fuse into (None: all)
@@ -1047,6 +1103,11 @@ class ConfidenceTsdf:
         lim = int(self._kern.get_work_group_info(cl.kernel_work_group_info.WORK_GROUP_SIZE, dev.device))
         self._wg = max(1, min(128, lim, int(dev.device.max_work_group_size)))
         self._bkern = cl.Kernel(prg, "recon_bricks")
+        self._ckern = cl.Kernel(prg, "recon_copy_slots")
+        self._ckern.set_scalar_arg_dtypes(_COPY_ARGS)
+        ck = int(self._ckern.get_work_group_info(cl.kernel_work_group_info.WORK_GROUP_SIZE, dev.device))
+        self._cwg = max(1, min(self._wg, ck))  # the copy kernel's own limit too
+        self._stage: Any = None  # a move's buffers (_stage_buffers), made at the first move
         self._bkern.set_scalar_arg_dtypes(_BRICK_ARGS)
         self._gkern = (cl.Kernel(prg, "recon_gap_row"), cl.Kernel(prg, "recon_gap_dist"))
         self._gkern[0].set_scalar_arg_dtypes(_GAP_ROW_ARGS)
@@ -1111,8 +1172,24 @@ class ConfidenceTsdf:
         self._n_refused_calls = 0
         self._first_refused_call: int | None = None
         self._grow_failed = False  # a growth found no memory: the pool stays as it is until the next reset
+        # the bricks waiting in the computer's memory (resident_bricks; X4r-14): the table (_host_resize) and its
+        # index; per slot the integration that last reached it; _host_full: a move found no memory (until the reset)
+        self._clear_host()
+        self._host_full = False
+        self._last = np.zeros(0, dtype=np.int64)
+        self._n_spills = 0
+        self._n_back = 0
         self._release_storage()
         self._alloc(self._initial)
+
+    def _clear_host(self) -> None:
+        """Forget the bricks in the computer's memory and let their table go."""
+        self._htab: dict[str, np.ndarray] = {}
+        self._hkeys = np.zeros((0, 3), dtype=np.int32)
+        self._hcap = 0
+        self._hfree = np.zeros(0, dtype=np.int64)
+        self._h_enc = np.zeros(0, dtype=np.int64)
+        self._h_row = np.zeros(0, dtype=np.int64)
 
     def _release_storage(self) -> None:
         if self.dev is not None:
@@ -1180,20 +1257,20 @@ class ConfidenceTsdf:
         of those that have a slot (all, unless the pool is at ``max_bricks``). The index is a sorted
         array of encoded keys with their slots (``searchsorted``, no Python loop)."""
         enc = _encode(keys)
-        se, ss = self._enc_sorted, self._slot_sorted
-        slots = np.full(len(enc), -1, dtype=np.int64)
-        if len(se) and len(enc):
-            pos = np.minimum(np.searchsorted(se, enc), len(se) - 1)
-            hit = se[pos] == enc
-            slots[hit] = ss[pos[hit]]
+        slots = self._lookup(enc)
         new = np.flatnonzero(slots < 0)
+        n_back = 0
+        if len(new) and len(self._h_enc):  # those waiting in memory come first: they get their room before new ones
+            back = self._host_rows(enc[new])[0] >= 0
+            n_back = int(back.sum())
+            new = np.concatenate([new[back], new[~back]])
         if len(new):
             need = self.n_bricks + len(new)
-            if need > self.capacity and self.capacity < self.max_bricks and not self._grow_failed:
+            if need > self.capacity and self.capacity < self.resident_max and not self._grow_failed:
                 cap = self.capacity
                 while cap < need:
                     cap += max(1, int(cap * POOL_GROWTH))
-                cap = min(cap, self.max_bricks)
+                cap = min(cap, self.resident_max)
                 # the growth comes first and is all or nothing: the bricks, their keys and the index change only below
                 try:
                     self._alloc(cap)
@@ -1205,6 +1282,22 @@ class ConfidenceTsdf:
                     log.warning("confidence TSDF: no memory to grow the pool from %d to %d bricks (%s); it stays at %d",
                                 self.capacity, cap, e, self.capacity)
             room = self.capacity - self.n_bricks
+            if room < len(new) and self.capacity >= self.resident_max and self.resident_max < self.max_bricks \
+                    and not self._grow_failed and not self._host_full:
+                # the pool is at its share of the card: the coldest bricks go to the computer's memory (X4r-14)
+                try:
+                    self._spill(max(len(new) - room, int(self.resident_max * SPILL_SHARE)), enc)
+                except Exception as e:
+                    if not _is_out_of_memory(e, self.cl if self.dev is not None else None):
+                        raise
+                    # no memory for them (the budget, or an allocation failed): nothing moved, none will move until
+                    # the next reset, and what needs the room is refused below, said as a pool without memory
+                    self._host_full = True
+                    log.warning("confidence TSDF: no memory to move bricks off the card (%s)", e)
+                slots = self._lookup(enc)  # those that stay may have moved
+                room = self.capacity - self.n_bricks
+            # the whole model's limit: what waits in memory counts, what comes back from there is in it already
+            room = min(room, n_back + max(0, self.max_bricks - self.n_bricks - len(self._h_enc)))
             if room < len(new):
                 if not self._warned_full:
                     log.warning("confidence TSDF: the pool is full (%d bricks, %.0f MB); new surface is not fused",
@@ -1216,6 +1309,7 @@ class ConfidenceTsdf:
                 if self._first_refused_call is None:
                     self._first_refused_call = self.n_integrated
                 new = new[:room]
+            se, ss = self._enc_sorted, self._slot_sorted
             s0 = self.n_bricks
             fresh = np.arange(s0, s0 + len(new), dtype=np.int64)
             slots[new] = fresh
@@ -1226,8 +1320,271 @@ class ConfidenceTsdf:
             at = np.searchsorted(se, ne[order])
             self._enc_sorted = np.insert(se, at, ne[order])
             self._slot_sorted = np.insert(ss, at, fresh[order])
+            nb = min(n_back, len(new))
+            if nb:  # back from the computer's memory, as they were (the fresh slots hold zeros: a new brick's start)
+                self._write_slots(fresh[:nb], self._host_take(ne[:nb]))
+                self._n_back += nb
         keep = slots >= 0
+        if self.resident_max < self.max_bricks:  # the coldest go first when the pool is at its share (_spill)
+            if len(self._last) < self.capacity:
+                self._last = np.concatenate([self._last, np.zeros(self.capacity - len(self._last), dtype=np.int64)])
+            self._last[slots[keep]] = self.n_integrated
         return slots[keep].astype(np.int32), np.asarray(keys)[keep].astype(np.int32)
+
+    def _lookup(self, enc: np.ndarray) -> np.ndarray:
+        """Pool slots of encoded bricks ``enc`` (-1: not in the pool)."""
+        se, ss = self._enc_sorted, self._slot_sorted
+        slots = np.full(len(enc), -1, dtype=np.int64)
+        if len(se) and len(enc):
+            pos = np.minimum(np.searchsorted(se, enc), len(se) - 1)
+            hit = se[pos] == enc
+            slots[hit] = ss[pos[hit]]
+        return slots
+
+    # ------------------------------------------------------------------ the bricks in the computer's memory (X4r-14)
+    # One table: per channel an array of rows (bricks), with the free rows listed. A move fills free rows (the table
+    # grows by half when there are too few: within the budget, :meth:`_host_reserve`); a brick that comes back frees
+    # its row, and a table less than half full is rebuilt smaller. ``_h_enc`` (sorted) and ``_h_row`` index the rows
+    # in use.
+    def _host_rows(self, enc: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """``(position in the index, row)`` of encoded bricks ``enc`` among those waiting in memory (-1: not there)."""
+        he = self._h_enc
+        at = np.full(len(enc), -1, dtype=np.int64)
+        row = np.full(len(enc), -1, dtype=np.int64)
+        if len(he) and len(enc):
+            pos = np.minimum(np.searchsorted(he, enc), len(he) - 1)
+            hit = he[pos] == enc
+            at[hit], row[hit] = pos[hit], self._h_row[pos[hit]]
+        return at, row
+
+    def _row_bytes(self) -> int:
+        """What one row of the table holds: every channel of a brick, and its key."""
+        return NVOX * 4 * (len(self._channels) + 1) + 12
+
+    def host_bytes_held(self) -> int:
+        """What the table of the bricks in the computer's memory holds (bytes), free rows included."""
+        return int(sum(a.nbytes for a in self._htab.values()) + self._hkeys.nbytes)
+
+    def _host_resize(self, cap: int) -> None:
+        """Make the table ``cap`` rows. Growing keeps every row where it is, one channel at a time (a failure part way
+        leaves some channels larger, which nothing reads beyond the old size); shrinking (``cap`` >= the rows in use)
+        packs the rows in use to the start, made whole before anything changes (a failure leaves the table as it
+        was)."""
+        old = self._hcap
+        dt = {c: (np.uint32 if c == "luv" else np.float32) for c in (*self._channels, "luv")}
+        if cap >= old:
+            for c in dt:
+                a = np.empty((cap, NVOX), dtype=dt[c])
+                if old:
+                    a[:old] = self._htab[c][:old]
+                self._htab[c] = a
+            k = np.zeros((cap, 3), dtype=np.int32)
+            k[:old] = self._hkeys[:old]
+            self._hkeys = k
+            self._hfree = np.concatenate([self._hfree, np.arange(old, cap, dtype=np.int64)])
+            self._hcap = cap
+            return
+        live = len(self._h_row)
+        if cap < live:
+            raise ValueError(f"the table cannot hold {live} rows in {cap}")
+        rows = np.sort(self._h_row)  # packed in their old order
+        tab = {}
+        for c in dt:
+            a = np.empty((cap, NVOX), dtype=dt[c])
+            np.take(self._htab[c], rows, axis=0, out=a[:live])
+            tab[c] = a
+        new_row = np.empty(old, dtype=np.int64)
+        new_row[rows] = np.arange(live, dtype=np.int64)
+        k = np.zeros((cap, 3), dtype=np.int32)
+        k[:live] = self._hkeys[rows]
+        self._htab, self._hkeys = tab, k
+        self._h_row = new_row[self._h_row]
+        self._hfree = np.arange(live, cap, dtype=np.int64)
+        self._hcap = cap
+
+    def _host_reserve(self, m: int) -> np.ndarray:
+        """``m`` free rows of the table (ascending), growing it when there are too few. The growth is checked
+        against the computer's free memory first (:func:`ohs.hostmem.available_bytes`): it must leave
+        ``HOST_MARGIN_BYTES``, one more move and the grid that meshing makes of the whole model free, or
+        :class:`MemoryError` is raised with nothing changed."""
+        if len(self._hfree) < m:
+            live = len(self._h_row)
+            cap = max(self._hcap, int(np.ceil(1.5 * (live + m))))
+            free = available_bytes()
+            if free is not None:
+                total = self.n_bricks + live
+                need = ((cap - self._hcap) * self._row_bytes() + HOST_MARGIN_BYTES + m * self._row_bytes()
+                        + total * (12 + 20 * NVOX))
+                if free < need:
+                    raise MemoryError(f"{free / 2 ** 30:.1f} GB free, {need / 2 ** 30:.1f} GB needed to move "
+                                      f"{m} bricks to the computer's memory")
+            self._host_resize(cap)
+        rows = self._hfree[:m].copy()
+        self._hfree = self._hfree[m:]
+        return rows
+
+    def _host_take(self, enc: np.ndarray) -> dict[str, np.ndarray]:
+        """The channels ``{c: (len(enc), NVOX)}`` of bricks ``enc`` (all waiting in memory), which leave it: their rows
+        are freed and they leave the index by the positions found (a table less than half full is rebuilt smaller)."""
+        at, row = self._host_rows(enc)
+        out = {c: self._htab[c][row] for c in (*self._channels, "luv")}
+        keep = np.ones(len(self._h_enc), dtype=bool)
+        keep[at] = False
+        self._h_enc, self._h_row = self._h_enc[keep], self._h_row[keep]
+        self._hfree = np.sort(np.concatenate([self._hfree, row]))
+        live = len(self._h_row)
+        if live < self._hcap // 2:
+            try:
+                self._host_resize(int(np.ceil(1.5 * live)))
+            except MemoryError:  # no room to rebuild it now: it stays as it is
+                pass
+        return out
+
+    def _spill(self, k: int, protect: np.ndarray) -> None:
+        """Move the ``k`` bricks of the pool the longest untouched (by integrations; the oldest slot first on a tie) to
+        the computer's memory, none of ``protect`` (encoded: the frame's own), and close the gaps with the last slots'
+        bricks, so that the pool keeps its bricks in slots ``0 .. n_bricks``; the freed slots are zeroed as a new
+        pool's. Exact: the bricks' bytes are copied as they are, and :meth:`_host_take` gives them back. The rows are
+        had first (:meth:`_host_reserve`): without them :class:`MemoryError` is raised with nothing changed."""
+        n = self.n_bricks
+        enc_r = _encode(self._keys[:n])
+        cand = np.flatnonzero(~np.isin(enc_r, protect))
+        if len(cand) == 0 or k <= 0:
+            return
+        out = np.sort(cand[np.argsort(self._last[:n][cand], kind="stable")[:k]])
+        m = len(out)
+        rows = self._host_reserve(m)
+        try:
+            self._wait()  # the last frame's fusion is done before its bricks are read
+            self._copy_out(out, rows)
+        except BaseException:
+            self._hfree = np.sort(np.concatenate([self._hfree, rows]))  # the rows were not used
+            raise
+        self._hkeys[rows] = self._keys[out]
+        he = np.concatenate([self._h_enc, enc_r[out]])
+        hr = np.concatenate([self._h_row, rows])
+        o = np.argsort(he, kind="stable")
+        self._h_enc, self._h_row = he[o], hr[o]
+        # the gaps below the new end take the bricks that stay above it
+        top = n - m
+        holes = out[out < top]
+        stay = np.setdiff1d(np.arange(top, n, dtype=np.int64), out, assume_unique=True)
+        if len(holes):
+            self._move_slots(stay, holes)
+            self._keys[holes] = self._keys[stay]
+            self._last[holes] = self._last[stay]
+        self._zero_slots(top, n)
+        self.n_bricks = top
+        e = _encode(self._keys[:top])
+        o = np.argsort(e, kind="stable")
+        self._enc_sorted, self._slot_sorted = e[o], o.astype(np.int64)
+        if self._n_spills == 0:
+            log.warning("confidence TSDF: the mesh model is larger than its share of the graphics card (%d bricks); the "
+                        "bricks the longest untouched now wait in the computer's memory and come back when the scan "
+                        "reaches them again (nothing is left out)", self.resident_max)
+        self._n_spills += 1
+        log.info("confidence TSDF: %d bricks moved to the computer's memory (%d there now; the card holds %d)",
+                 m, len(self._h_enc), top)
+
+    def _stage_buffers(self) -> tuple[Any, Any, Any]:
+        """The graphics card's buffers of a move: ``(stage, slot list a, slot list b)``, the stage one channel of
+        ``MOVE_PIECE_BRICKS`` bricks. Made at the first move, outside the card's share (so that a scan that fits is
+        what it was), and filled once so that the memory is taken here; when it cannot be had the error is raised
+        with nothing made (:meth:`_spill` gives its rows back: a move without memory)."""
+        if self._stage is None:
+            cl, ctx, mf, q = self.cl, self.dev.ctx, self.cl.mem_flags, self.queue
+            made: list = []
+            try:
+                for size in (MOVE_PIECE_BRICKS * NVOX * 4, MOVE_PIECE_BRICKS * 4, MOVE_PIECE_BRICKS * 4):
+                    made.append(cl.Buffer(ctx, mf.READ_WRITE, size=size))
+                    launches.note("mesh_model.pool_fill", cl.enqueue_fill_buffer(q, made[-1], np.uint32(0), 0, size),
+                                  size // 4)
+                q.finish()
+            except BaseException:
+                for bb in made:
+                    bb.release()
+                raise
+            self._stage = tuple(made)
+        return self._stage
+
+    def _launch_copy(self, dst: Any, src: Any, dsl: Any, ssl: Any, dseq: int, sseq: int, dbase: int, sbase: int,
+                     n: int) -> None:
+        """One ``recon_copy_slots`` launch: ``n`` bricks (at most ``MOVE_PIECE_BRICKS``: a short launch)."""
+        wg = self._cwg
+        gs = (n * NVOX + wg - 1) // wg * wg
+        launches.launch(self.queue, self._ckern, "mesh_model.move", (gs,), (wg,), dst, src, dsl, ssl,
+                        int(dseq), int(sseq), int(dbase), int(sbase), int(n))
+
+    def _copy_out(self, slots: np.ndarray, rows: np.ndarray) -> None:
+        """Copy the bricks at pool ``slots`` into table ``rows``. On the graphics card in pieces of
+        ``MOVE_PIECE_BRICKS``: the piece's slot list up, then per channel one gather into the stage and one read."""
+        if self.dev is None:
+            for c in (*self._channels, "luv"):
+                self._htab[c][rows] = self._bufs[c].reshape(-1, NVOX)[slots]
+            return
+        stage, sa, _ = self._stage_buffers()
+        q = self.queue
+        for p0 in range(0, len(slots), MOVE_PIECE_BRICKS):
+            ps = np.ascontiguousarray(slots[p0:p0 + MOVE_PIECE_BRICKS], dtype=np.int32)
+            pr = rows[p0:p0 + MOVE_PIECE_BRICKS]
+            self.cl.enqueue_copy(q, sa, ps, is_blocking=True)
+            for c in (*self._channels, "luv"):
+                self._launch_copy(stage, self._bufs[c], sa, sa, 1, 0, 0, 0, len(ps))
+                tmp = np.empty((len(ps), NVOX), dtype=np.uint32 if c == "luv" else np.float32)
+                for o, sz, _ in _chunks(len(ps) * NVOX * 4):
+                    launches.note("mesh_model.spill", self.cl.enqueue_copy(
+                        q, tmp.reshape(-1)[o // 4:(o + sz) // 4], stage, src_offset=o, is_blocking=True), sz // 4)
+                self._htab[c][pr] = tmp
+
+    def _write_slots(self, slots: np.ndarray, ch: dict[str, np.ndarray]) -> None:
+        """Put the bricks ``ch`` (:meth:`_host_take`) at pool ``slots``: consecutive (fresh slots), so one copy a
+        channel (in chunks) on the graphics card."""
+        assert len(slots) == 0 or int(slots[-1]) - int(slots[0]) == len(slots) - 1, "fresh slots are consecutive"
+        for c in (*self._channels, "luv"):
+            buf, a = self._bufs[c], np.ascontiguousarray(ch[c]).reshape(-1)
+            if self.dev is None:
+                buf.reshape(-1, NVOX)[slots] = a.reshape(-1, NVOX)
+                continue
+            s = int(slots[0]) if len(slots) else 0
+            for o, sz, _ in _chunks(len(slots) * NVOX * 4):
+                launches.note("mesh_model.unspill", self.cl.enqueue_copy(
+                    self.queue, buf, a[o // 4:(o + sz) // 4], dst_offset=s * NVOX * 4 + o, is_blocking=False), sz // 4)
+            self.queue.finish()  # the channel's copies (``a`` is held until they are done)
+
+    def _move_slots(self, src: np.ndarray, dst: np.ndarray) -> None:
+        """Copy the bricks at pool slots ``src`` to slots ``dst`` (the two sets apart). On the graphics card in pieces
+        of ``MOVE_PIECE_BRICKS``: both slot lists up, then one ``recon_copy_slots`` launch a channel."""
+        if len(np.intersect1d(src, dst)):
+            raise ValueError("a compaction's slots overlap")
+        if self.dev is None:
+            for c in (*self._channels, "luv"):
+                copy_slots_numpy(self._bufs[c], self._bufs[c], dst, src)
+            return
+        _, sa, sb = self._stage_buffers()
+        q = self.queue
+        for p0 in range(0, len(src), MOVE_PIECE_BRICKS):
+            ps = np.ascontiguousarray(src[p0:p0 + MOVE_PIECE_BRICKS], dtype=np.int32)
+            pd = np.ascontiguousarray(dst[p0:p0 + MOVE_PIECE_BRICKS], dtype=np.int32)
+            self.cl.enqueue_copy(q, sa, ps, is_blocking=True)
+            self.cl.enqueue_copy(q, sb, pd, is_blocking=True)
+            for c in (*self._channels, "luv"):
+                self._launch_copy(self._bufs[c], self._bufs[c], sb, sa, 0, 0, 0, 0, len(ps))
+        q.finish()
+
+    def _zero_slots(self, s0: int, s1: int) -> None:
+        """Zero pool slots ``s0 .. s1`` in every channel (as a new pool's)."""
+        if s1 <= s0:
+            return
+        for c in (*self._channels, "luv"):
+            buf = self._bufs[c]
+            if self.dev is None:
+                buf[s0 * NVOX:s1 * NVOX] = 0
+                continue
+            for o, sz, _ in _chunks((s1 - s0) * NVOX * 4):
+                launches.note("mesh_model.pool_fill", self.cl.enqueue_fill_buffer(
+                    self.queue, buf, np.uint32(0), s0 * NVOX * 4 + o, sz), sz // 4)
+        if self.dev is not None:
+            self.queue.finish()
 
     @property
     def pool_full(self) -> bool:
@@ -1235,20 +1592,31 @@ class ConfidenceTsdf:
         return self._first_refused_call is not None
 
     def capacity_status(self) -> dict:
-        """The pool and what it refused since the last :meth:`reset` (ENGINE_PLAN R2-5): ``full`` (any surface refused),
-        ``bricks`` / ``mb`` (held now), ``max_bricks`` / ``max_mb`` (its limit: half the graphics card's memory, or
-        2^20 bricks on the CPU), ``bricks_refused`` (distinct bricks a frame reached that got no room: their surface
-        is missing), ``requests_refused`` (the same, counted per frame that asked), ``calls_refused`` (integrations
-        that lost surface), ``first_refused_call`` (0-based count of integrations before the first such one, or
-        None), ``voxel_mm``, and ``no_memory``: the pool could not grow for lack of memory (ENGINE_PLAN SR8; it then
-        stopped short of ``max_bricks``, and ``mb`` counts what it holds, which can be more than ``bricks`` need). A
-        brick is 8 voxels on a side."""
+        """The model's room and what it refused since the last :meth:`reset` (ENGINE_PLAN R2-5): ``full`` (any surface
+        refused), ``bricks`` / ``mb`` (the whole model now: on the graphics card and in the computer's memory; ``mb``
+        what both really hold), ``max_bricks`` / ``max_mb`` (the whole model's limit: 2^20 bricks unless given),
+        ``bricks_refused`` (distinct bricks a frame reached that got no room: their surface is missing),
+        ``requests_refused`` (the same, counted per frame that asked), ``calls_refused`` (integrations that lost
+        surface), ``first_refused_call`` (0-based count of integrations before the first such one, or None),
+        ``voxel_mm``, and ``no_memory``: the pool could not grow, or bricks could not move to the computer's memory, for
+        lack of memory (ENGINE_PLAN SR8, X4r-14; then ``mb`` can be more than ``bricks`` need). The two parts (X4r-14):
+        ``card_bricks`` / ``card_mb`` / ``card_max_bricks`` / ``card_max_mb`` (the pool on the graphics card, or in the
+        computer's memory on the CPU, and its limit: half the card's memory, as before), ``on_host`` /
+        ``host_mb`` (the bricks waiting in the computer's memory and what their table holds), ``spills`` (moves there)
+        and ``brought_back`` (bricks that came back). ``bricks`` = ``card_bricks`` + ``on_host``. A brick is 8 voxels
+        on a side."""
         per_brick_mb = NVOX * 4 * (len(self._channels) + 1) / 2 ** 20
-        return {"full": self.pool_full, "bricks": int(self.n_bricks), "mb": round(self.memory_mb, 1),
+        on_host = int(len(self._h_enc))
+        host_mb = self.host_bytes_held() / 2 ** 20
+        return {"full": self.pool_full, "bricks": int(self.n_bricks) + on_host, "mb": round(self.memory_mb + host_mb, 1),
                 "max_bricks": int(self.max_bricks), "max_mb": round(self.max_bricks * per_brick_mb, 1),
+                "card_bricks": int(self.n_bricks), "card_mb": round(self.memory_mb, 1),
+                "card_max_bricks": int(self.resident_max), "card_max_mb": round(self.resident_max * per_brick_mb, 1),
+                "on_host": on_host, "host_mb": round(host_mb, 1), "spills": int(self._n_spills),
+                "brought_back": int(self._n_back),
                 "bricks_refused": int(len(self._refused_enc)), "requests_refused": int(self._n_refused_requests),
                 "calls_refused": int(self._n_refused_calls), "first_refused_call": self._first_refused_call,
-                "voxel_mm": float(self.voxel_mm), "no_memory": bool(self._grow_failed)}
+                "voxel_mm": float(self.voxel_mm), "no_memory": bool(self._grow_failed or self._host_full)}
 
     def _frame_bricks(self, depth: np.ndarray, T_wc: np.ndarray) -> np.ndarray:
         """Brick coordinates (M,3) int64 that the frame's depth band reaches (module docstring)."""
@@ -1907,11 +2275,28 @@ class ConfidenceTsdf:
 
     # ------------------------------------------------------------------ results
     def download(self) -> tuple[np.ndarray, dict[str, np.ndarray]]:
-        """``(keys (M,3) int32, {channel: (M, 8, 8, 8)})`` of the allocated bricks, indexed ``[z, y, x]``."""
+        """``(keys (M,3) int32, {channel: (M, 8, 8, 8)})`` of the allocated bricks, indexed ``[z, y, x]``: those in the
+        pool, then those waiting in the computer's memory (X4r-14)."""
         n = self.n_bricks
         self._wait()  # the last frame's fusion
         self.self_check()  # a driver reset part way must not become a mesh
-        return self._keys[:n].copy(), self._download(0, n, (*self._channels, "luv"))
+        if not len(self._h_enc):
+            return self._keys[:n].copy(), self._download(0, n, (*self._channels, "luv"))
+        # with bricks in the computer's memory: each channel made once at its full size and filled in place (one
+        # channel of the pool's part at a time on the side), so that the model is never held twice
+        rows = self._host_live_rows()
+        keys = np.concatenate([self._keys[:n], self._hkeys[rows]])
+        ch = {}
+        for c in (*self._channels, "luv"):
+            a = np.empty((n + len(rows), NVOX), dtype=np.uint32 if c == "luv" else np.float32)
+            a[:n] = self._download(0, n, (c,))[c].reshape(n, NVOX)
+            np.take(self._htab[c], rows, axis=0, out=a[n:])
+            ch[c] = a.reshape(-1, BRICK, BRICK, BRICK)
+        return keys, ch
+
+    def _host_live_rows(self) -> np.ndarray:
+        """The table's rows in use, ascending: the order the bricks in the computer's memory are handed out in."""
+        return np.sort(self._h_row)
 
     def _download(self, b0: int, b1: int, channels: tuple[str, ...]) -> dict[str, np.ndarray]:
         """``{channel: (b1 - b0, 8, 8, 8)}`` of bricks ``b0 .. b1`` (host copies; the caller waited for the device)."""
@@ -1939,9 +2324,11 @@ class ConfidenceTsdf:
         n = self.n_bricks
         self._wait()  # the last frame's fusion
         self.self_check()  # a driver reset part way must not become a mesh
-        if n == 0:
+        # those waiting in the computer's memory come after the pool's, by row (X4r-14)
+        rows = self._host_live_rows()
+        if n == 0 and not len(rows):
             return None
-        keys = self._keys[:n].copy()
+        keys = np.concatenate([self._keys[:n], self._hkeys[rows]])
         vbg = o3d.t.geometry.VoxelBlockGrid(
             attr_names=("tsdf", "weight", "color"), attr_dtypes=(o3c.float32, o3c.float32, o3c.float32),
             attr_channels=((1), (1), (3)), voxel_size=self.voxel_mm, block_resolution=BRICK,
@@ -1953,9 +2340,15 @@ class ConfidenceTsdf:
         if self.opposite_mm is not None:
             need += _OPP_CHANNELS
         step = max(1, int(MESH_PIECE_BRICKS))
-        for b0 in range(0, n, step):
-            b1 = min(n, b0 + step)
-            ch = self._download(b0, b1, need)
+
+        def pieces():
+            for b0 in range(0, n, step):
+                yield b0, min(n, b0 + step), self._download(b0, min(n, b0 + step), need)
+            for r0 in range(0, len(rows), step):
+                r = rows[r0:r0 + step]
+                yield n + r0, n + r0 + len(r), {c: self._htab[c][r].reshape(-1, BRICK, BRICK, BRICK) for c in need}
+
+        for b0, b1, ch in pieces():
             sig = voxel_sigma(ch["wsum"], ch["m2"], ch["nobs"], ch["nlook"], ch["mxc"], ch["hnear"], ch["snh2"],
                               voxel_mm=self.voxel_mm)
             i = idx[b0:b1]
@@ -2053,6 +2446,11 @@ class ConfidenceTsdf:
         """Release the GPU buffers (the volume is unusable afterwards)."""
         self._wait()
         self._release_storage()
+        self._clear_host()  # and the bricks in the computer's memory
+        if getattr(self, "_stage", None) is not None:
+            for bb in self._stage:
+                bb.release()
+            self._stage = None
         if self.dev is not None and self._img_bufs is not None:
             for bb in self._img_bufs[1:]:
                 bb.release()

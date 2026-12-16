@@ -48,6 +48,8 @@ from typing import Any, Callable
 
 import numpy as np
 
+from ohs.hostmem import available_bytes  # moved there unchanged (X4r-14); the tests set it here
+
 __all__ = ["GridCopy", "MeshWorker", "copy_grid", "copyable", "extract_copy", "START_TIMEOUT_S", "MAX_COPY_BYTES"]
 
 log = logging.getLogger(__name__)
@@ -109,28 +111,6 @@ def copyable(model: Any) -> bool:
 def copy_bytes(n_blocks: int, res: int) -> int:
     """The size of a copy of ``n_blocks`` blocks: int32 keys, float32 tsdf and weight."""
     return int(n_blocks) * (12 + 2 * 4 * int(res) ** 3)
-
-
-def available_bytes() -> int | None:
-    """The computer's free memory (Windows), or None where it is not asked for."""
-    if os.name != "nt":
-        return None
-    import ctypes
-
-    class _Status(ctypes.Structure):
-        _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong), ("total_phys", ctypes.c_ulonglong),
-                    ("avail_phys", ctypes.c_ulonglong), ("total_page", ctypes.c_ulonglong),
-                    ("avail_page", ctypes.c_ulonglong), ("total_virtual", ctypes.c_ulonglong),
-                    ("avail_virtual", ctypes.c_ulonglong), ("avail_ext", ctypes.c_ulonglong)]
-
-    s = _Status()
-    s.length = ctypes.sizeof(_Status)
-    try:
-        if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(s)):
-            return None
-    except Exception:  # noqa: BLE001
-        return None
-    return int(s.avail_phys)
 
 
 def copy_grid(model: Any, on_skip: Callable[[str], None] | None = None) -> GridCopy | None:

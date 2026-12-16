@@ -10439,6 +10439,41 @@ The study below read one sheet (horizontal_2) as 1.44 degrees off its calibratio
 - Next: X4r-3 (horizontal_2's labelling) first; then the per-frame, per-line offset. What only the real scanner can show: with the scanner on a stand facing a flat plate, a still recording and one with light taps on the head (do the lines move in the picture: lasers loose in their holders?), and a slow pass over a flat plate.
 - Nothing in the code changed. Scripts and outputs: `D:\OpenHandScan-work\scratch\x4r\t2`.
 
+## A mesh model larger than its share of the graphics card (FEATURE_PLAN X4r-14, 2026-12-16)
+
+The mesh model takes at most half the graphics card's memory. The owner's 192 s scan (scan10, 5,062 posed frames, 1 mm)
+needs 172,127 blocks of 8 x 8 x 8 voxels at 32 KiB: on an 8 GB card, which holds 131,056, what was first seen late in the
+scan was left out, with a warning.
+
+**What fills it.** The mesh lies in about 12,500 of the blocks (7 %). Counted with the processor's noisier depth
+(238,571 blocks): 93 % have no mesh within a voxel, 75 % were only ever reached by pixels that the guards drop later.
+No rule that leaves blocks out was safe: 55 blocks of the mesh were reached by such pixels only, and giving back blocks
+seen once within 600 frames would have taken 193 blocks that hold mesh later.
+
+**What was built.** When the pool is at its share, the blocks untouched the longest (at least an eighth) move to the
+computer's memory bit for bit, and come back before a frame that reaches them is added. A model that fits never moves
+anything. The first version sent about 400,000 copy commands a move; a small copy kernel brought that to under 70.
+
+| Whole scan10, this PC's card | Room for all (187,088) | Share forced to 131,056 |
+|---|---|---|
+| Blocks at the end | 172,127 | 172,127 (124,434 on the card, 47,693 in memory, 2.5 GB) |
+| Left out | 0 | 0 |
+| Moves / blocks brought back | - | 4 / 17,835 |
+| Longest move | - | 0.99 s (3.2 s in all) |
+| Time | 723 s | 729 s |
+| Mesh | 746,012 points, 1,364,029 triangles | identical: points, triangles, normals |
+
+A slice of the scan (85 frames) with a share of 15,000: 21 moves, longest 0.17 s; all 16 channels and the mesh identical;
+the longest launch of the new kernel 1.1 ms. No driver timeout in any run.
+
+**Limits.** Before a move that needs more of the computer's memory, 2 GB must stay free beside what the move and the
+meshing need; otherwise new surface is left out as before, and the warning says that the computer had no memory left. By
+calculation a 16 GB PC with 6 GB free gets to about 163,000 blocks, fewer than this scan needs. Not run on a card that
+really has 8 GB.
+
+**Tests** (frozen copy, 23 files): graphics-card path 384 passed and 1 skipped, processor path 347 passed and 38 skipped
+(those need a card).
+
 ## Refine with lasers moves the surface only where the laser lines agree (FEATURE_PLAN X4r-11, 2026-12-16)
 
 On the owner's scan the laser lines of different moments lie about 0.5 mm apart at the same place, and the step pulled
