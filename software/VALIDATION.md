@@ -10511,6 +10511,54 @@ A scan made in the app is now written as `.pgm` frame files (the same pixels, no
 - The stored report digests of `tests/test_app_process_unchanged.py` were out of date since X4l (2026-12-14), which added an empty `steps` entry to the report's temperature part: the reports of the two code states differ in that key only, every result file is identical. The digests follow it. The test runs on the processor path only, which is how it was missed.
 - Not checked on the real scanner: the camera writing 123 MB a second to the drive for a whole scan without "Saving is behind".
 
+## The scanner held still against a wall: line motion, flatness, and two laser sheets that had moved (FEATURE_PLAN X4r, 2026-12-15)
+
+The owner propped the scanner still, about 275 mm from a flat concrete wall; 45 s were recorded (2700 frames, all four
+lines and the dot projector on). Measured by an agent on the processor path with the engine's own line extraction;
+600 consecutive frames for scatter, every 9th frame for drift, 100 frames for the dense depth.
+
+**1. With no hand motion a laser line does not move.**
+
+| line (measuring camera) | offset scatter | tilt scatter | centre ripple (handheld) | drift over 45 s |
+|---|---|---|---|---|
+| vertical (left) | 0.004 px (0.002 mm of depth) | 0.0006 deg | 0.047 px (0.070) | -0.03 px |
+| vertical_2 (right) | 0.009 px (0.007 mm) | 0.0003 deg | 0.046 px (0.054) | -0.14 px |
+| horizontal_2 (left) | 0.005 px (0.005 mm) | 0.0003 deg | 0.047 px (0.063) | +0.04 px |
+
+Handheld, on the scan of the same day, the same lines against the fused mesh scatter by 0.65 to 3.6 px and 0.13 to
+0.69 degrees per frame: 100 to 1000 times more. So the per-frame offset and tilt of a line in a handheld scan come
+with the motion (the pose, the timing of the line against the pose, exposure, blur), not from the laser's pointing or
+from the detection. Nothing periodic in the spectrum (no mains, no exposure beat, no mode hops). The ripple along a
+line is a fixed pattern (speckle and the wall's texture): its frame-to-frame part is ten times smaller. A crossing of
+two sheets repeats within 0.07 mm still, against 0.6 to 0.9 mm handheld.
+
+**2. The wall as a flatness target, dense stereo at 275 mm.** One frame against its own plane: 0.58 mm RMS (0.36 to
+0.92 mm over a 4 x 4 grid, worst at the left and in the corners). The same pixel over time: 0.21 mm (median). The mean
+of 100 frames: 0.50 mm RMS against a plane, 0.41 mm against a quadric; what remains is a saddle of 1.8 mm peak to
+valley over 266 x 206 mm. One pose cannot tell the wall from the stereo calibration; a saddle is a usual signature of
+the calibration, and the two upright laser lines agree with that shape within 0.3 and 0.7 mm. So 0.4 to 0.5 mm RMS is
+an upper bound on the stereo depth's systematic error at this distance, and it does not average away.
+
+**3. The cameras drift as they warm.** The right picture moves 0.14 to 0.16 px against the left over 45 s, and the
+stereo wall distance grows 0.17 mm with it. The recording is too short for the time constant.
+
+**4. Two laser sheets no longer matched the calibration.** The same calibration fitted the handheld scan recorded 11
+hours earlier (every sheet within 0.2 degrees and 0.45 mm). In this recording `horizontal_2` is 8 to 10 mm off at
+280 mm by four independent measures (its line in the picture 8.35 px and 1.1 degrees from where the sheet puts it, with
+0.05 px of scatter; its crossing with `vertical` missing by 8.27 mm), `vertical_2` is 1.2 mm off, `vertical` -0.24 mm.
+The lasers were handled between the two recordings. The engine's check against the other camera then refuses every
+point of `vertical_2` and 55 % of `horizontal_2`'s, and says nothing: the scan simply has fewer laser points.
+`horizontal_2`'s line is also bowed on the flat wall (2.8 px of sagitta; the upright lines are straight within
+0.1 px); whether that is the laser's fan or mixed up with the sheet error is not settled.
+
+**5. The motion sensor at rest.** Gyro noise 0.24 to 0.42 deg/s per sample (392 Hz), 0.002 to 0.006 degrees over one
+frame; the stored bias was off by 0.08 to 0.15 deg/s. Accelerometer noise about 1.4 mg.
+
+What follows (FEATURE_PLAN X4r): the app must say when a laser sheet has moved instead of silently dropping its
+points; a moved sheet needs the Lasers step again; the lasers want locking in their mounts after focusing; the gyro
+bias is better taken from a still second of each recording; the flatness check is to be repeated at two poses, one
+turned 90 degrees, after the lasers are recalibrated.
+
 ## A re-lock the tracker can stand behind (FEATURE_PLAN X4q-3, 2026-12-15)
 
 The owner's report: "it jumped ... that is a performance bug". On the real scan of 2026-12-15 (193 s, an intake
