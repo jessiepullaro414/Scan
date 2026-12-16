@@ -76,6 +76,7 @@ import { scanHealthOf } from "../../lib/calibHealth";
 import { MockReferences } from "./reference";
 import { importScanFile } from "./importing";
 import { MockTrash, nextScanName } from "./trash";
+import { MockAssist } from "./assist";
 import { MockProcess, mockStep } from "./process";
 import { MockPresets } from "./presets";
 import { cameraByIndex, MockSetup } from "./setup";
@@ -246,6 +247,8 @@ class MockBackend {
   private projects = new Map<string, Project>();
   /** U7: deleted projects and scans (trash.ts). */
   private trash = new MockTrash(this.projects);
+  /** docs/AI_PLAN.md: the assistant and the scan doctor (assist.ts). */
+  private assist = new MockAssist();
   private jobs = new Map<string, Job>();
   private jobMeta = new Map<string, JobMeta>();
   private setup: MockSetup;
@@ -462,6 +465,8 @@ class MockBackend {
         },
       });
     if (a === "settings" && is("GET", 1)) return json(200, SETTINGS);
+    const assist = this.assist.route(method, seg, body);
+    if (assist) return assist;
     // FEATURE_PLAN X5b: the table of materials is answered with the setting off too
     if (a === "stress" && b === "materials" && is("GET", 2)) return json(200, this.stress.materials());
 
@@ -620,6 +625,7 @@ class MockBackend {
           if (r) return r;
         }
         if (e === "fit" && is("POST", 5)) return json(200, this.studio.fit(p, s, body)); // M5 fitted shapes
+        if (e === "doctor" && seg.length === 5) return this.assist.doctor(method, `${p.id}/${s.id}`); // AI_PLAN 3.1
         // ENGINE_PLAN X16: the demo engine has no camera frames to read a wall's thickness from
         if (e === "wall" && is("GET", 5)) return json(200, { available: false, why: MOCK_WALL_WHY });
         if (e === "wall" && is("POST", 5)) throw new HttpError(422, `The wall-thickness reading is not offered for this scan. ${MOCK_WALL_WHY}`, "Measure the wall with calipers.");

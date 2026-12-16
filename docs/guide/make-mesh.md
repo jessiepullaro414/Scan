@@ -14,6 +14,7 @@ On this page:
 - [Presets and mesh detail](#presets-and-mesh-detail)
 - [If thin walls are found](#if-thin-walls-are-found)
 - [The mesh in numbers](#the-mesh-in-numbers)
+- [What happened in this scan?](#what-happened-in-this-scan)
 - [If tracking may have slid](#if-tracking-may-have-slid)
 - [Other notes after Make mesh](#other-notes-after-make-mesh)
 - [Without a graphics card](#without-a-graphics-card)
@@ -217,6 +218,17 @@ On the Edit mesh page the **Mesh** panel (on the right in a wide window, under t
 | **Volume** | Only for a watertight mesh. |
 
 The **History** panel under the edits lists the starting mesh and every edit since; see [editing.md](editing.md#undo-and-the-history).
+
+## What happened in this scan?
+
+Once a scan has a mesh, the panel **What happened in this scan?** on the Edit mesh page goes through the scan's report: tracking, the calibration, the lasers and the mesh.
+
+- **Without an assistant** (the default), click **Show the findings**. The app lists its own findings. Nothing is sent anywhere.
+- **With an assistant** chosen in [Settings](settings.md#assistant), the button says who will answer, for example **Ask Claude**. The answer has at most five points and, when there is one, a tip under **Next time**. The line under the button says what is sent and to whom.
+
+The app checks every number in the answer against the scan's report and leaves out a sentence whose numbers do not match; the line at the end says how many. The explanation itself is the model's own and can be wrong, so go by the report when they differ. What the assistant did not mention is listed under **Also found by the app**.
+
+The answer is kept with the scan until its mesh changes. **Ask again** (or **Read the findings again**) makes a new one.
 
 ## If tracking may have slid
 

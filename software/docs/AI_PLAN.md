@@ -1,6 +1,9 @@
 # OpenHandScan: AI plan
 
-Written 2026-12-15, at the owner's request. This is a proposal: nothing below is built. It covers two kinds of AI:
+Written 2026-12-15, at the owner's request. It covers two kinds of AI:
+
+**Status (2026-12-15).** Steps 1 and 2 of section 5 are built: the client and its settings (`ohs/assist/`), the scan doctor (`ohs/assist/doctor.py`), the routes (`ohs/server/assisting.py`), Settings → Assistant and the Process page's "What happened in this scan?" panel, with tests (`tests/test_assist.py`, `ui/src/lib/doctor.test.ts`). Measured with a real local model (Qwen 4 35B, 2-bit, llama.cpp on another PC of the network, 48 to 106 s an answer): four reports with one planted fault each had that fault named first, a healthy one was called healthy, and two real scans were explained correctly. Claude and ChatGPT have been tried with stand-ins only. Claude needs the `anthropic` package: `pip install "anthropic>=0.120.0"` in Studio's Python, or the `assist` extra; the packaged program offers Claude only when it was built with it. Claude's and OpenAI's addresses are fixed and no redirect is followed, so a key goes nowhere else. The rest of this plan is still a proposal.
+
 
 - **An assistant**: a language model (Claude, ChatGPT, or a local model) that explains, guides and suggests, in words.
 - **Learned vision**: image models that run on the scanner's computer, offline, inside the processing.
@@ -25,13 +28,13 @@ One setting, three kinds of provider, one interface in the code:
 
 | Provider | What the user sets | Good for | Cost and privacy |
 |---|---|---|---|
-| **Local** (Ollama, LM Studio, llama.cpp server) | The local address and a model name | Scan doctor, setup coach, asking for measurements | Free, offline; nothing leaves the PC |
+| **Local** (Ollama, LM Studio, llama.cpp server) | The local address and a model name | Scan doctor, setup coach, asking for measurements | Free, offline; nothing leaves the PC, or the local network when the model runs on another machine |
 | **Claude** (Anthropic API) | Their own API key | All of it; best at scan-to-CAD and reading images | Paid per use; the text sent leaves the PC |
 | **ChatGPT** (OpenAI API) | Their own API key | All of it | Paid per use; the text sent leaves the PC |
 
 - **One client.** Local runners and OpenAI speak the OpenAI-style chat interface; Claude has its own. A small `ohs/assist/` package gets one `chat(messages, tools)` call with two backends (OpenAI-style and Anthropic). Use plain HTTPS requests, so no provider SDK becomes a dependency; if an SDK is wanted later it stays optional, like every new dependency (RESEARCH_PLAN, "Compute rules").
 - **Keys.** The API key is stored with Windows' credential store (DPAPI), never in a project, a report, a log or a recording. Studio never shows it again after it's entered.
-- **What is sent.** Only text: the report's numbers, the findings, the user's question. Never a recording, a mesh or a camera picture, except in section 3.5, which asks each time.
+- **What is sent.** Only text: the report's measurements, findings and warnings (a warning can hold a scan's name), and later the user's question. The app names who receives it, beside the button. Never a recording, a mesh or a camera picture, except in section 3.5, which asks each time.
 - **Model names** are a setting, with a default per provider that the docs keep current.
 - **Offline is normal.** No network, no key, or a provider error: the assistant panel says so in one line and the rest of Studio carries on.
 

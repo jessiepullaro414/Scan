@@ -30,11 +30,12 @@ from pathlib import Path
 import pytest
 
 SERVER = Path(__file__).resolve().parents[1] / "ohs" / "server"
+ASSIST = SERVER.parent / "assist"  # its errors are shown as they are (``AssistError``)
 
 #: calls whose arguments are words for the user
 TEXT_CALLS = {"ApiError", "_bad", "_err", "notify", "_notify", "progress", "prog", "_set_chain", "_stage_end",
               "_report_lost", "failure_notice", "failed_result", "_idle_tracking", "none", "metric", "advice",
-              "_check", "_stop_scan_locked", "busy"}  # busy: the calibration's refusal (UX_PLAN R9)
+              "_check", "_stop_scan_locked", "busy", "AssistError"}  # busy: the calibration's refusal (UX_PLAN R9)
 #: keywords of any call that hold words for the user
 TEXT_KEYWORDS = {"message", "summary", "reason", "verdict", "detail", "hint", "text", "error", "note"}
 #: module constants that hold words for the user
@@ -167,8 +168,8 @@ PATH_SHOWN_ON_PURPOSE = {
 
 
 def test_every_text_of_the_server_follows_the_rule():
-    files = sorted(SERVER.glob("*.py"))
-    assert len(files) > 25
+    files = sorted(SERVER.glob("*.py")) + sorted(ASSIST.glob("*.py"))
+    assert len(files) > 25 and ASSIST / "client.py" in files
     found = [p for f in files for p in problems(f.read_text(encoding="utf-8"), f.name)
              if not any(p.startswith(f"{m}:") and f"({{{n}}})" in p for m, n in PATH_SHOWN_ON_PURPOSE)]
     assert not found, "texts for the user that break UX_PLAN U9:\n" + "\n".join(found)

@@ -8,6 +8,7 @@ On this page:
 - [Appearance](#appearance)
 - [After a scan](#after-a-scan)
 - [While scanning](#while-scanning)
+- [Assistant](#assistant)
 - [Making the mesh](#making-the-mesh)
 - [Line lasers](#line-lasers)
 - [About](#about)
@@ -22,7 +23,7 @@ On this page:
 
 **Settings** in the sidebar opens the page. A change is saved right away and used from the next scan or mesh on.
 
-The settings you change come first, in boxes: **Appearance**, **After a scan**, **While scanning**, **Making the mesh**, **Line lasers** and **About**. At the bottom, a closed box called **Advanced: what the settings file says** shows everything in the settings file, read only.
+The settings you change come first, in boxes: **Appearance**, **After a scan**, **While scanning**, **Assistant**, **Making the mesh**, **Line lasers** and **About**. At the bottom, a closed box called **Advanced: what the settings file says** shows everything in the settings file, read only.
 
 ![The Settings page with its boxes](images/settings-page.png)
 
@@ -41,6 +42,30 @@ Some settings are kept by the app window on this computer (theme, after a scan, 
 ## While scanning
 
 **Show the tracking numbers**: when on, the tracking badge and the Live panel on the Scan page show two numbers: how well each frame matched the model, and how far apart the surfaces were. It is for finding out why tracking is weak; the words say the same for everyday scans. The default is off. See [scanning.md](scanning.md#tracking).
+
+## Assistant
+
+The assistant explains a scan's report in plain words: what went well, what went wrong and what to do next time. It never changes a measurement, a scan or a mesh. It is **off** until you choose one, and nothing is sent while it is off. You ask it on the Edit mesh page: see [What happened in this scan?](make-mesh.md#what-happened-in-this-scan).
+
+**Assistant**: which one answers.
+
+- **Off** (the default): the app shows its own findings instead.
+- **A local model**: a model program such as Ollama or LM Studio, on this computer or on another one in your network. It is free, and with the model on this computer nothing leaves it.
+- **Claude** or **ChatGPT**: over the internet, paid per use with your own API key.
+
+To set it up:
+
+1. Choose the assistant.
+2. For a local model, enter its **Address** (empty uses Ollama on this computer) and the **Model** name your model program shows. For ChatGPT enter a model name; for Claude you can leave it empty.
+3. Click **Save**.
+4. For Claude or ChatGPT, paste your **API key** and click **Keep**. Windows protects the key on this computer, it is never shown again, and it goes only to the service it belongs to. **Remove** deletes it.
+5. Click **Test**. The app says which model answered and how long it took.
+
+**Longest wait, in seconds** is how long the app waits for an answer: 5 to 600, normally 300. A large local model can take a minute or two.
+
+**What is sent.** The line at the bottom of the box says what leaves this computer and who receives it: the measurements and warnings in the scan's report, and no pictures, recordings or meshes. A warning can contain a scan's name. When a local model on another computer is reached without encryption, the line says that too.
+
+**Claude** needs an extra part, the `anthropic` package. When it is missing, the box says so.
 
 ## Making the mesh
 
@@ -149,6 +174,7 @@ The full list of settings, with what each one does, is in [software/README.md](.
 | **Theme** | Settings, Appearance | Dark or light colours. | Dark |
 | **Make the mesh as soon as a scan stops** | Settings, After a scan | Makes the mesh after Stop, at the quality the scan's preset names (Standard when it names none). | On |
 | **Show the tracking numbers** | Settings, While scanning | Shows the match numbers beside the tracking state. | Off |
+| **Assistant** | Settings, Assistant | Who explains a scan's report: nobody, a local model, Claude or ChatGPT. | Off |
 | **Thin walls and edges** | Settings, Making the mesh | Keeps thin walls, ribs and edges from coming out too thick. Needs a graphics card. | Automatic |
 | **Line lasers** | Settings, Line lasers | Two or four line lasers. | Two (standard) |
 | **Stress check and lighter parts** | Settings, For 3D printing | Shows the viewer's stress check and "Make it lighter" for 3D printing. See [Stress check and lighter parts](stress-check.md). | Off |
@@ -205,6 +231,12 @@ Some of these are described on their own pages: [setup.md](setup.md), [scanning.
 | **In the demo, no folder opens** | You are in demo mode. | With the app on your computer, the folder opens in your file manager. |
 | **This computer: … Scans still work, with these limits:** | No graphics card is in use. | See [getting-started.md](getting-started.md#what-this-computer-can-do). |
 | **Custom** (greyed out) under Line lasers | The settings file lists its own lasers. | Pick **Two (standard)** or **Four** to replace the list, or leave it. |
+| **There is no API key for …** | Claude or ChatGPT is chosen, but no key is kept. | Paste the key in the Assistant box and click **Keep**. |
+| **No model is chosen.** | The assistant does not know which model to ask. | Enter the model's name in the Assistant box. |
+| **Studio could not reach …** | The model program or the service did not answer. | Local model: start the program and check the address. Claude or ChatGPT: check the internet connection. |
+| **… did not answer in time.** | The answer took longer than the longest wait. | Try again, or raise **Longest wait**. Claude or OpenAI may still finish the question and charge for it. |
+| **… did not accept the API key.** | The key is wrong or was withdrawn. | Enter it again in the Assistant box. |
+| **Claude needs an extra part, the anthropic package, which is not there.** | The package is not installed. | Read the line under it, or choose another assistant. |
 | **Meshing settings saved: the next mesh uses them.** | **Thin walls and edges** was saved. | Nothing. |
 | **Line lasers saved: N lasers.** (with **Calibrate the lasers (the Lasers step in Setup) for the new ones.**) | The line lasers were saved; some have no calibration yet. | Run the Lasers step in Setup. |
 | **Laser wiring saved: …** / **Laser brightness saved.** | The wiring switch or a brightness was saved. | Nothing. |

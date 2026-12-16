@@ -39,6 +39,7 @@ import { useUi } from "../store/ui";
 import { cn } from "../lib/util";
 import { OpenFolderButton, SaveLogButton } from "../components/FolderButtons";
 import { ComputerLine } from "../components/ComputerLine";
+import { AssistSection } from "../components/AssistSettings";
 
 const SECTION_ICON: Record<string, LucideIcon> = {
   general: FolderOpen,
@@ -511,6 +512,7 @@ export function SettingsPage() {
             onChange={setTrackingNumbers}
           />
         </Section>
+        <AssistSection />
         {settings ? (
           <>
             <MeshingSection settings={settings} onSaved={setSettings} />
