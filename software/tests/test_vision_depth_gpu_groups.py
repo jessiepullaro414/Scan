@@ -201,7 +201,9 @@ def test_owner_rig_runs_on_the_gpu_and_matches_the_cpu(gpu, monkeypatch, caplog)
     assert not any("continuing on the CPU" in r.getMessage() for r in caplog.records)
     limit = int(gpu.device.max_work_group_size)
     nv = _local_sizes(est._gpu)["sgm_vertical"][1]
-    assert 19 * nv <= limit and nv == min(16, limit // 19)
+    # a GPU can allow a built kernel fewer work-items than the device says (RTX 3070 Ti: 256 of 1024, 2026-12-16):
+    # then fewer lines are right, but never fewer than 256 work-items hold
+    assert min(16, min(limit, 256) // 19) <= nv <= min(16, limit // 19)
     c = DepthEstimator(K, OWNER_B, DepthParams(**{**params.__dict__, "backend": "cpu"})).disparity(left, right)
     ov = tvd.overlap_mask(d_true)
     both = ov & np.isfinite(g) & np.isfinite(c)
