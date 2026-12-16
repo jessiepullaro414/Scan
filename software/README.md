@@ -242,7 +242,7 @@ calibration, prints a report and updates `~/.ohs/calibration.json`. The previous
 | Step | Emitters | Capture | Guidance |
 |---|---|---|---|
 | `ohs calibrate stereo` | all off | SPACE or trigger per view | **15-25 views, 200-500 mm, tilts 20-45 deg, cover corners and edges** |
-| `ohs calibrate lasers` | lines on, dots off | SPACE or trigger per pose | **6-10 poses, 150-450 mm, +-30 deg tilt, both lines crossing the white page margin** |
+| `ohs calibrate lasers` | lines on, dots off | SPACE or trigger per pose | **5-10 poses: two near (about 200 mm), two far (about 420 mm), one between, +-30 deg tilt, both lines crossing the white page margin** |
 | `ohs calibrate imu` | all off | continuous: SPACE or trigger starts and stops | **hold still 2 s, then rotate about all axes for 20-60 s** |
 | `ohs calibrate check` | lines on, dots off | SPACE or trigger per view | 3-5 views at different distances; reports, never writes |
 
@@ -264,8 +264,9 @@ expressed in the old rectified camera frame. They are dropped, with a warning, u
 **Lasers.** Needs the stereo calibration. The two line lasers are on and the view is rectified.
 Each pose needs the board pose (corners found) and **both laser lines crossing the white page
 margin** around the printed pattern. Lines on the black-and-white squares are biased; the HUD counts the
-line points on the page and warns when a line misses it. Use different distances (150-450 mm) and
-tilts (up to +-30 deg) so the planes are well determined. With four line lasers (`[lasers] lines`,
+line points on the page and warns when a line misses it. Take two poses near (about 200 mm), two far
+(about 420 mm) and one between, at different tilts (up to +-30 deg): with poses at one distance only
+a small error in a plane's angle does not show, and it grows with the distance. With four line lasers (`[lasers] lines`,
 above) every pose needs all four lines on the margin. In the 4-laser build the two vertical lines
 cross each other about 250 mm from the scanner and cannot be told apart at that distance, so spread
 the poses over nearer and farther distances; the two horizontal lines stay apart. The calibration

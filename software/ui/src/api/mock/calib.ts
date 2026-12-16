@@ -19,6 +19,7 @@ import type {
   CalibHintTilt,
   CalibImuLive,
   CalibKind,
+  CalibLaserRow,
   CalibLines,
   CalibLive,
   CalibMetric,
@@ -83,13 +84,13 @@ export function mockLaserNames(settings: Record<string, unknown>): string[] {
 
 const isStandard = (names: readonly string[]) => names.length === 2 && names[0] === "vertical" && names[1] === "horizontal";
 
-const TARGET: Record<CalibKind, [number, number]> = { stereo: [15, 25], lasers: [6, 10], imu: [1, 1], check: [3, 5] };
+const TARGET: Record<CalibKind, [number, number]> = { stereo: [15, 25], lasers: [5, 10], imu: [1, 1], check: [3, 5] };
 const MIN_VIEWS: Record<CalibKind, number> = { stereo: 4, lasers: 3, imu: 1, check: 1 };
 const RANGE: Record<CalibKind, [number, number]> = { stereo: [200, 500], lasers: [150, 450], imu: [150, 600], check: [150, 450] };
 const GUIDANCE: Record<CalibKind, string> = {
   // the engine's words (ohs/server/calibration.py GUIDANCE; R20: "at each view", not "pose")
   stereo: "Hold the board 200–500 mm from the scanner in 15–25 different views: cover the corners and edges of both pictures and tilt it 20–45° in different directions. Hold still for half a second at each view.",
-  lasers: "6–10 views, 150–450 mm away, tilt up to ±30°, both laser lines crossing the white page margin",
+  lasers: "Two views near (about 200 mm, 8 in) and far (about 420 mm, 16 in) at different tilts up to ±30°, one between, both laser lines crossing the white page margin",
   imu: "Hold still 2 s, then rotate about all three axes for 20–60 s, keeping the board in view",
   check: "3–5 views at different distances, both laser lines on the white margin",
 };
@@ -211,6 +212,7 @@ function tiltBinOf(s: Spot): TiltBin {
 }
 function distBinOf(kind: CalibKind, d: number): DistBin {
   if (kind === "stereo") return d < 290 ? "near" : d < 390 ? "mid" : "far";
+  if (kind === "lasers") return d < 220 ? "near" : d < 380 ? "mid" : "far"; // the engine's (X4r-11 3b)
   return d < 220 ? "near" : d < 330 ? "mid" : "far";
 }
 
@@ -438,7 +440,7 @@ export class MockCalib {
     if (kind === "check") return `3–5 views at different distances, all ${n} laser lines on the white margin`;
     const pairs = MEETS.filter((f) => laserFamilies(names)[f].length > 1);
     return (
-      `6–10 views, 150–450 mm away, tilt up to ±30°, all ${n} laser lines crossing the white page margin` +
+      `Two views near (about 200 mm, 8 in) and far (about 420 mm, 16 in) at different tilts up to ±30°, one between, all ${n} laser lines crossing the white page margin` +
       (pairs.length ? `. If the two ${pairs.join(" and the two ")} lines run into each other on the board, hold it a little nearer or farther away` : "")
     );
   }
@@ -648,11 +650,20 @@ export class MockCalib {
       if (n < tmin) return plan(`Good: ${tmin - n} more view${tmin - n === 1 ? "" : "s"}, at new spots and tilts`, { region: best });
       return plan("That's plenty: press Enter to calibrate");
     }
-    // lasers / check
+    if (kind === "lasers") {
+      // the engine's per-laser ends (X4r-11 3b): the demo's lines all cross the margin together, so one row says it
+      const e = this.laserEnds()[0];
+      const again = ", at another tilt or place than the view there";
+      if (e && e.mid < 1) return plan("Hold the board: about 300 mm (12 in) from the scanner", { bin: "mid" });
+      if (e && e.near < 2) return plan(`Move the board closer: about 200 mm (8 in) from the scanner${e.near ? again : ""}`, { distance: "closer", bin: "near" });
+      if (e && e.far < 2) return plan(`Move the board farther away: about 420 mm (16 in) from the scanner${e.far ? again : ""}`, { distance: "farther", bin: "far" });
+      for (const dir of TILT_DIRS) if (div[`tilt_${dir}` as const] === 0) return plan(`Tilt the board ${dir}, up to 30°`, { tilt: dir });
+      return plan("That's enough: press Enter to calibrate");
+    }
+    // check
     if (div.near === 0) return plan("Bring the board closer: under 220 mm", { distance: "closer", bin: "near" });
     if (div.far === 0) return plan("Move the board farther away: over 330 mm", { distance: "farther", bin: "far" });
     if (div.mid === 0) return plan("Hold the board at a middle distance: about 280 mm", { bin: "mid" });
-    if (kind === "lasers") for (const dir of TILT_DIRS) if (div[`tilt_${dir}` as const] === 0) return plan(`Tilt the board ${dir}, up to 30°`, { tilt: dir });
     if (n < tmin) return plan(`Good: ${tmin - n} more view${tmin - n === 1 ? "" : "s"} at other distances or tilts`);
     return plan(kind === "check" ? "That's enough: press Enter to run the check" : "That's enough: press Enter to calibrate");
   }
@@ -722,7 +733,7 @@ export class MockCalib {
     } else {
       const bins: DistBin[] = ["near", "mid", "far"];
       const bin = p.bin ?? bins[Math.floor(r() * 3)];
-      const dist = bin === "near" ? 178 + r() * 36 : bin === "mid" ? 238 + r() * 80 : 345 + r() * 75;
+      const dist = bin === "near" ? 185 + r() * 30 : bin === "mid" ? 238 + r() * 80 : 385 + r() * 55; // inside the lasers' ends too (220 / 380)
       const [lu, lv] = laserCross(dist);
       to = { u: lu + (r() - 0.5) * 110, v: lv + (r() - 0.5) * 70, dist, yaw, pitch, roll: (r() - 0.5) * 10 };
       if (this.recs.length >= 2 && o.moves % 5 === 4) {
@@ -944,6 +955,24 @@ export class MockCalib {
     return { cols: GRID, rows: GRID, left, right, left_pct: pct(left), right_pct: right ? pct(right) : null };
   }
 
+  /** Lasers (X4r-11 3b): per laser, its views at each end (once per tilt and place) and a made-up depth error that
+   * shrinks as the ends fill; none under 4 views. The demo's lines all cross the margin together. */
+  private laserEnds(): CalibLaserRow[] {
+    const need = { near: 2, mid: 1, far: 2 };
+    const ok = this.recs.filter((r) => r.linesOk);
+    const n = (b: DistBin) => Math.min(new Set(ok.filter((r) => r.distBin === b).map((r) => `${r.tiltBin}:${r.region}`)).size, need[b]);
+    const ends = { near: n("near"), mid: n("mid"), far: n("far") };
+    return this.lasers().map((name, i) => {
+      const mm = ok.length < 4 ? null : r2(0.25 + 0.1 * i + 1.2 / (1 + ends.near + ends.far));
+      return {
+        name, label: laserWords(name).replace(/^the /, ""), ...ends, need, depth_mm: mm,
+        depth_text: mm === null ? null : mm < 0.05 ? "under 0.1 mm at 300 mm" : `about ${mm.toFixed(1)} mm at 300 mm`,
+        depth_grade: mm === null ? null : mm <= 0.5 ? "good" : mm <= 0.8 ? "fair" : "weak",
+        depth_note: mm === null ? "depth error after 4 views with its line" : null,
+      };
+    });
+  }
+
   private diversity(): CalibDiversity {
     const d: CalibDiversity = { flat: 0, tilt_left: 0, tilt_right: 0, tilt_up: 0, tilt_down: 0, near: 0, mid: 0, far: 0 };
     for (const r of this.recs) {
@@ -980,6 +1009,7 @@ export class MockCalib {
       hint: imu ? null : this.hint(f),
       coverage: imu ? null : this.coverage(),
       diversity: imu ? null : this.diversity(),
+      ...(kind === "lasers" ? { lasers: this.laserEnds() } : {}),
       views: this.recs.length,
       target_views: TARGET[kind],
       imu: imu ? this.imuLive() : null,
@@ -1278,9 +1308,9 @@ export class MockCalib {
       };
     }
     // the grade follows the spread of distances; views on both sides of where two lines meet are not needed
-    const grade: CalibGrade = spread >= 150 && n >= 6 ? "excellent" : spread >= 90 ? "good" : spread >= 50 ? "usable" : "poor";
+    const grade: CalibGrade = spread >= 150 && n >= 5 ? "excellent" : spread >= 90 ? "good" : spread >= 50 ? "usable" : "poor";
     const advice: CalibAdvice[] = [];
-    if (grade === "poor") advice.push({ text: "All views are at a similar distance: start over and spread them from 150 to 450 mm.", action: "start_over" });
+    if (grade === "poor") advice.push({ text: "All views are at a similar distance: start over with two views near (about 200 mm) and two far (about 420 mm).", action: "start_over" });
     const fits = names.map(() => 0.028 + 0.09 / n + r() * 0.012);
     return {
       ok: grade !== "poor",
@@ -1297,7 +1327,7 @@ export class MockCalib {
           ok: fits[k] < 0.15,
           help: "How far the laser points lie from where the calibration puts them.",
         })),
-        { label: "Views", value: `${n} (aim for 6–10)`, ok: n >= 6 ? true : null, help: "Each view adds line segments on the margin." },
+        { label: "Views", value: `${n} (aim for two near, two far and one between)`, ok: n >= 5 ? true : null, help: "Each view adds line segments on the margin." },
         { label: "Distance spread", value: `${lo}–${hi} mm (want 150 mm or more)`, ok: spread >= 150 ? true : spread >= 90 ? null : false, help: "Views near and far pin down the angle of each laser line." },
         { label: "Every line on the margin", value: `${all} of ${n} views`, ok: all === n ? true : null, help: "Views where a line missed the margin only help the other lines." },
       ],
@@ -1338,11 +1368,11 @@ export class MockCalib {
     }
     const rmsV = 0.028 + 0.09 / n + r() * 0.01,
       rmsH = 0.033 + 0.09 / n + r() * 0.01;
-    const grade: CalibGrade = spread >= 150 && n >= 6 ? "excellent" : spread >= 90 ? "good" : spread >= 50 ? "usable" : "poor";
+    const grade: CalibGrade = spread >= 150 && n >= 5 ? "excellent" : spread >= 90 ? "good" : spread >= 50 ? "usable" : "poor";
     const advice: CalibAdvice[] = [];
     if (div.near === 0) advice.push({ text: "Add a view closer than 220 mm: near and far views pin down the angles of the laser lines.", action: "add_views" });
     if (div.far === 0) advice.push({ text: "Add a view farther than 330 mm.", action: "add_views" });
-    if (grade === "poor") advice.push({ text: "All views are at a similar distance: start over and spread them from 150 to 450 mm.", action: "start_over" });
+    if (grade === "poor") advice.push({ text: "All views are at a similar distance: start over with two views near (about 200 mm) and two far (about 420 mm).", action: "start_over" });
     return {
       ok: grade !== "poor",
       grade,
@@ -1354,7 +1384,7 @@ export class MockCalib {
       metrics: [
         { label: "Vertical laser line fit", value: `${rmsV.toFixed(3)} mm typical (want < 0.1 mm)`, ok: rmsV < 0.1, help: "How far the vertical line's points are from where the calibration puts them, typically." },
         { label: "Horizontal laser line fit", value: `${rmsH.toFixed(3)} mm typical (want < 0.1 mm)`, ok: rmsH < 0.1, help: "How far the horizontal line's points are from where the calibration puts them, typically." },
-        { label: "Views", value: `${n} (aim for 6–10)`, ok: n >= 6 ? true : null, help: "Each view adds two line segments on the margin." },
+        { label: "Views", value: `${n} (aim for two near, two far and one between)`, ok: n >= 5 ? true : null, help: "Each view adds two line segments on the margin." },
         { label: "Distance spread", value: `${lo}–${hi} mm (want 150 mm or more)`, ok: spread >= 150 ? true : spread >= 90 ? null : false, help: "Views near and far pin down the angle of each laser line." },
         { label: "Both lines on the margin", value: `${both} of ${n} views`, ok: both === n ? true : null, help: "Views where a line missed the margin only help the other line." },
       ],

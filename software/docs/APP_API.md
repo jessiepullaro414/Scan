@@ -300,6 +300,7 @@ type CalibLive = {
   views: number; target_views: [number, number];
   imu: { phase: "armed" | "still" | "rotate" | "done"; elapsed_s: number; still_s: number; min_s: number; max_s: number;
          gyro_dps: number; board_pct: number } | null;
+  lasers?: CalibLaserRow[];                // lasers only (since 2026-12-16): see "Views per laser"
 };
 ```
 
@@ -520,7 +521,19 @@ Everything in the M2 section is implemented as written, with these clarification
   - `flat`: under 15°.
 - Distance bins:
   - stereo: near < 300 mm ≤ mid < 400 mm ≤ far;
-  - lasers / check: near < 220 mm ≤ mid < 330 mm ≤ far.
+  - lasers: near < 220 mm ≤ mid < 380 mm ≤ far (*since 2026-12-16*; was 330);
+  - check: near < 220 mm ≤ mid < 330 mm ≤ far.
+- **Views per laser** (lasers, *since 2026-12-16*, FEATURE_PLAN X4r-11): `lasers` has one row per configured laser:
+  `{name, label, near, mid, far, need: {near, mid, far}, depth_mm, depth_text, depth_grade, depth_note}`.
+  - `near` / `mid` / `far` count the views that show this laser's line on the margin in that part of the range, up to
+    `need` (2, 1, 2); two views at the same tilt and in the same part of the picture count once.
+  - `depth_mm` is the depth error the fit leaves so far (one standard deviation, worst along the line at 300 mm, from
+    leaving one view out), refitted in a thread of its own each time a view is added or removed. `depth_grade`:
+    `"good"` up to 0.5 mm, `"fair"` up to 0.8, `"weak"` above. All null under 4 views with its line, when its views do
+    not fit one sheet, or when the laser cannot measure depth; `depth_note` then says why.
+  - It only informs: `ready`, capture and solve never wait for it. `target_views` of the step is now `[5, 10]`.
+  - The solve's report has `depth_error_mm` and `check: {recommended, why}` per laser; a check recommended lowers an
+    "excellent" or "good" result to "usable" and adds one advice line. Saving is not blocked.
 - Hints:
   - `region` boxes are thirds of the image: the centre first, then the corners, then the edges.
   - `distance` is relative to the board's current distance, and null without a board.

@@ -25,7 +25,7 @@ import { isActive, useJobs } from "../../store/jobs";
 import { isLive, useSession } from "../../store/session";
 import { stepOf, useSetup } from "../../store/setup";
 import { useUi } from "../../store/ui";
-import { BoardStat, CaptureControls, CoverageStat, DiversityChips, LaserStat, SoundToggle, ViewsCounter } from "./capture/CapturePanel";
+import { BoardStat, CaptureControls, CoverageStat, DiversityChips, LaserEndsStat, LaserStat, SoundToggle, ViewsCounter } from "./capture/CapturePanel";
 import { Stage } from "./capture/LiveView";
 import { ViewsStrip } from "./capture/ViewsStrip";
 import { ErrorCallout, SimChip, StepFooter, StepHeader, StepPage } from "./common";
@@ -42,8 +42,8 @@ const HOW: Record<CalibKind, string[]> = {
   lasers: [
     "The line lasers switch on. Never look into them.",
     "Hold the board so every laser line crosses the white paper around the squares.",
-    "Change the distance (150–450\u202fmm) and the tilt between views.",
-    "At 6–10 views, press Enter.",
+    "Take two views near (about 180\u202fmm, 7\u202fin) and two far (about 420\u202fmm, 16\u202fin), at different tilts, and one between.",
+    "When every laser has its views at both ends, press Enter.",
   ],
   imu: [
     "Put the board where the camera sees it: propped on a table is fine.",
@@ -461,6 +461,7 @@ function CaptureScreen({ kind }: { kind: CalibKind }) {
         <aside className="flex w-[300px] shrink-0 flex-col border-l border-line bg-panel 2xl:w-[340px]" aria-label="Calibration panel">
           <div className="min-h-0 flex-1 overflow-y-auto">
             <ViewsCounter kind={kind} />
+            {lasers ? <LaserEndsStat /> : null}
             {lasers ? <LaserStat /> : null}
             <CoverageStat kind={kind} />
             <DiversityChips kind={kind} />

@@ -85,11 +85,12 @@ KINDS = ("stereo", "lasers", "imu", "check")
 PROFILE = {"stereo": "stereo", "lasers": "lasers", "imu": "imu", "check": "check"}
 GUIDANCE = {
     "stereo": "15-25 views, 200-500 mm away, tilt the board 20-45 deg in different directions, cover the image corners and edges",
-    "lasers": "6-10 poses, 150-450 mm away, tilt up to +-30 deg, both laser lines crossing the white page margin",
+    "lasers": "5-10 poses: two near (about 200 mm), two far (about 420 mm), one between, tilt up to +-30 deg, both "
+              "laser lines crossing the white page margin",
     "imu": "hold still 2 s, then rotate about all axes for 20-60 s, keeping the board in view",
     "check": "3-5 views at different distances, both laser lines on the page",
 }
-TARGET_VIEWS = {"stereo": (15, 25), "lasers": (6, 10), "check": (3, 5)}
+TARGET_VIEWS = {"stereo": (15, 25), "lasers": (5, 10), "check": (3, 5)}
 MIN_VIEWS = {"stereo": 4, "lasers": 3, "check": 1}
 MIN_STEREO_CORNERS = 8
 DISTANCE_MM = {"stereo": (200.0, 500.0), "lasers": (150.0, 450.0), "check": (150.0, 450.0), "imu": (150.0, 600.0)}

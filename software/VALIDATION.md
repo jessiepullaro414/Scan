@@ -10558,18 +10558,67 @@ Built behind tracker settings that are off by default and that only the live sca
 
 From the four calibrated sheets (n.X + d = 0 in the left camera's frame, baseline 59.7 mm) and a picture of the built head. Inferred, not seen on the hardware:
 
-| channel | sheet | which laser it must be | |
+| sheet's name | sheet | which laser it must be | |
 |---|---|---|---|
 | vertical | (0.933, 0.171, 0.318), -106.9 | a side laser, aimed as designed (crosses the centre at 248 mm) | good |
 | horizontal_2 | (0.164, 0.951, 0.262), -73.6 | the top laser, aimed as designed (crosses at 262 mm) | good |
 | horizontal | (-0.073, -0.997, 0.016), -4.8 | the other side laser, its line turned level: the sheet holds both cameras | measures nothing |
 | vertical_2 | (-0.997, 0.083, 0.004), -22.1 | the low laser, its line turned upright, 22 mm beside a camera | weak |
 
-The same in every calibration since 2026-12-14. The build guide has each lens turned to suit its channel's name; with three leads on other channels than the guide's, that turns two lenses the wrong way. Calibration passed all four (line residuals 0.05 to 0.22 mm): it checks that a line fits a plane, not that the plane can measure. FEATURE_PLAN X4r-1.
+The same in every calibration since 2026-12-14. Calibration passed all four (line residuals 0.05 to 0.22 mm): it checks that a line fits a plane, not that the plane can measure. FEATURE_PLAN X4r-1.
 
 **Confirmed on 2026-12-16 by a photo of the scanner's front** (a line lens spreads its line across its ribs): the top laser
 (level, about 8 degrees off) and one side laser (upright) are right; the other side laser draws a level line and the low one an
 upright line, a quarter turn off each.
+
+**Which wire lights which laser (corrected on 2026-12-16).** The app names a laser by the line it draws, not by its wire; the
+table's first column was read as the wire at first, which is wrong. The calibrations of 2026-12-13, 14 and 15 light the wires
+one at a time in a fixed order, all with the same result:
+
+| wire | draws today | laser | after a quarter turn of the two wrong ones |
+|---|---|---|---|
+| v (GP2) | level | the side laser beyond the left camera | upright |
+| h (GP3) | level | the top laser | level (not turned) |
+| v2 (GP0) | upright | the side laser beyond the right camera | upright (not turned) |
+| h2 (GP1) | upright | the low laser | level |
+
+So after the turn each wire draws the direction its name gives, and no setting and no soldering is needed. Only the two side
+lasers are in the other order than the build guide's, which the calibration sorts out by where their sheets lie.
+
+**What the turn does (calculated, not yet measured).** The 2026-12-15 sheets, the two wrong ones turned a quarter turn about
+their own beams. Lever = how far the sheet passes from the camera that measures it; under 20 mm a laser is left out:
+
+| laser | lever today | after the turn |
+|---|---|---|
+| right side | 107 mm | 107 mm |
+| top | 74 mm | 74 mm |
+| left side | 9 mm, measures nothing | 114 mm |
+| low | 22 mm | 66 mm |
+
+## The Lasers step asks for near and far views of each laser (FEATURE_PLAN X4r-11 3b, 2026-12-16)
+
+The owner's stored laser calibrations (2026-12-13 to 15) have views between 190 and 370 mm only. The lines fit their planes well
+(0.05 to 0.22 mm), and the planes are still uncertain, because an error in a sheet's tilt hardly shows over a short range.
+
+- Leaving out the single nearest view multiplies the depth error by 2 to 6. The error at 400 mm is 2 to 4 times the one at
+  300 mm. Example, 2026-12-14, `vertical`, at 200 / 300 / 400 mm: 0.44 / 0.54 / 1.43 mm with every view, 3.32 / 1.67 / 9.94 mm
+  without the nearest.
+- `normal_std_deg`, shown until now, treats every point as independent and is far too small: the points of one view share that
+  view's error. The step now shows the **depth error** instead: worst along the line at 300 mm, one standard deviation, from leaving
+  one view out (a jackknife). Good up to 0.5 mm, fair up to 0.8, weak above. On the stored fits: `horizontal_2` of 2026-12-15 0.97
+  (about 1.2 mm off in scans), the two vertical lasers 0.38 and 0.47.
+- The step asks, per laser, for two views near (about 200 mm), two far (about 420 mm) and one between, and shows which are missing. It
+  never blocks: capture and Finish work as before. Views asked for: 5 to 10 (was 6 to 10).
+- **Why 200 mm and not nearer:** with all four lasers (the turned ones calculated) every line must cross the white margin in both
+  pictures with at least 10 board corners. Board places that do, on a 10 mm grid, with nine tilts of 0 and +-20 degrees: 203 at 180 mm
+  (none with the board flat), 277 at 200 mm (126 flat, over about 18 x 15 cm), 298 at 220 mm (201 flat).
+
+**Checked independently:** the depth error equals a brute-force calculation within 0.06 mm (0.657 against 0.658, 0.839 against
+0.840, 1.549 against 1.612 mm). Against the truth over 30 simulated calibrations with seven views it says 1.5 mm where the worst true
+error is 1.3. **It can be far too small when every view is at one distance** (5 views: 3.1 said, 25 true), though it said "good" in no
+tested set whose true error was over 1 mm. That is why the step shows the ends as well as the number.
+
+**Not checked:** the real scanner. The turned lasers, the new distances and the live number wait for the owner's next calibration.
 
 ## A scan is recorded uncompressed (FEATURE_PLAN X4q-2, 2026-12-15)
 

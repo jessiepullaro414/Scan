@@ -87,10 +87,11 @@ import logging
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from typing import Any
 
 import numpy as np
 
-from ..geometry import fit_plane_ransac, pixels_to_rays, ray_plane_intersect, rotation_angle_deg
+from ..geometry import fit_plane, fit_plane_ransac, pixels_to_rays, ray_plane_intersect, rotation_angle_deg
 from ..types import LaserPlane
 from ..vision.laser import LINE_NAMES, is_line_name, line_family
 from .board import (
@@ -109,6 +110,8 @@ __all__ = [
     "board_points_from_line",
     "fit_laser_planes",
     "check_laser_planes",
+    "fit_checks",
+    "depth_error_mm",
     "family_points",
     "family_labels",
     "points_by_laser",
@@ -139,6 +142,21 @@ FAMILY_CLEAR_MM = 2.0
 # one laser at a time: two planes of a family closer than FAMILY_CLEAR_MM over these depths (mm) are
 # the same sheet seen twice (a frame showed another laser than the one it was kept for)
 COINCIDE_RANGE_MM = (150.0, 450.0)
+# X4r-11 3b: "check recommended" for a laser whose fit is clearly worse than a good one's (fit_checks), on the owner's
+# four stored laser calibrations (16 fits, VALIDATION.md). Any one is enough:
+CHECK_RMS_MM = 0.20  # the plane's RMS over this, whatever the other lasers do (two lasers, or two of four bad)
+CHECK_RMS_RATIO = 3.0  # ... or this many times the median RMS of at least two other lasers, and over:
+CHECK_RMS_FLOOR_MM = 0.12
+CHECK_INLIERS = 0.92  # under this share of its points on the plane
+CHECK_VIEW_POINTS = 30  # a view with at least this many line points ...
+CHECK_VIEW_INLIERS = 0.5  # ... and under this share of them on the plane was rejected as a whole
+#: ... or the depth error the fit leaves (depth_error_mm: worst along the line at DEPTH_AT_MM, 1 sigma, from leaving
+#: one view out) is over this (mm). On the stored fits: 2026-12-15's horizontal_2 0.97 (about 1.2 mm off in scans),
+#: its vertical lasers 0.38 and 0.47
+CHECK_DEPTH_MM = 0.8
+DEPTH_GOOD_MM = 0.5  # up to this the depth error is good, up to CHECK_DEPTH_MM fair, above weak
+DEPTH_AT_MM = 300.0  # the depth (mm, camera z) the depth error is said at: the middle of the working range
+DEPTH_MIN_VIEWS = 4  # fewer views with points: no depth error (leaving one out leaves too little)
 
 
 @dataclass
@@ -421,7 +439,9 @@ def _fit_one(name: str, per_obs: list[tuple[int, np.ndarray]], observations: Seq
         )
         return None, entry
     plane = LaserPlane(name, n, d, rms=float(rms), n_points=int(mask.sum()))
-    # rough statistical uncertainty: tilt about the weakest in-plane direction, lever arm to the origin
+    # rough statistical uncertainty: tilt about the weakest in-plane direction, lever arm to the origin. It treats
+    # every point as independent; the points of one view share that view's error, so it is far too small:
+    # normal_spread_deg / offset_spread_mm below are the spread between views
     dtheta = float(rms) / (spread_in[1] * math.sqrt(len(inl)))
     entry.update(
         ok=True,
@@ -432,8 +452,131 @@ def _fit_one(name: str, per_obs: list[tuple[int, np.ndarray]], observations: Seq
         inlier_fraction=float(mask.mean()),
         normal_std_deg=float(np.degrees(dtheta)),
         d_std_mm=float(math.hypot(rms / math.sqrt(len(inl)), np.linalg.norm(inl.mean(axis=0)) * dtheta)),
+        views_rejected=[o["index"] for o in per_obs_rep
+                        if o["n_points"] >= CHECK_VIEW_POINTS and o["n_inliers"] < CHECK_VIEW_INLIERS * o["n_points"]],
+        **_view_spread(used, mask, plane),
     )
     return plane, entry
+
+
+def _view_spread(used: list[tuple[int, np.ndarray]], mask: np.ndarray, plane: LaserPlane) -> dict:
+    """How far the plane moves between views (X4r-11 3b): leave one view out, fit the rest's inliers, and take the
+    jackknife spread of the angle (``normal_spread_deg``) and of the offset at the inliers' centre
+    (``offset_spread_mm``), each one standard deviation; both None with fewer than 4 views with inliers. The points of
+    one view share its error, so this is the honest uncertainty, not ``normal_std_deg``."""
+    n0 = np.asarray(plane.normal, dtype=np.float64)
+    groups, off = [], 0
+    for _, Pi in used:
+        m = mask[off: off + len(Pi)]
+        off += len(Pi)
+        if m.sum() >= MIN_POINTS_PER_OBS:
+            groups.append(Pi[m])
+    if len(groups) < DEPTH_MIN_VIEWS:
+        return {"normal_spread_deg": None, "offset_spread_mm": None, "view_planes": None}
+    c = np.vstack(groups).mean(axis=0)
+    dev, offs, planes = [], [], view_planes(groups, n0)
+    for n, d in planes:
+        dev.append(n - n0)
+        offs.append(float(c @ n + d))  # where this view's plane passes the centre, along its normal
+    dev, offs = np.asarray(dev), np.asarray(offs)
+    m = len(groups)
+    ang = math.sqrt((m - 1) / m * float(((dev - dev.mean(axis=0)) ** 2).sum()))
+    return {"normal_spread_deg": round(math.degrees(ang), 4),
+            "offset_spread_mm": round(math.sqrt((m - 1) / m * float(((offs - offs.mean()) ** 2).sum())), 4),
+            "view_planes": [[*map(float, n), float(d)] for n, d in planes]}
+
+
+def view_planes(groups: Sequence[np.ndarray], n0: np.ndarray) -> list[tuple[np.ndarray, float]]:
+    """The plane fitted to all views' points but one, for each view (``groups``: one (N,3) array per view), each
+    normal on the side of ``n0``."""
+    out = []
+    for k in range(len(groups)):
+        n, d, _ = fit_plane(np.vstack(list(groups[:k]) + list(groups[k + 1:])))
+        n = np.asarray(n, dtype=np.float64)
+        out.append((-n, -float(d)) if n @ n0 < 0 else (n, float(d)))
+    return out
+
+
+def depth_error_mm(normal: Any, d: float, planes: Sequence[Any] | None, K: np.ndarray, image_size: tuple[int, int],
+                   baseline_mm: float, z_mm: float = DEPTH_AT_MM) -> float | None:
+    """The depth error a laser's fit leaves (mm, 1 sigma): its line at depth ``z_mm`` (camera z) as the measuring
+    camera sees it (the farther one, :func:`ohs.vision.laser.measuring_camera`), each of its pixels' rays meeting
+    each leave-one-view-out plane (``planes``: ``[nx, ny, nz, d]`` or ``(n, d)`` each, :func:`view_planes`); the
+    jackknife spread of those depths, worst along the line within the picture. None with fewer than
+    :data:`DEPTH_MIN_VIEWS` planes, or when the line is not in the picture there. A sheet with a short lever comes
+    out worse, as it is. From few views it is itself uncertain by a third or more."""
+    if planes is None or len(planes) < DEPTH_MIN_VIEWS:
+        return None
+    n0 = np.asarray(normal, dtype=np.float64).reshape(3)
+    n0 = n0 / float(np.linalg.norm(n0))
+    d0 = float(d) / float(np.linalg.norm(np.asarray(normal, dtype=np.float64)))
+    Ns, Ds = [], []
+    for p in planes:
+        n, dd = (np.asarray(p[0], float), float(p[1])) if len(p) == 2 else (np.asarray(p[:3], float), float(p[3]))
+        Ns.append(n)
+        Ds.append(dd)
+    Ns, Ds = np.asarray(Ns), np.asarray(Ds)
+    right = abs(n0[0] * float(baseline_mm) + d0) > abs(d0)
+    c = np.array([float(baseline_mm), 0.0, 0.0]) if right else np.zeros(3)
+    nxy = float(n0[0] ** 2 + n0[1] ** 2)
+    if nxy < 1e-12:
+        return None
+    u = np.cross(n0, [0.0, 0.0, 1.0])
+    u /= float(np.linalg.norm(u))
+    a = c + np.array([0.0, 0.0, float(z_mm)])
+    p0 = a - (float(n0 @ a) + d0) / nxy * np.array([n0[0], n0[1], 0.0])
+    Y = p0 + np.linspace(-600.0, 600.0, 601)[:, None] * u - c
+    Kf = np.asarray(K, dtype=np.float64)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        px = Kf[0, 0] * Y[:, 0] / Y[:, 2] + Kf[0, 2]
+        py = Kf[1, 1] * Y[:, 1] / Y[:, 2] + Kf[1, 2]
+    Y = Y[(Y[:, 2] > 0) & (px >= 0) & (px < image_size[0]) & (py >= 0) & (py < image_size[1])]
+    if len(Y) == 0:
+        return None
+    den = Ns @ Y.T
+    if np.any(np.abs(den) < 1e-12):
+        return None
+    zs = ((-(Ns @ c) - Ds)[:, None] / den) * Y[:, 2][None, :]
+    m = len(Ns)
+    return float(np.sqrt((m - 1) / m * ((zs - zs.mean(axis=0)) ** 2).sum(axis=0)).max())
+
+
+def fit_checks(report: dict, camera: tuple[np.ndarray, tuple[int, int], float] | None = None) -> list[str]:
+    """X4r-11 3b: mark each fitted laser of a :func:`fit_laser_planes` report whose fit is clearly worse than a good
+    one's: ``report["lasers"][name]["check"] = {"recommended": bool, "why": [...]}`` (``why``: ``"rms"``,
+    ``"rms_vs_others"``, ``"inliers"``, ``"views_rejected"``, ``"depth"``; the CHECK_* constants). With ``camera``
+    (``(K, image_size, baseline_mm)``, rectified) each laser also gets ``depth_error_mm`` (:func:`depth_error_mm` at
+    :data:`DEPTH_AT_MM`; None with too few views), and ``"depth"`` over :data:`CHECK_DEPTH_MM`. A sheet that cannot
+    measure depth well (its ``sheet`` entry, a short lever) gets neither: it has its own message. Returns the names
+    with a check recommended, in the report's order. The planes are not changed."""
+    lasers = report.get("lasers") or {}
+    fitted = {n: e for n, e in lasers.items() if isinstance(e, dict) and e.get("ok")}
+    out = []
+    for n, e in fitted.items():
+        if (e.get("sheet") or {}).get("measures", "ok") != "ok":
+            e["check"] = {"recommended": False, "why": []}
+            e["depth_error_mm"] = None
+            continue
+        rms = float(e.get("rms_mm") or 0.0)
+        others = [float(f.get("rms_mm") or 0.0) for m, f in fitted.items() if m != n]
+        why = []
+        if rms > CHECK_RMS_MM:
+            why.append("rms")
+        elif len(others) >= 2 and rms > max(CHECK_RMS_FLOOR_MM, CHECK_RMS_RATIO * float(np.median(others))):
+            why.append("rms_vs_others")
+        if float(e.get("inlier_fraction", 1.0)) < CHECK_INLIERS:
+            why.append("inliers")
+        if e.get("views_rejected"):
+            why.append("views_rejected")
+        if camera is not None:
+            depth = depth_error_mm(e.get("normal"), float(e.get("d") or 0.0), e.get("view_planes"), *camera)
+            e["depth_error_mm"] = None if depth is None else round(depth, 2)
+            if depth is not None and depth > CHECK_DEPTH_MM:
+                why.append("depth")
+        e["check"] = {"recommended": bool(why), "why": why}
+        if why:
+            out.append(n)
+    return out
 
 
 def fit_laser_planes(
@@ -506,6 +649,7 @@ def fit_laser_planes(
         log.info("laser plane %r: n=(%.4f, %.4f, %.4f) d=%.2f mm, rms %.3f mm, %d inliers from %d observations",
                  name, *plane.normal, plane.d, plane.rms, plane.n_points, entry["n_observations"])
     report["ok"] = len(planes) == len(names)
+    fit_checks(report)
     return planes, report
 
 

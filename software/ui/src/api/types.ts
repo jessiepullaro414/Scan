@@ -658,6 +658,23 @@ export type CalibDiversity = {
   far: number;
 }; // captured views per pose bin
 
+// X4r-11 3b, Lasers: one row per laser; views near / in the middle / far (counted once per tilt and place, up to
+// `need`) and its depth error so far, said with a word ("good" up to 0.5 mm, "fair" up to 0.8, "weak" above);
+// null under 4 views or before the first refit. Never demanded: the ends are what the step asks for.
+export type CalibDepthGrade = "good" | "fair" | "weak";
+export type CalibLaserRow = {
+  name: string;
+  label: string; // "second vertical"
+  near: number;
+  mid: number;
+  far: number;
+  need: { near: number; mid: number; far: number };
+  depth_mm: number | null;
+  depth_text: string | null; // "about 0.4 mm at 300 mm"
+  depth_grade: CalibDepthGrade | null;
+  depth_note: string | null; // why there is no number, in plain words ("depth error after 4 views with its line")
+};
+
 export type ImuPhase = "armed" | "still" | "rotate" | "done";
 export type CalibImuLive = {
   phase: ImuPhase;
@@ -706,6 +723,7 @@ export type CalibLive = {
   hint: CalibHint | null;
   coverage: CalibCoverage | null;
   diversity: CalibDiversity | null;
+  lasers?: CalibLaserRow[]; // Lasers step only (X4r-11 3b)
   views: number;
   target_views: [number, number];
   imu: CalibImuLive | null;

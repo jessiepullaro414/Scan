@@ -47,6 +47,7 @@ from ohs.calib.laser_planes import (
     board_points_from_line,
     check_laser_planes,
     family_points,
+    fit_checks,
     fit_laser_planes,
     make_observation,
     points_by_laser,
@@ -382,6 +383,10 @@ def lasers_from_recording(
                                 "300 mm): it %s", name, sheet["lever_mm"], sheet["measured_from"],
                                 sheet["depth_per_px_mm"], "cannot measure depth" if sheet["measures"] == "cannot"
                                 else "measures depth less precisely than the others")
+    # which fit is worse than a good one's, and the depth error each leaves (X4r-11 3b; after the margin refit, which
+    # may have replaced entries, and after the sheets' lever, which leaves a short-lever sheet its own message)
+    stereo = getattr(calib, "stereo", None)
+    fit_checks(report, camera=None if stereo is None else (K, tuple(int(v) for v in stereo.image_size), float(stereo.baseline)))
     if calib.lasers:
         report["change_vs_input"] = {n: _plane_change(calib.lasers[n], planes[n]) for n in planes if n in calib.lasers}
     # one laser at a time, channels not in geometric order: the planes were named by geometry

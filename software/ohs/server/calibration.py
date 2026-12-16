@@ -132,7 +132,7 @@ __all__ = ["CalibrationSession", "CalibrationManager", "SnapshotRecording", "KIN
 log = logging.getLogger(__name__)
 
 KINDS = ("stereo", "lasers", "imu", "check", "focus")  # focus: laser focusing (X4m, ohs.server.calib_focus)
-TARGET_VIEWS = {"stereo": (15, 25), "lasers": (6, 10), "check": (3, 5), "imu": (0, 0), "focus": (0, 0)}
+TARGET_VIEWS = {"stereo": (15, 25), "lasers": (5, 10), "check": (3, 5), "imu": (0, 0), "focus": (0, 0)}
 MIN_VIEWS = {"stereo": 4, "lasers": 3, "check": 1, "imu": 0, "focus": 0}
 IMU_STILL_S = 2.0
 IMU_MIN_S = 22.0  # 2 s still + 20 s of rotation
@@ -152,8 +152,9 @@ WARMUP_KINDS = ("stereo", "lasers", "check")
 GUIDANCE = {
     "stereo": ("Hold the board 200–500 mm from the scanner in 15–25 different views: cover the corners and edges of "
                "both pictures and tilt it 20–45° in different directions. Hold still for half a second at each view."),
-    "lasers": ("Hold the board 150–450 mm away in 6–10 views at different distances and tilts up to 30°, with both "
-               "laser lines crossing the white margin around the pattern."),
+    "lasers": ("Hold the board near (about 200 mm, 8 in) and far (about 420 mm, 16 in) in two views each, at different "
+               "tilts up to 30°, and once in between, with both laser lines crossing the white margin around the "
+               "pattern."),
     "imu": ("Put the board on the table. Press Start, hold the scanner still for 2 s, then rotate it slowly about all "
             "three axes (±20–40°) for 20–60 s, keeping the board in view."),
     "check": "Hold the board near, in the middle and far away (3–5 views), with both laser lines on the page.",
@@ -335,8 +336,11 @@ def guidance(kind: str, names: Any = None) -> str:
     pairs = [fam for fam, members in guide.families(names).items() if len(members) > 1]
     if kind == "check":
         return f"Hold the board near, in the middle and far away (3–5 views), with all {n} laser lines on the page."
-    text = (f"Hold the board 150–450 mm away in 6–10 views at different distances and tilts up to 30°, with all {n} "
-            "laser lines crossing the white margin around the pattern.")
+    text = (f"Hold the board near (about 200 mm, 8 in) and far (about 420 mm, 16 in) in two views each, at different "
+            f"tilts up to 30°, and once in between, with all {n} laser lines crossing the white margin around the "
+            "pattern.")
+    if guide.four_head(names):  # X4r-11 review 4
+        text += f" {guide.NEAR_FOUR_STEP}"
     if pairs:
         what = " and the two ".join(pairs)
         text += f" If the two {what} lines run into each other on the board, hold it a little nearer or farther away."
@@ -546,6 +550,15 @@ class CalibrationSession:
         self._restart = restart
         self._notify = notify or (lambda level, msg: None)
         self._on_change = on_change or (lambda: None)
+        # lasers: each laser's depth error, refitted off the camera loop when a view is added (X4r-11 3b); the view
+        # count at which a weak one was first told (said once, until the next view)
+        self._depth: Any = None
+        if kind == "lasers" and getattr(calib, "stereo", None) is not None:
+            from ohs.server.calib_depth import LiveDepth
+
+            self._depth = safe_call("starting the laser depth refit",
+                                    lambda: LiveDepth(calib, spec, paper, tuple(lines) if lines else guide.STANDARD_LINES))
+        self._weak_told: int | None = None
         self.id = f"cal-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}"
         self.started = now_iso()
         self.state = "armed" if kind == "imu" else "capturing"
@@ -773,6 +786,8 @@ class CalibrationSession:
             self._end_burst(burst, ApiError(409, "Not captured: the calibration ended.", "Start it again."))
         join_thread(self._thread, 10.0)
         self._tell_view(None, "ended")
+        if self._depth is not None:
+            self._depth.close()
         if self._preview is not None:
             self._preview.close(timeout=3.0)
         if rec is not None:
@@ -1327,9 +1342,24 @@ class CalibrationSession:
             "diversity": guide.diversity(self.kind, views) if self.kind != "imu" else None,
             "views": len(views), "target_views": [lo, hi], "imu": imu, "frame_t": round(d.t, 4),
         }
+        if self.kind == "lasers":  # additive (X4r-11 3b): one row per laser
+            msg["lasers"] = self._laser_rows(d, views, msg)
         if self._level_ctl is not None:  # additive: only while the session sets the laser brightness
             msg["laser_level"] = self.laser_level
         return msg
+
+    def _laser_rows(self, d: guide.Detection, views: list, msg: dict) -> list[dict]:
+        """The live rows per laser (guide.laser_rows); with both ends full and a laser's depth error still weak, the
+        hint says once what may help (until the next view), then never again (no number is ever demanded)."""
+        depth = self._depth.result() if self._depth is not None else None
+        rows = guide.laser_rows(views, self.lines, d.image_size, depth)
+        weak = [r["name"] for r in rows if r["depth_grade"] == "weak"]
+        if weak and guide.ends_full(guide.laser_ends(views, self.lines, d.image_size)):
+            if self._weak_told is None:
+                self._weak_told = len(views)
+            if self._weak_told == len(views) and not (d.T_cb is not None and guide.line_problems(d)):
+                msg["hint"] = guide.weak_hint(weak)
+        return rows
 
     def _imu_live(self) -> dict:
         with self._lock:
@@ -1439,6 +1469,8 @@ class CalibrationSession:
                 self.views.append(view)
                 self._last_capture_frame = int(frame.index)
                 self._t_last_capture = float(d.t)
+            if self._depth is not None:  # the refit runs in its own thread, outside this session's locks
+                self._depth.add(idx, frame, lit)
         log.info("calibration view %d captured (%s, %s)", idx, self.kind, "auto" if auto else "manual")
         return view
 
@@ -1489,6 +1521,8 @@ class CalibrationSession:
                                    "Reload the page to see the views it has.")
                 self.views.remove(view)
                 self._thumbs.pop(view.index, None)
+                if self._depth is not None:  # its own lock only, never this session's
+                    self._depth.remove(view.index)
                 rows = [r for v in self.views for r in v.rows()]
                 lit_meta = {str(i): {"laser": laser, "view": v.index} for v in self.views for i, _, _, laser in v.lit}
                 level_meta = {str(v.index): v.laser_level for v in self.views if v.laser_level is not None}

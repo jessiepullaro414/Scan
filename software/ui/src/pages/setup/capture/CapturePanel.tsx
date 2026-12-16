@@ -10,6 +10,7 @@ import { Button, IconButton } from "../../../components/ui/Button";
 import { Switch } from "../../../components/ui/Form";
 import { Tooltip } from "../../../components/ui/Popover";
 import { fmtInt, NNBSP } from "../../../lib/format";
+import { depthLine, endsRows } from "../../../lib/laserEnds";
 import { laserRows, TWO_LASERS } from "../../../lib/laserSet";
 import { asPercent, gridPercent, KIND_META } from "../../../lib/setup";
 import { unlockAudio } from "../../../lib/sound";
@@ -144,23 +145,66 @@ export function DiversityChips({ kind }: { kind: CalibKind }) {
     const d = s.live?.kind === kind ? s.live.diversity : null;
     return d ? [d.flat, d.tilt_left, d.tilt_right, d.tilt_up, d.tilt_down, d.near, d.mid, d.far].join(",") : null;
   });
+  const perLaser = useCalib((s) => kind === "lasers" && s.live?.kind === kind && !!s.live.lasers); // LaserEndsStat says it
   if (!div) return null;
   const v = div.split(",").map(Number);
   const needTilt = kind !== "check";
   return (
     <Block title="Variety" icon={Sparkles}>
       <div className="mb-1 text-[11px] text-subtle">Tilt</div>
-      <div className="mb-2.5 flex flex-wrap gap-1.5">
+      <div className={cn("flex flex-wrap gap-1.5", !perLaser && "mb-2.5")}>
         {TILTS.map((t, i) => (
           <Chip key={t.key} n={v[i]} label={t.label} icon={t.icon} need={needTilt && i > 0} />
         ))}
       </div>
-      <div className="mb-1 text-[11px] text-subtle">Distance</div>
-      <div className="flex flex-wrap gap-1.5">
-        {DISTS.map((d, i) => (
-          <Chip key={d.key} n={v[5 + i]} label={d.label} need />
+      {perLaser ? null : (
+        <>
+          <div className="mb-1 text-[11px] text-subtle">Distance</div>
+          <div className="flex flex-wrap gap-1.5">
+            {DISTS.map((d, i) => (
+              <Chip key={d.key} n={v[5 + i]} label={d.label} need />
+            ))}
+          </div>
+        </>
+      )}
+    </Block>
+  );
+}
+
+/** Lasers (X4r-11 3b): per laser, its views near (about 200 mm), in the middle and far (about 420 mm), and the depth
+ * error its fit leaves so far, with a word; the number is shown, never asked for. */
+export function LaserEndsStat() {
+  const json = useCalib((s) => (s.live?.kind === "lasers" && s.live.lasers ? JSON.stringify(s.live.lasers) : null));
+  if (!json) return null;
+  const rows = JSON.parse(json) as Parameters<typeof endsRows>[0];
+  return (
+    <Block title="Views per laser" icon={Ruler}>
+      <div className="mb-1.5 text-[11px] text-subtle">Two near, one in the middle, two far</div>
+      <ul className="space-y-2">
+        {endsRows(rows).map((r) => (
+          <li key={r.key}>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="w-[4.75rem] shrink-0 text-xs text-fg">{r.label}</span>
+              {r.ends.map((e) => (
+                <span
+                  key={e.key}
+                  className={cn(
+                    "inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[11px] font-medium",
+                    e.done ? "border-ok/35 bg-ok-soft text-ok" : "border-dashed border-warn/50 text-warn",
+                  )}
+                  aria-label={`${r.label}, ${e.label.toLowerCase()}: ${e.n} of ${e.need} views`}
+                >
+                  {e.label}
+                  <span className="font-mono tnum">
+                    {e.n}/{e.need}
+                  </span>
+                </span>
+              ))}
+            </div>
+            <div className={cn("mt-0.5 pl-[5.125rem] text-[11px]", r.grade === "weak" ? "text-warn" : "text-subtle")}>{depthLine(r)}</div>
+          </li>
         ))}
-      </div>
+      </ul>
     </Block>
   );
 }

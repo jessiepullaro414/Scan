@@ -314,7 +314,7 @@ def test_laser_calibration_reports_each_sheets_lever(monkeypatch):
     rep = {"lasers": {n: {"ok": True} for n in OWNER}, "families": {}, "ok": True}
     monkeypatch.setattr(flow, "laser_observations_from_recording", lambda *a, **k: ([], [], K))
     monkeypatch.setattr(flow, "fit_laser_planes", lambda *a, **k: (dict(planes), rep))
-    calib = SimpleNamespace(stereo=SimpleNamespace(baseline=OWNER_B), lasers=None)
+    calib = SimpleNamespace(stereo=SimpleNamespace(baseline=OWNER_B, image_size=(1280, 800)), lasers=None)
     spec = SimpleNamespace(describe=lambda: "board")
     out, report = flow.lasers_from_recording("unused", calib, spec, names=list(OWNER))
     assert sorted(out) == sorted(OWNER)  # the plane is kept: it is what the laser does (the scan leaves it out)

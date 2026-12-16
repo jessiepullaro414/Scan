@@ -116,7 +116,26 @@ NEW_TILT_DEG = 8.0
 FLAT_DEG = 15.0
 TILT_NAMES = ("left", "right", "up", "down")
 DISTANCE_RANGE = {"stereo": (200.0, 500.0), "lasers": (150.0, 450.0), "check": (150.0, 450.0), "imu": (150.0, 600.0)}
-DISTANCE_BINS = {"stereo": (300.0, 400.0), "lasers": (220.0, 330.0), "check": (220.0, 330.0)}  # near < a <= mid < b <= far
+DISTANCE_BINS = {"stereo": (300.0, 400.0), "lasers": (220.0, 380.0), "check": (220.0, 330.0)}  # near < a <= mid < b <= far
+# X4r-11 3b, lasers: per laser, the views each end of the range needs (near and far: two, at different tilts or places;
+# the middle: one), what the person is asked for (mm, inches), and the depth error's words (calib_results.depth_text)
+LASER_END_VIEWS = {"near": 2, "mid": 1, "far": 2}
+# near at 200 mm, not closer: on the four-laser head (the owner's 2026-12-15 calibration with the two turned lasers,
+# X4r-11 review 4) all four lines cross the white margin in both pictures with the board flat over about 18 x 15 cm of
+# board positions at 200 mm and at none at 180 mm (there only tilted); the bin ends at 220 mm, so 200 has room both ways
+LASER_TARGETS = {"near": (200, 8), "mid": (300, 12), "far": (420, 16)}
+NEAR_FOUR_STEP = ("Close up the board may sit anywhere in the picture; if a laser line misses the white margin, tilt "
+                  "the board a little.")
+#: why a laser's row has no depth error (calib_depth.LiveDepth's ``why``), in plain words
+DEPTH_NOTES = {"views": "depth error after 4 views with its line",
+               "fit": "no depth error: its views do not fit one sheet yet",
+               "lever": "its line passes close to a camera, so it measures depth poorly",
+               "picture": "no depth error: its line is not in the picture at 300 mm"}
+UNSEEN_AFTER = 3  # views after which a laser no view shows is said, not asked for
+UNSEEN_HINT = ("No view shows the {who} laser line{s} on the white margin: check that the laser is on and its line "
+               "reaches the board, or press {finish} without it")
+WEAK_DEPTH_HINT = ("The {who} laser{s} may measure depth only roughly: more views near (about 200 mm, 8 in) and far "
+                   "(about 420 mm, 16 in), at other tilts, may help")
 # 3 x 3 regions (col, row) in the order a tie is broken: the centre first, corners, then edges
 REGION_ORDER = ((1, 1), (0, 0), (2, 0), (0, 2), (2, 2), (1, 0), (1, 2), (0, 1), (2, 1))
 REGION_NAMES = {(1, 1): "the middle", (0, 0): "the top-left corner", (2, 0): "the top-right corner",
@@ -1285,6 +1304,89 @@ def region_of(uv: np.ndarray | None, image_size: tuple[int, int]) -> tuple[int, 
     return (int(np.clip(uv[0] / w * 3, 0, 2)), int(np.clip(uv[1] / h * 3, 0, 2)))
 
 
+def _view_shows(v: Any, name: str) -> bool:
+    """Does this view's laser line of ``name`` cross the white margin (:data:`LINE_MIN_POINTS`)? A laser of a family
+    not named yet counts its family's margin points."""
+    pts = getattr(v, "line_points", None) or {}
+    if pts.get(name) is not None:
+        return int(pts[name]) >= LINE_MIN_POINTS
+    return int((getattr(v, "lines", None) or {}).get(_family(name), 0)) >= LINE_MIN_POINTS
+
+
+def laser_ends(views: Sequence[Any], names: Sequence[str], image_size: tuple[int, int]) -> dict[str, dict[str, int]]:
+    """X4r-11 3b: per laser, the views of each part of the range (``near`` / ``mid`` / ``far``,
+    :data:`DISTANCE_BINS`) that show its line on the margin, counted as different tilts or places (two views at the
+    same tilt and in the same part of the picture count once), up to :data:`LASER_END_VIEWS`."""
+    out = {}
+    for n in names:
+        keys: dict[str, set] = {"near": set(), "mid": set(), "far": set()}
+        for v in views:
+            b = distance_bin("lasers", getattr(v, "distance_mm", None))
+            if b is None or not _view_shows(v, n):
+                continue
+            keys[b].add((tilt_bin(getattr(v, "face", None), getattr(v, "tilt_deg", None)),
+                         region_of(getattr(v, "center_uv", None), image_size)))
+        out[n] = {b: min(len(k), LASER_END_VIEWS[b]) for b, k in keys.items()}
+    return out
+
+
+def ends_full(ends: dict[str, dict[str, int]]) -> bool:
+    return all(e[b] >= need for e in ends.values() for b, need in LASER_END_VIEWS.items())
+
+
+def laser_rows(views: Sequence[Any], names: Sequence[str], image_size: tuple[int, int],
+               depth: dict[str, dict] | None) -> list[dict]:
+    """The Lasers step's rows, one per laser (CalibLaserRow): its views near / in the middle / far against what
+    each needs, and its depth error so far (``depth``: :meth:`ohs.server.calib_depth.LiveDepth.result`) with a word,
+    or None (under 4 views, or not fitted yet)."""
+    from ohs.server.calib_results import depth_grade, depth_text
+
+    ends = laser_ends(views, names, image_size)
+    rows = []
+    for n in names:
+        r = (depth or {}).get(n, {})
+        mm = r.get("depth_mm")
+        note = None if mm is not None else DEPTH_NOTES.get(r.get("why") or "views", DEPTH_NOTES["views"])
+        rows.append({"name": n, "label": line_label(n), **ends[n], "need": dict(LASER_END_VIEWS),
+                     "depth_mm": mm, "depth_text": depth_text(mm), "depth_grade": depth_grade(mm), "depth_note": note})
+    return rows
+
+
+def weak_hint(names: Sequence[str]) -> dict:
+    """What may help a laser whose depth error stays weak with both ends full (said once)."""
+    labels = [line_label(n) for n in names]
+    who = labels[0] if len(labels) == 1 else ", ".join(labels[:-1]) + " and " + labels[-1]
+    return _hint(WEAK_DEPTH_HINT.format(who=who, s="s" if len(labels) > 1 else ""))
+
+
+def four_head(names: Sequence[str]) -> bool:
+    """The four-laser head (a second level laser): its step text says how to get every line on the margin close up."""
+    return len(families(names).get("horizontal", [])) > 1
+
+
+def _ends_hint(d: Detection | None, views: Sequence[Any], names: Sequence[str],
+               image_size: tuple[int, int]) -> dict | None:
+    """Lasers: where the next view should be, so that every laser has its views at each end (:func:`laser_ends`)."""
+    ends = laser_ends(views, names, image_size)
+    for b in ("mid", "near", "far"):
+        short = [n for n in names if ends[n][b] < LASER_END_VIEWS[b]]
+        if not short:
+            continue
+        mm, inch = LASER_TARGETS[b]
+        cur = d.distance_mm if d is not None else None
+        way = None if cur is None or distance_bin("lasers", cur) == b else ("closer" if cur > mm else "farther")
+        verb = {"closer": "Move the board closer", "farther": "Move the board farther away", None: "Hold the board"}[way]
+        text = f"{verb}: about {mm} mm ({inch} in) from the scanner"
+        if all(ends[n][b] >= 1 for n in short):
+            text += ", at another tilt or place than the view there"
+        if len(short) < len(names):
+            labels = [line_label(n) for n in short]
+            text += (f", with the {labels[0] if len(labels) == 1 else ', '.join(labels[:-1]) + ' and ' + labels[-1]} "
+                     f"laser line{'s' if len(labels) > 1 else ''} on the white margin")
+        return _hint(text, distance=way)
+    return None
+
+
 # --------------------------------------------------------------------------- hints
 def _hint(text: str, region: tuple[int, int] | None = None, tilt: str | None = None,
           distance: str | None = None) -> dict:
@@ -1361,6 +1463,14 @@ def _line_hint(d: Detection) -> dict | None:
     return None
 
 
+def _view_names(views: Sequence[Any]) -> tuple:
+    for v in views:
+        pts = getattr(v, "line_points", None)
+        if pts:
+            return tuple(pts)
+    return tuple(STANDARD_LINES)
+
+
 def next_hint(kind: str, d: Detection | None, views: Sequence[Any], image_size: tuple[int, int],
               target_views: tuple[int, int]) -> dict | None:
     """What to do next (CalibHint), or None for the IMU."""
@@ -1387,14 +1497,22 @@ def next_hint(kind: str, d: Detection | None, views: Sequence[Any], image_size: 
         h = _distance_hint(kind, d, div)
         if h is not None:
             return h
-    elif kind == "lasers":
-        h = _distance_hint(kind, d, div)
+    elif kind == "lasers" and len(views) < target_views[1]:  # at the upper limit: finish (below)
+        names = tuple(d.names) if d is not None and d.names else _view_names(views)
+        unseen = [n for n in names if len(views) >= UNSEEN_AFTER and not any(_view_shows(v, n) for v in views)]
+        if len(unseen) == len(names):  # views that carry no line counts (a view is only taken with its lines on)
+            unseen = []
+        h = _ends_hint(d, views, [n for n in names if n not in unseen], image_size)
         if h is not None:
             return h
+        if unseen:  # never asked for for ever: said, with the way out
+            labels = [line_label(n) for n in unseen]
+            who = labels[0] if len(labels) == 1 else ", ".join(labels[:-1]) + " and " + labels[-1]
+            return _hint(UNSEEN_HINT.format(who=who, s="s" if len(unseen) > 1 else "", finish=finish_label(kind)))
         h = _tilt_hint(div, "15–30°")
         if h is not None:
             return h
-    else:  # check
+    elif kind == "check":
         h = _distance_hint(kind, d, div)
         if h is not None:
             return h
