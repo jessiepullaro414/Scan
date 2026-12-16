@@ -23,6 +23,7 @@ import dataclasses
 import json
 import shutil
 import time
+from pathlib import Path
 
 import pytest
 
@@ -88,15 +89,21 @@ def env(tmp_path_factory):
 
 
 @pytest.fixture
-def calls(monkeypatch):
-    """Every ``process_recording`` a stage runs, with the settings it was given (the real one runs)."""
+def calls(monkeypatch, env):
+    """Every ``process_recording`` a stage runs, with the settings it was given (the real one runs). The folder a Make
+    mesh keeps its frames' depth in (FEATURE_PLAN X4q-6) says where, not how: it is checked here and then left out."""
     import ohs.app.process as P
 
     real = P.process_recording
     seen: list[dict] = []
 
     def spy(rec, out, calib=None, params=None, progress=None, poses=None, **kw):
-        seen.append({"params": copy.deepcopy(params), "given_poses": poses is not None})
+        given = copy.deepcopy(params)
+        if given is not None and given.depth_cache_dir is not None:
+            kept = Path(given.depth_cache_dir)
+            assert kept.parent == env["root"] / "projects" and kept.name.startswith(".depth_cache."), kept
+            given = dataclasses.replace(given, depth_cache_dir=None)
+        seen.append({"params": given, "given_poses": poses is not None})
         return real(rec, out, calib, params=params, progress=progress, poses=poses, **kw)
 
     monkeypatch.setattr(P, "process_recording", spy)
