@@ -1189,6 +1189,13 @@ class GpuStereoMatcher:
     # ------------------------------------------------------------------ run
     def _run(self, left: np.ndarray, right: np.ndarray, lk_left: np.ndarray | None, lk_right: np.ndarray | None,
              *what: str) -> list[np.ndarray]:
+        return self._done(self._enqueue(left, right, lk_left, lk_right, what, block=True))
+
+    def _enqueue(self, left: np.ndarray, right: np.ndarray, lk_left: np.ndarray | None, lk_right: np.ndarray | None,
+                 what: tuple[str, ...], block: bool) -> tuple:
+        """Queue a frame's matching and the copies of ``what`` back. ``block``: the last copy waits (:meth:`_run`);
+        otherwise nothing waits (:meth:`start`) and the returned value keeps what must stay alive until
+        :meth:`_done`: the inputs, the copies' events and the outputs."""
         cl, q = self.cl, self.queue
         self._depth_fresh = False
         h, w = left.shape
@@ -1210,12 +1217,48 @@ class GpuStereoMatcher:
         events = [(name, launches.launch(q, kern, "matcher." + name, gs, ls)) for name, kern, gs, ls in self._calls]
         outs = [np.empty((h, w), np.float32) for _ in what]
         for i, (name, out) in enumerate(zip(what, outs)):
-            copies.append(cl.enqueue_copy(q, out, b[name], is_blocking=i == len(what) - 1))
+            copies.append(cl.enqueue_copy(q, out, b[name], is_blocking=block and i == len(what) - 1))
+        if not block:
+            q.flush()  # the device starts now
+        return what, outs, events, copies, hold
+
+    def _done(self, pending: tuple) -> list[np.ndarray]:
+        """The outputs of :meth:`_enqueue`, waited for (without holding Python's lock: the queue is in order, so the
+        last copy's event stands for all of it)."""
+        what, outs, events, copies, hold = pending
+        self.cl.wait_for_events([copies[-1]])  # at once after a blocking copy
         if self.profiling:
             self.last_timings_ms = {name: (e.profile.end - e.profile.start) * 1e-6 for name, e in events}
-        del copies, hold  # all done by now (the last copy was blocking): nothing left to wait for
+        del copies, hold  # all done by now: nothing left to wait for
         self._depth_fresh = "depth" in what and self.exact_division
         return outs
+
+    # ------------------------------------------------------------------ one frame ahead (X4q-5)
+    def start(self, kind: str, left: np.ndarray, right: np.ndarray, lk_left: np.ndarray | None = None,
+              lk_right: np.ndarray | None = None) -> tuple:
+        """Queue :meth:`depth_sigma` (``kind`` ``"depth_sigma"``) or :meth:`depth` (``"depth"``, only with
+        :attr:`exact_division`) of a pair and return at once; :meth:`finish` of the returned value gives what that
+        method returns. One at a time: no other call on this matcher until then (the device buffers are shared).
+        ``DepthEstimator.start`` uses it (ohs.vision.depth, "Depth one frame ahead")."""
+        if kind == "depth_sigma":
+            what = ("depth", "sigz") if self.exact_division else ("disp", "depth", "sigz")
+        elif kind == "depth" and self.exact_division:
+            what = ("depth",)
+        else:
+            raise ValueError(f"cannot start {kind!r} here")
+        return kind, self._start_run(left, right, lk_left, lk_right, what)
+
+    def _start_run(self, left: np.ndarray, right: np.ndarray, lk_left: np.ndarray | None,
+                   lk_right: np.ndarray | None, what: tuple[str, ...]) -> tuple:
+        return self._enqueue(left, right, lk_left, lk_right, what, block=False)
+
+    def finish(self, started: tuple) -> Any:
+        """The result of :meth:`start` (waits for the device without holding Python's lock)."""
+        kind, pending = started
+        outs = self._done(pending)
+        if kind == "depth":
+            return outs[0]
+        return (None, *outs) if len(outs) == 2 else tuple(outs)
 
     def device_depth(self) -> Any | None:
         """The device buffer with the depth map the last call returned (``float32`` mm, 0 = invalid;

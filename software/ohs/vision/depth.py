@@ -88,11 +88,26 @@ results with ``block_size=7`` and ``speckle_window_size`` around 200.
 Assumptions: rectification with ``CALIB_ZERO_DISPARITY`` (equal principal points, as produced by
 ``StereoCalibration.build``), so disparity is ``u_left - u_right``. One estimator per thread,
 because OpenCV matchers keep internal buffers (and the GPU matcher its command queue).
+
+Depth one frame ahead
+---------------------
+:meth:`DepthEstimator.start` begins a pair's depth and returns at once; :meth:`DepthEstimator.collect` gives
+what :meth:`~DepthEstimator.compute_with_sigma` (``sigma=True``) or :meth:`~DepthEstimator.compute` would
+have, the same arrays. Meanwhile the caller does other work (the live pipeline tracks the frame before:
+ENGINE_PLAN X4q-5, ``[live] depth_ahead``). On the CPU the depth is made in one worker thread
+(``ohs-depth``; SGBM releases Python's lock); on the GPU the matcher's work is queued and nothing waits
+until ``collect``. One job at a time: a new ``start``, any other call (``compute``, ``disparity``, ...),
+:meth:`~DepthEstimator.drop` and :meth:`~DepthEstimator.close` first collect a pending job and drop it,
+and ``collect`` of a job that is no longer pending raises, so a depth is never handed to another frame.
+A GPU failure in a job switches to the CPU when it is collected (as ``compute`` would in its turn),
+never at ``start``.
 """
 from __future__ import annotations
 
 import logging
 import math
+import threading
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, replace
 
 import cv2
@@ -334,6 +349,18 @@ class _LKRefiner:
         return out, sig
 
 
+@dataclass(eq=False)
+class DepthJob:
+    """A depth begun by :meth:`DepthEstimator.start` (module docstring, "Depth one frame ahead")."""
+
+    left: np.ndarray
+    right: np.ndarray
+    sigma: bool
+    future: Future | None = None  # the CPU: the worker thread's
+    card: tuple | None = None  # the GPU: what GpuStereoMatcher.start returned
+    error: BaseException | None = None  # the GPU failed to queue it: the CPU takes over at collect
+
+
 class DepthEstimator:
     """Rectified stereo pair -> depth map (mm, float32, 0 = invalid).
 
@@ -390,6 +417,9 @@ class DepthEstimator:
         # the matcher ("gpu" | "cpu") whose sigma model made the sigma compute_with_sigma last returned (SIGMA_MODELS)
         self.sigma_profile: str | None = None
         self._gpu = None
+        self._job: DepthJob | None = None  # the job begun by start() and not collected yet
+        self._pool: ThreadPoolExecutor | None = None  # the CPU's worker thread for start()
+        self._local = threading.local()  # in_job: this thread runs a job (it must not wait for itself)
         if p.backend != "cpu":
             self._gpu, self.backend_note = self._start_gpu()
             if self._gpu is not None:
@@ -526,6 +556,7 @@ class DepthEstimator:
     def disparity_with_sigma(self, left_r: np.ndarray, right_r: np.ndarray,
                              sigma: bool = True) -> tuple[np.ndarray, np.ndarray | None]:
         """Disparity (px, NaN = invalid) and, with ``sigma``, the sub-pixel step's ``sigma_LK`` (px, NaN = invalid)."""
+        self._settle()
         self._check_pair(left_r, right_r)
         p = self.params
         if p.normalize:
@@ -577,6 +608,7 @@ class DepthEstimator:
 
     def compute(self, left_r: np.ndarray, right_r: np.ndarray) -> np.ndarray:
         """Depth map in mm (float32, same size as the inputs, 0 = invalid)."""
+        self._settle()
         self._drop_gpu_if_too_small(left_r)
         if self._gpu is not None:
             self._check_pair(left_r, right_r)
@@ -595,25 +627,120 @@ class DepthEstimator:
         """Depth (mm, float32, 0 = invalid; the same as :meth:`compute`) and its standard deviation
         ``sigma_z`` (mm, 0 where the depth is invalid), :class:`SigmaModel` of this backend. Which backend's
         model that was is :attr:`sigma_profile` until the next call (a fallback mid-call: the CPU's)."""
+        self._settle()
         self._drop_gpu_if_too_small(left_r)
         if self._gpu is not None:
             self._check_pair(left_r, right_r)
             p = self.params
             ml, mr = (self._lcn(left_r), self._lcn(right_r)) if p.normalize else (left_r, right_r)
             try:
-                disp, depth, sigz = self._gpu.depth_sigma(ml, mr, left_r, right_r)
+                out = self._gpu.depth_sigma(ml, mr, left_r, right_r)
             except Exception as e:
                 self._gpu_failed(e)
             else:
-                if disp is not None:  # no exact division (the matcher sent the disparity): as compute(), convert on the CPU
-                    depth = self.depth_from_disparity(disp)
-                    sigz = np.where(depth > 0, sigz, np.float32(0.0)).astype(np.float32)
-                self.sigma_profile = "gpu"
-                return depth, sigz
+                return self._from_card(*out)
         disp, sig = self.disparity_with_sigma(left_r, right_r, sigma=True)
         depth = self.depth_from_disparity(disp)
         self.sigma_profile = "gpu" if self.backend == "gpu" else "cpu"  # sigma_z's model
         return depth, self.sigma_z(depth, sig)
+
+    def _from_card(self, disp: np.ndarray | None, depth: np.ndarray, sigz: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """:meth:`compute_with_sigma`'s result from what ``GpuStereoMatcher.depth_sigma`` gave."""
+        if disp is not None:  # no exact division (the matcher sent the disparity): as compute(), convert on the CPU
+            depth = self.depth_from_disparity(disp)
+            sigz = np.where(depth > 0, sigz, np.float32(0.0)).astype(np.float32)
+        self.sigma_profile = "gpu"
+        return depth, sigz
+
+    # ------------------------------------------------------------------ one frame ahead (module docstring)
+    @property
+    def pending(self) -> DepthJob | None:
+        """The job :meth:`start` began and nobody collected or dropped yet."""
+        return self._job
+
+    def start(self, left_r: np.ndarray, right_r: np.ndarray, sigma: bool = True) -> DepthJob:
+        """Begin the depth of a rectified pair and return at once; :meth:`collect` gives it: what
+        :meth:`compute_with_sigma` gives (``sigma``), or ``(compute(...), None)``. A job still pending is
+        dropped first. Raises as those methods do for pairs they refuse (shapes)."""
+        self._settle()
+        self._check_pair(left_r, right_r)
+        job = DepthJob(left_r, right_r, bool(sigma))
+        g = self._gpu
+        small = left_r.ndim == 2 and min(left_r.shape) < GPU_MIN_SIZE
+        if g is None:
+            if self._pool is None:
+                self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ohs-depth")
+            job.future = self._pool.submit(self._in_job, job)
+        elif not small and (job.sigma or g.exact_division):
+            p = self.params
+            ml, mr = (self._lcn(left_r), self._lcn(right_r)) if p.normalize else (left_r, right_r)
+            try:
+                job.card = g.start("depth_sigma" if job.sigma else "depth", ml, mr, left_r, right_r)
+            except Exception as e:  # the switch to the CPU waits for collect: the frame's own turn
+                job.error = e
+        # else (the GPU's rare cases: images too small for it, no exact division without sigma): made at collect
+        self._job = job
+        return job
+
+    def collect(self, job: DepthJob) -> tuple[np.ndarray, np.ndarray | None]:
+        """The depth (and sigma, else None) of the pair :meth:`start` began, waited for. Raises ``ValueError``
+        if the job is no longer pending (dropped by another call, or collected already)."""
+        if job is not self._job or job is None:
+            raise ValueError("this depth job is no longer pending: it was dropped or collected already")
+        self._job = None
+        return self._finish(job)
+
+    def drop(self) -> None:
+        """Collect a pending job and throw its depth away (nothing it made is used: not even the GPU's buffer,
+        :meth:`device_depth`)."""
+        job, self._job = self._job, None
+        if job is None:
+            return
+        try:
+            self._finish(job)
+        except Exception as e:  # noqa: BLE001 - an unwanted depth that failed: its failure is nobody's
+            log.debug("a depth begun ahead and no longer wanted failed: %s", e)
+        if self._gpu is not None:
+            self._gpu._depth_fresh = False
+
+    def close(self) -> None:
+        """Drop a pending job and end the CPU's worker thread (the estimator still works synchronously)."""
+        self.drop()
+        pool, self._pool = self._pool, None
+        if pool is not None:
+            pool.shutdown(wait=True)
+
+    def _settle(self) -> None:
+        """Before any other use: a pending job is dropped (not from the worker thread running it)."""
+        if self._job is not None and not getattr(self._local, "in_job", False):
+            self.drop()
+
+    def _in_job(self, job: DepthJob) -> tuple[np.ndarray, np.ndarray | None]:
+        """The CPU's worker thread: the job, as the synchronous call makes it."""
+        self._local.in_job = True
+        try:
+            return self._now(job)
+        finally:
+            self._local.in_job = False
+
+    def _now(self, job: DepthJob) -> tuple[np.ndarray, np.ndarray | None]:
+        if job.sigma:
+            return self.compute_with_sigma(job.left, job.right)
+        return self.compute(job.left, job.right), None
+
+    def _finish(self, job: DepthJob) -> tuple[np.ndarray, np.ndarray | None]:
+        if job.future is not None:
+            return job.future.result()
+        if job.card is not None:
+            try:
+                out = self._gpu.finish(job.card)
+            except Exception as e:  # as compute_with_sigma: keep going on the CPU
+                self._gpu_failed(e)
+            else:
+                return self._from_card(*out) if job.sigma else (out, None)
+        elif job.error is not None:
+            self._gpu_failed(job.error)
+        return self._now(job)
 
     def device_depth(self) -> tuple | None:
         """``(device, buffer)``: where on the GPU the depth map lies that :meth:`compute` or

@@ -160,6 +160,7 @@ def test_the_pipeline_marks_every_markerless_tracker_and_forgets_the_last_frame_
     try:
         p = FramePipeline.__new__(FramePipeline)
         p._closed = False
+        p._ahead, p.depth_estimator = None, None  # nothing begun ahead (X4q-5: mark_lost drops it)
         p.tracker, p.markerless, p._probe = tr, fusion, tr  # the probe the same object: marked once
         p._t_prev = 12.3
         p.features = _Odo()

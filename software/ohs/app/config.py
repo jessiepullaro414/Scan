@@ -177,6 +177,9 @@ class LiveConfig:
     max_waiting_seconds: float = 20.0
     # ENGINE_PLAN X4q-4b (2026-12-15): the live mesh snapshot is made in a worker process (ohs.server.mesh_worker)
     mesh_worker: bool = True
+    # ENGINE_PLAN X4q-5 (2026-12-15): the next frame's depth is made while a frame is tracked (ohs.app.pipeline,
+    # "Depth one frame ahead"); off until measured on the graphics card
+    depth_ahead: bool = False
 
 
 #: the smallest recorder budget the settings allow (``[live] max_waiting_mb`` / ``max_waiting_seconds``): 64 MB is
@@ -646,6 +649,12 @@ _KEY_DOCS = {
         "true: the live mesh shown while scanning is made in a second process, so making it does not\n"
         "stop the tracking and the camera (the same mesh; about 220 MB more memory while scanning).\n"
         "false: made in the app's own process, as before 2026-12-15."
+    ),
+    "live.depth_ahead": (
+        "true: while scanning, the next frame's depth is made while a frame is tracked (in a second\n"
+        "thread on the processor; queued on the graphics card), so more frames a second are tracked. The\n"
+        "same frames give the same model; each frame waits a little longer before it is shown.\n"
+        "false: one frame after the other, as before (the default)."
     ),
     "recording.uncompressed_while_scanning": (
         "true: a scan's frames are written uncompressed while it runs (the PNG compression would take\n"

@@ -10511,6 +10511,49 @@ A scan made in the app is now written as `.pgm` frame files (the same pixels, no
 - The stored report digests of `tests/test_app_process_unchanged.py` were out of date since X4l (2026-12-14), which added an empty `steps` entry to the report's temperature part: the reports of the two code states differ in that key only, every result file is identical. The digests follow it. The test runs on the processor path only, which is how it was missed.
 - Not checked on the real scanner: the camera writing 123 MB a second to the drive for a whole scan without "Saving is behind".
 
+## Where the time goes by core, and depth one frame ahead (FEATURE_PLAN X4q-5, 2026-12-15)
+
+The owner asked whether everything that can run on its own thread does. Measured with a sampler written for it
+(scratch `threads/core_use.py`: processor time of every thread each 100 ms, the engine's stages timed from outside), on
+the real scan of 2026-12-15 (193 s, replayed at the camera's pace), graphics-card path, Radeon 680M, 16 logical cores.
+
+| | cores in use (engine) | the loop's own thread | per frame |
+|---|---|---|---|
+| live scan | about 2.1 of 16 | busy 40 % of the time | 79.5 ms: depth 33.8 (98 % of it waiting for the card), tracking 37.4 (25.6 its own work), fusion 5.4 + 2.2, rectify 1.1 |
+| Make mesh, a 20 s slice | 1.9 of 16 | waiting 83 % of each frame | 189 ms: depth 106.3 (99 % waiting for the card), tracking 38.1 |
+
+- Live: the camera, the recorder and its writers, the laser pool, the preview encoders, the mesh worker process, the
+  board and the web server are already separate. What was in series: depth, then tracking, then fusion, with the card
+  and the processor taking turns.
+- Make mesh: depth is made three to four times per run, and the first part of Straighten runs on one core (22.5 s of the
+  stage's 59.8 s). Not changed here; listed in FEATURE_PLAN.
+
+**Depth one frame ahead** (`[live] depth_ahead`, off by default): the next frame's depth is begun while the current
+frame is tracked, and collected in its own turn. Card: enqueued without waiting, after the tracking filter that reads
+the matcher's depth buffer has finished; processor: one worker thread. A depth begun for a frame can only be used for
+that frame; one that is no longer wanted (pause, rewind, stop, an error, a preview call on the same estimator) is
+finished and thrown away, and the frame is then made in the ordinary way.
+
+| whole-scan replay, card | off | on |
+|---|---|---|
+| frames a second | 12.92, 12.87 | 15.92, 15.40 |
+| depth in the frame's time (median) | 28.8 ms | 0.02 ms |
+| ray cast / ICP (median) | 5.6 / 14.1 ms | 12.2 / 25.7 ms |
+| the frame's processing (median) | 67.3 ms | 58.5 ms |
+| frame captured to result shown (median) | 79.7 ms | 132.1 ms |
+| lost frames | 201, 134 | 921, 174 |
+
+- The gain is 20 to 23 %, not the sum of the two stages: depth and tracking share the one card, so tracking slows by
+  most of what depth gains. On this PC the limit is the graphics card, not the number of threads.
+- Tracking is not better for it on this scan: what decides a run is a wrong re-lock (X4q-3), and one run with it on went
+  wrong from 82 s. So it stays off; a card with more headroom may gain more and is to be measured before it is turned on.
+- Processor path, 30 s: 10.75 and 11.73 frames a second off, 13.53 on; shown 90-98 ms off, 148 ms on.
+- The same frames in the same order give the same result on or off: depth bit for bit, poses and mesh within the
+  processor path's own repeatability (its `sigma_z` differs by up to 6e-5 mm between two identical calls).
+- Checks: an independent read before the first run on the card (safe after mends; the mends are in); the card tests and
+  the replays above ran on the version before those mends, with no driver timeout; the mended version: 38 test files,
+  625 passed and 5 skipped on the graphics-card path, 601 passed and 29 skipped on the processor path.
+
 ## A rewind that timed out is answered truthfully; the live preview comes back after errors (FEATURE_PLAN D2, 2026-12-15)
 
 Second batch from the technical-debt review of the live path, with the two follow-ups of X4q-4b's second read.

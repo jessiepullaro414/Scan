@@ -34,6 +34,11 @@ copy's time. Until the worker is ready, and for the rest of the scan once it fai
 made in place as above. The live stats
 (and the recording's ``live_stats``) count the snapshots, those put off, and the longest wait.
 
+**Depth one frame ahead** (``[live] depth_ahead``, off by default, ENGINE_PLAN X4q-5): just before a
+frame is tracked, the newest frame is taken from the slot and, if it will be processed, its depth is
+begun (``FramePipeline.process(ahead=...)``); the loop processes that frame next. A command (a rewind),
+a pause or the switch-off (the frame goes to the preview), an error and the loop's end drop it.
+
 **Live laser points** are looked for on one processed frame in ``LIVE_LASER_EVERY`` (the
 recording keeps every frame; Make mesh finds the points again from it): the laser count adds the
 points found; between those frames the preview overlay and the per-frame count show the last ones
@@ -316,6 +321,11 @@ class ScanSession:
         # the worker process the mesh snapshots are made in ([live] mesh_worker; ohs.server.mesh_worker): started with
         # the recording, stopped with the scan; None: off, or not started
         self._use_mesh_process = bool(getattr(cfg.live, "mesh_worker", True))
+        # [live] depth_ahead (X4q-5, off by default): the next frame is taken while a frame is processed and its depth
+        # begun (FramePipeline.process(ahead=...)); _next_item holds it, (frame, t_recv, recorded), for the loop
+        self._depth_ahead = bool(getattr(cfg.live, "depth_ahead", False))
+        self._next_item: tuple | None = None
+        self.ahead_discarded = 0  # frames taken ahead and then not processed (a command, the loop's end)
         self._mesh_copyable = False  # the pipeline's reconstruction can be copied for the worker (set by ohs-scan)
         self._mesh_remote: Any = None
         self._remote_busy = False  # a copy is with the mesh thread / the worker: no second copy meanwhile
@@ -419,7 +429,7 @@ class ScanSession:
     def live_stats(self) -> dict:
         s = dict(self._stats)
         s["fps_pipeline"] = round(self.proc_rate.value(), 2)
-        s["dropped_frames"] = int(self._slot.dropped)
+        s["dropped_frames"] = int(self._slot.dropped) + int(self.ahead_discarded)  # replaced in the slot, or taken ahead
         s["camera_skipped"] = int(self.camera_skipped)
         s["gpu_fallback"] = self._gpu_fallback
         s["model"] = dict(self._model_counts)  # the last snapshot shown (also while paused, and after a rewind)
@@ -769,9 +779,24 @@ class ScanSession:
             safe_call("closing the live pipeline", pipe.close)
 
     def _loop(self, pipe: Any, tools: ViewTools) -> None:
+        try:
+            self._loop_frames(pipe, tools)
+        finally:  # a frame taken ahead is not processed: its depth is dropped (pipe.close would, too)
+            self._discard_next()
+            self._drop_ahead(pipe)
+
+    def _discard_next(self) -> None:
+        """The frame taken ahead is not processed: counted with the slot's dropped frames (live_stats)."""
+        if self._next_item is not None:
+            self._next_item = None
+            self.ahead_discarded += 1
+
+    def _loop_frames(self, pipe: Any, tools: ViewTools) -> None:
         while not self._stop_evt.is_set():
             self._handle_commands(pipe)
-            item = self._slot.take(timeout=0.05)
+            item, self._next_item = self._next_item, None  # the frame taken ahead comes first
+            if item is None:
+                item = self._slot.take(timeout=0.05)
             if item is None:
                 try:
                     self._maybe_mesh(pipe)
@@ -788,6 +813,7 @@ class ScanSession:
             if not recorded or self._state != "scanning" or self.disabled:
                 # not tracked (paused, ...): the next tracked frame's step would span this stretch
                 self._prev_step = self._motion = None
+                self._drop_ahead(pipe)  # before the preview: it uses the pipeline's depth estimator
                 try:
                     self._view(tools, frame, t_recv)
                 except Exception:
@@ -795,10 +821,14 @@ class ScanSession:
                 continue
             try:
                 lasers = self._lasers_due(pipe)
-                res = pipe.process(frame) if lasers else pipe.process(frame, lasers=False)
+                kw = {} if lasers else {"lasers": False}
+                if self._depth_ahead:
+                    kw["ahead"] = self._take_ahead
+                res = pipe.process(frame, **kw)
                 self._after(pipe, res, t_recv, lasers=lasers)
                 self._errors = 0
             except Exception as e:
+                self._drop_ahead(pipe)  # the pipeline dropped it already; the frame taken goes on as any frame
                 safe_call("counting the live processing's error", lambda e=e: self._frame_error(frame, e))
                 continue
             if self._retrying:  # outside the frame's try: a notice that cannot be sent is no frame error
@@ -808,6 +838,25 @@ class ScanSession:
             except Exception:
                 log.exception("live mesh snapshot failed")
                 self._mesh_dirty = False
+
+    def _take_ahead(self) -> Any:
+        """``FramePipeline.process``'s ``ahead`` ([live] depth_ahead): the newest frame, taken now (while the frame
+        before is processed) and kept for the loop's next turn. Its frame is given only if it will be processed
+        (recorded, scanning, on, no command waiting): its depth is then begun. Never waits."""
+        if self._next_item is not None or self._stop_evt.is_set() or not self._cmds.empty():
+            return None
+        item = self._slot.take(timeout=0)
+        if item is None:
+            return None
+        self._next_item = item
+        frame, _, recorded = item
+        return frame if recorded and self._state == "scanning" and not self.disabled else None
+
+    def _drop_ahead(self, pipe: Any) -> None:
+        """Drop the depth begun ahead, if any (the frame taken ahead goes on as any frame)."""
+        drop = getattr(pipe, "drop_ahead", None)
+        if drop is not None and getattr(pipe, "ahead_frame", None) is not None:
+            safe_call("dropping the depth begun ahead", drop)
 
     def _lasers_due(self, pipe: Any) -> bool:
         """Whether this processed frame looks for the laser lines (``LIVE_LASER_EVERY``). Without lasers (off, or none
@@ -859,6 +908,8 @@ class ScanSession:
         meanwhile: the tracker is put into its lost state first (``FramePipeline.mark_lost``), so the first retried
         frame must re-lock under the re-lock rules instead of being tracked as the next frame (measured 2026-12-15,
         t4/m6_gap.txt: tracked as the next frame, a view like the predicted one was fused 144.5 mm off)."""
+        if pipe is not None:  # nothing begun ahead from before the wait (mark_lost drops it too)
+            self._drop_ahead(pipe)
         mark_lost = getattr(pipe, "mark_lost", None)
         if mark_lost is not None:  # a pipeline without it (a test double) is left as it is
             safe_call("putting the tracker into its lost state", lambda: mark_lost("live processing was off"))
@@ -1133,6 +1184,9 @@ class ScanSession:
                 kind, arg, fut = self._cmds.get_nowait()
             except queue.Empty:
                 return
+            # the frame taken ahead is before the rewind's cut end: it is not processed, and its depth is dropped
+            self._discard_next()
+            self._drop_ahead(pipe)
             if fut.set_running_or_notify_cancel():
                 try:
                     if kind == "rewind":

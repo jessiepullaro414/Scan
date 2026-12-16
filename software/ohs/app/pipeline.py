@@ -257,6 +257,18 @@ cloud are in that world frame (mm).
 
 A pipeline is meant for single-threaded use: it is not thread-safe (OpenCV matchers and the
 Open3D voxel grids keep internal state). Use one instance per processing thread.
+
+Depth one frame ahead (ENGINE_PLAN X4q-5, 2026-12-15; the live scan's ``[live] depth_ahead``, off by
+default): :meth:`FramePipeline.process` with ``ahead`` (a function that gives the next frame, or None)
+asks for the next frame once this frame's depth is made and its tracking filter is done, just before
+it is tracked; that frame is rectified and its depth begun (``DepthEstimator.start``: one worker
+thread on the CPU, queued on the GPU) while this one is tracked, fused and its laser points made. The
+next ``process`` of that same frame object collects it instead of matching again; any other frame,
+:meth:`~FramePipeline.drop_ahead`, :meth:`~FramePipeline.mark_lost`, :meth:`~FramePipeline.reset`,
+:meth:`~FramePipeline.close` and an error in ``process`` collect it and drop it. A depth depends on
+the pair and the matcher only, nothing tracking changes, so the frames give the same depth, poses
+and model as without it. The tracking filter is collected before the next depth is begun: on the
+GPU it may read the matcher's depth buffer (``DepthEstimator.device_depth``), which that overwrites.
 """
 from __future__ import annotations
 
@@ -661,6 +673,18 @@ class LaserFrameResult:
     right_r: np.ndarray | None = None
 
 
+@dataclass(eq=False)
+class _Ahead:
+    """The next frame, its depth begun while the frame before is tracked (module docstring, "Depth one frame
+    ahead")."""
+
+    frame: Any  # the frame object: only a process() of this same object uses the depth
+    left_r: np.ndarray
+    right_r: np.ndarray
+    job: Any  # ohs.vision.depth.DepthJob
+    rectify_ms: float
+
+
 @dataclass
 class _Held:
     """A frame of the scan's start, held back until the start is over (module docstring, "The scan's start")."""
@@ -868,6 +892,7 @@ class FramePipeline:
         self.gpu_fallbacks: dict[str, str] = {}  # GPU stages that failed during the run (now on the CPU): stage -> reason
         self._hole_now: tuple[float, float] | None = None  # the hole factor of the frame's matcher (None: the model's)
         self._filter_pending: tuple | None = None  # (depth, the filter started for it), see _start_tracking_input
+        self._ahead: _Ahead | None = None  # the next frame, its depth begun (process(ahead=...))
         # the start of a scan tracks a second time on with_raw_depth (module docstring, "Detailed parts")
         self._probe: MarkerlessTracker | None = None
         self._probe_left = DETAIL_PROBE_FRAMES
@@ -976,7 +1001,8 @@ class FramePipeline:
         if f:
             try:
                 if pending is not None and pending[0] is depth:
-                    return f.finish(pending[1])
+                    # collected already (_settle_filter, before the next frame's depth was begun)
+                    return pending[1] if isinstance(pending[1], np.ndarray) else f.finish(pending[1])
                 del pending  # for another map: waited for and dropped
                 return f(depth)
             except Exception as exc:  # noqa: BLE001 - a GPU failure must not stop the scan
@@ -1003,6 +1029,51 @@ class FramePipeline:
             self._filter_pending = (depth, f.start(src))
         except Exception as exc:  # noqa: BLE001
             log.debug("the tracking filter could not be started ahead (%s)", exc)
+
+    def _settle_filter(self) -> None:
+        """Wait for a started tracking filter now (:meth:`tracking_input` then takes its map as it is): before the
+        next frame's depth is begun, which overwrites the matcher's depth buffer the filter may read. A failure is
+        left to :meth:`tracking_input`, which filters again."""
+        pending = self._filter_pending
+        f = self._track_filter_gpu
+        if pending is None or isinstance(pending[1], np.ndarray) or not f:
+            return
+        try:
+            self._filter_pending = (pending[0], f.finish(pending[1]))
+        except Exception as exc:  # noqa: BLE001
+            self._filter_pending = None
+            log.debug("the tracking filter started ahead failed (%s)", exc)
+
+    # ------------------------------------------------------------------ depth one frame ahead (module docstring)
+    @property
+    def ahead_frame(self) -> Any:
+        """The frame whose depth was begun ahead (``process(..., ahead=...)``) and not used yet, or None."""
+        return None if self._ahead is None else self._ahead.frame
+
+    def drop_ahead(self) -> None:
+        """Collect the depth begun ahead and drop it (it is used for no frame)."""
+        a, self._ahead = self._ahead, None
+        if a is not None and self.depth_estimator is not None:
+            self.depth_estimator.drop()
+
+    def _start_ahead(self, ahead: Callable[[], Any], tim: dict[str, float]) -> None:
+        """Ask ``ahead`` for the next frame and begin its depth. Whatever goes wrong here leaves the next frame to
+        be made in its own ``process`` (where it fails, if it does, on its own), never this frame."""
+        t0 = time.perf_counter()
+        try:
+            nxt = ahead()
+            if nxt is None:
+                return
+            t0 = time.perf_counter()
+            self._settle_filter()
+            left_r, right_r = self.rectifier.rectify(nxt.left, nxt.right)
+            rect_ms = _ms(t0)
+            job = self.depth_estimator.start(left_r, right_r, sigma=self.has_confidence)
+        except Exception as exc:  # noqa: BLE001
+            log.debug("the next frame's depth could not be begun ahead (%s)", exc)
+            return
+        self._ahead = _Ahead(nxt, left_r, right_r, job, rect_ms)
+        tim["depth_ahead_start"] = _ms(t0)
 
     def _make_track_filter_gpu(self, shape: tuple[int, ...]) -> TrackingFilterGpu | bool:
         """The GPU tracking filter for depth maps of ``shape``, or ``False`` (no GPU, or sizes it can't do)."""
@@ -1051,8 +1122,22 @@ class FramePipeline:
 
     # ------------------------------------------------------------------ processing
     def process(self, frame: StereoFrame, pose: np.ndarray | None = None,
-                clip_plane: tuple[np.ndarray, float] | None = None, lasers: bool = True) -> FrameResult:
+                clip_plane: tuple[np.ndarray, float] | None = None, lasers: bool = True,
+                ahead: Callable[[], Any] | None = None) -> FrameResult:
         """Process one raw stereo frame (``t_host`` = camera timestamp).
+
+        ``ahead`` (optional): a function that gives the next frame (or None), asked once just before this
+        frame is tracked; that frame's depth is begun meanwhile and used by the next ``process`` of the same
+        frame object (module docstring, "Depth one frame ahead"). An error here drops it."""
+        try:
+            return self._process(frame, pose, clip_plane, lasers, ahead)
+        except BaseException:
+            self.drop_ahead()
+            raise
+
+    def _process(self, frame: StereoFrame, pose: np.ndarray | None, clip_plane: tuple[np.ndarray, float] | None,
+                 lasers: bool, ahead: Callable[[], Any] | None) -> FrameResult:
+        """:meth:`process`.
 
         ``pose`` (optional, 4x4 ``T_wc``) skips tracking and fuses the frame at that pose, e.g. to
         reprocess with poses known from elsewhere. ``clip_plane`` (optional, ``(n, d)`` in this
@@ -1074,10 +1159,24 @@ class FramePipeline:
         n_fallbacks = len(self.gpu_fallbacks)
         t_start = time.perf_counter()
         self._held_now = None
+        mine = self._ahead  # this frame's depth begun ahead: used only for this same frame object
+        if mine is not None and mine.frame is not frame:
+            self.drop_ahead()
+            mine = None
+        if mine is not None and (self.depth_estimator is None or self.depth_estimator.pending is not mine.job):
+            # its depth was dropped meanwhile (another call on the estimator, e.g. the live preview's ViewTools, drops
+            # a pending job): the frame is made now, as if nothing had been begun
+            mine = None
+        self._ahead = None
 
-        t0 = time.perf_counter()
-        left_r, right_r = self.rectifier.rectify(frame.left, frame.right)
-        tim["rectify"] = _ms(t0)
+        if mine is not None:
+            left_r, right_r = mine.left_r, mine.right_r
+            tim["rectify"] = mine.rectify_ms
+            extra["depth_ahead"] = True
+        else:
+            t0 = time.perf_counter()
+            left_r, right_r = self.rectifier.rectify(frame.left, frame.right)
+            tim["rectify"] = _ms(t0)
 
         # the laser lines are extracted in two CPU threads while the depth runs (on the GPU, or in
         # SGBM's own threads) and, when they take longer than it, while the frame is tracked
@@ -1092,14 +1191,17 @@ class FramePipeline:
         depth = sigma = seen = None
         if self.depth_estimator is not None:
             t0 = time.perf_counter()
+            if mine is not None:  # tim["depth"] is then what is left to wait for
+                depth, sigma = self.depth_estimator.collect(mine.job)
             if self.has_confidence:
-                depth, sigma = self.depth_estimator.compute_with_sigma(left_r, right_r)
+                if mine is None:
+                    depth, sigma = self.depth_estimator.compute_with_sigma(left_r, right_r)
                 # the frame is fused with the hole factor of the matcher that made its sigma (REVIEW F7)
                 prof = self.depth_estimator.sigma_profile or "cpu"
                 extra["depth_profile"] = prof
                 sm = SIGMA_MODELS[prof]
                 self._hole_now = (sm.hole_amp, sm.hole_r_px)
-            else:
+            elif mine is None:
                 depth = self.depth_estimator.compute(left_r, right_r)
             tim["depth"] = _ms(t0)
             if self.depth_estimator.gpu_failure is not None and "depth" not in self.gpu_fallbacks:
@@ -1133,6 +1235,9 @@ class FramePipeline:
                 laser_points, left_r, right_r, self.K, self.baseline, self._laser_planes, self.laser_params,
                 depth=depth if seen is None else seen, depth_sigma=sigma, rejected=rejected, depth_gaps=gaps,
                 exclude=self._laser_skip, left_out_counts=dropped))
+
+        if ahead is not None and self.depth_estimator is not None:  # the next frame's depth, while this one is tracked
+            self._start_ahead(ahead, tim)
 
         t0 = time.perf_counter()
         if pose is not None:
@@ -1885,6 +1990,7 @@ class FramePipeline:
         from the last tracked frame as from the one before). Its counts, the trajectory and the models stay. The marker
         tracker keeps no step from frame to frame (each frame is posed from the tag map): left alone."""
         self._check_open()
+        self.drop_ahead()  # the frame chosen ahead came before the camera moved unobserved: its caller drops it too
         done = []
         for trk in (self.tracker, self.markerless, self._probe):
             # the fusion model may be a ConfidenceTsdf (no tracking state: nothing to mark)
@@ -1905,6 +2011,7 @@ class FramePipeline:
         Calibration, parameters and buffered IMU samples are kept.
         """
         self._check_open()
+        self.drop_ahead()
         if self.markerless is not None:
             self.markerless.reset()
         if self.dual_model:
@@ -1933,6 +2040,9 @@ class FramePipeline:
     def close(self) -> None:
         """Release the voxel grids and trackers. The pipeline cannot be used afterwards."""
         self._closed = True
+        self.drop_ahead()
+        if self.depth_estimator is not None:  # its worker thread for a depth begun ahead ends
+            self.depth_estimator.close()
         self._start = None  # frames still held back are dropped
         if self._laser_pool is not None:
             self._laser_pool.shutdown(wait=True)
