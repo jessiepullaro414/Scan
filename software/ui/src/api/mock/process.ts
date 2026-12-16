@@ -256,6 +256,8 @@ export class MockProcess {
   private host: MockHost;
   private find: ScanLookup;
   private studios = new Map<string, Studio>();
+  /** The meshes of scans imported from a file (importing.ts), by "pid/sid": their base, as the engine adopts them. */
+  private imported = new Map<string, TriMesh>();
   private recipes: Recipe[] = BUILTINS.map((r) => ({ ...r }));
   /** The made-up deviation of each scan's current mesh version. */
   private devs = new Map<string, { info: DeviationInfo; bin: ArrayBuffer }>();
@@ -581,6 +583,12 @@ export class MockProcess {
     return d;
   }
 
+  /** A scan imported from a file: its mesh becomes the base (the engine's track stage, "Imported from a file"). */
+  adoptImported(p: Project, s: Scan, mesh: TriMesh) {
+    this.imported.set(`${p.id}/${s.id}`, mesh);
+    this.studios.delete(`${p.id}/${s.id}`);
+  }
+
   /** The current mesh as a file (mesh.ply / mesh.stl / mesh.obj), or null when there is none. */
   meshFile(p: Project, s: Scan, name: string): ArrayBuffer | null {
     const st = this.ensure(p, s);
@@ -621,7 +629,12 @@ export class MockProcess {
       files: { version: -1 },
     };
     this.studios.set(k, st);
-    if (s.status === "processed") this.seedProcessed(st, s);
+    const imported = this.imported.get(k);
+    if (imported) {
+      patchStage(st, "track", { state: "done", summary: "Imported from a file", when: s.created });
+      st.base = { mesh: imported, stage: "track" };
+      this.setCurrent(st, imported);
+    } else if (s.status === "processed") this.seedProcessed(st, s);
     else if (s.status === "failed")
       patchStage(st, "track", { state: "failed", summary: FAILURE_TEXT.process_track, when: s.created });
     return st;
@@ -686,6 +699,7 @@ export class MockProcess {
 
   /** 409 for a merged scan (M4): it has no recording, so nothing that goes through the frames again. */
   private needRecording(s: Scan) {
+    if (s.imported) throw new HttpError(409, "This scan was imported from a file, it has no recording, so its mesh cannot be made again here.", "It can still be aligned, edited, measured, compared and exported.");
     if (s.merged_from?.length) throw new HttpError(409, "this scan has no recording", "it was merged from other scans: change those and merge them again");
   }
 

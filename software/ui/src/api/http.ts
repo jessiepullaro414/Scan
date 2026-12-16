@@ -23,6 +23,7 @@ import type {
   ComparisonAlignAnswer,
   ComparisonAlignRequest,
   ComparisonState,
+  ImportUnit,
   RefDeviation,
   RefDeviationInfo,
   ReferenceList,
@@ -634,6 +635,22 @@ export const api = {
     }
     if (!res.ok) throw await toApiError(res, path);
     return (await res.json()) as ReferenceModel;
+  },
+  /**
+   * Import a scan made by another scanner (PLY, OBJ or STL) into the project, sent as a reference model is: the file's
+   * bytes as the body, its name and unit in the query. Answers the new scan (processed, `imported` set). 422 for another
+   * format, an empty or broken file, or one without geometry; 413 above the size limit. A point cloud takes some seconds.
+   */
+  importScan: async (pid: string, file: Blob, name: string, unit: ImportUnit): Promise<Scan> => {
+    const path = `/api/projects/${enc(pid)}/scans/import?name=${enc(name)}&unit=${enc(unit)}`;
+    let res: Response;
+    try {
+      res = await fetchImpl(path, { method: "POST", headers: { "Content-Type": "application/octet-stream", Accept: "application/json" }, body: file });
+    } catch {
+      throw new ApiError(0, "Can't reach the OpenHandScan engine", UNREACHABLE_HINT, path);
+    }
+    if (!res.ok) throw await toApiError(res, path);
+    return (await res.json()) as Scan;
   },
   renameReference: (pid: string, rid: string, name: string) => patch<ReferenceModel>(`/api/projects/${enc(pid)}/references/${enc(rid)}`, { name }),
   /** Also removes the comparisons of the project's scans that use it. */

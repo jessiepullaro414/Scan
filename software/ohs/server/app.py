@@ -58,6 +58,7 @@ from ohs.server.cad import CadExport
 from ohs.server.disk import project_disk_use
 from ohs.server.features import FeatureManager
 from ohs.server.flush import FlushManager
+from ohs.server.importing import ImportManager
 from ohs.server.keep import KeepManager
 from ohs.server.protocol import PROTOCOL_VERSION, ApiError, dumps, jsonable, sentence
 from ohs.server.reference import ReferenceManager
@@ -709,6 +710,14 @@ def create_app(config: Any = None, *, projects_dir: Any = None, static_dir: Any 
 
     # UX_PLAN U7, U50: rename a scan, move it to the trash; the trash (plain functions: they move folders)
     trash = TrashManager(st.projects)
+
+    # a scan made by another scanner (ohs/server/importing.py): the file is the raw request body, as a reference's
+    imports = ImportManager(st)
+    app.state.imports = imports
+
+    @app.post("/api/projects/{pid}/scans/import")
+    async def scans_import(pid: str, request: Request, name: Optional[str] = None, unit: Optional[str] = None) -> JSONResponse:
+        return _json(await imports.upload(pid, name, unit, request.headers.get("content-length"), request.stream()))
 
     @app.patch("/api/projects/{pid}/scans/{sid}")
     def scans_rename(pid: str, sid: str, body: NameBody) -> JSONResponse:

@@ -36,6 +36,7 @@ from typing import Any
 
 import numpy as np
 
+from ohs.server.projects import IMPORTED_NO_RECORDING
 from ohs.server.protocol import ApiError, jsonable, plain_reason
 
 __all__ = ["PassManager", "MERGE_NOTE", "CHAIN_STEPS"]
@@ -133,6 +134,8 @@ class PassManager:
         entry = entry if entry is not None else self.st.projects.scan_entry(pid, sid)
         name = entry.get("name", sid)
         merged = entry.get("merged_from") or []
+        if entry.get("imported"):  # made by another scanner (ohs.server.importing): a pass can be aligned to it only
+            return f"\"{name}\" cannot be merged: {IMPORTED_NO_RECORDING}, and a merge fuses the frames again"
         if not merged:
             rec = self.st.projects.recording_dir(pid, sid)
             if not (rec / "frames.csv").is_file():

@@ -27,7 +27,7 @@ import numpy as np
 
 from ohs.server.jobs import JobCancelled, failure_notice
 from ohs.server.protocol import ApiError, jsonable
-from ohs.server.projects import free_name, refuse_taken_name
+from ohs.server.projects import IMPORTED_NO_RECORDING, free_name, refuse_taken_name
 
 __all__ = ["AlignManager"]
 
@@ -215,6 +215,11 @@ class AlignManager:
             raise ApiError(409, f"The scan \"{name}\" has no mesh yet.", "Press Make mesh for it on the project page first.")
         rec = self.st.projects.recording_dir(pid, sid)
         if need_recording:  # a merge fuses the frames again: it needs them and their poses
+            if entry.get("imported"):  # made by another scanner (ohs.server.importing): only its mesh is here
+                raise ApiError(409, f"The scan \"{name}\" cannot be merged: {IMPORTED_NO_RECORDING}, and a merge fuses "
+                                    "the scans' recordings again.",
+                               "Merge scans that were recorded here. This one can still be aligned, edited, measured, "
+                               "compared and exported.")
             if entry.get("keep") == "standard" and not (rec / "frames.csv").is_file():  # FEATURE_PLAN R2
                 raise ApiError(409, f"The scan \"{name}\" cannot be merged: its recording was removed to free space (it "
                                     "keeps the result only).", "Merge scans that still have their recordings. This one can "

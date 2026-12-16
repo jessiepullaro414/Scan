@@ -292,6 +292,7 @@ The software has so far been tested on simulated scans. Measured there (software
 | **This mesh has no confidence data: ...** | The mesh was made without a graphics card or by an earlier version. | Make the mesh again on a computer with a graphics card. |
 | **This scan's recording was removed to free space (it keeps its result only). Only a new scan of the part can make the mesh again.** | You chose **Keep the result only** for this scan. | Scan the part again. |
 | **The stage files this needs were removed to free space. Make mesh, or Follow the camera, builds them again from the recording.** | You freed space on this scan. | Click **Make mesh**, or run Follow the camera. |
+| **This scan was imported from a file, it has no recording, so its mesh cannot be made again here.** | The mesh came from another scanner. | Align, edit, measure, compare or export it; scan the part here for a mesh made from frames. |
 | **This scan was merged from other scans and has no recording of its own. Merge those scans again to make it again.** | A merged scan cannot be made from frames. | Merge the scans again (see [align-merge.md](align-merge.md)). |
 | **The new mesh could not take the place of the earlier one, because a file of this scan is open in another program. The earlier mesh is kept as it was.** | Another program holds a file of the scan. | Close that program, then press **Make mesh** again. |
 | **The Edit mesh page needs OpenHandScan engine 0.3 or newer.** | The engine is too old for this page. | Update the engine. Make mesh and the viewer still work. |

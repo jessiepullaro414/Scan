@@ -37,7 +37,7 @@ The page needs two scans with a mesh; otherwise it says **Two scans with a mesh 
 
 - **The two scans**: **Stays in place** is the first scan; **Moved onto it** is the second. Choose them from the lists. **Swap the two** changes which stays; the picked points are kept.
 - The 3D view shows them **Side by side** (each in its own view, to pick points) or **Both together** (after aligning, the second moved onto the first).
-- A scan marked **(merged)**, **(result only)** or **(no recording)** in the lists can be aligned to but not merged (see [Merge into a new scan](#merge-into-a-new-scan)).
+- A scan marked **(merged)**, **(imported)**, **(result only)** or **(no recording)** in the lists can be aligned to but not merged (see [Merge into a new scan](#merge-into-a-new-scan)).
 
 ## Was the part moved between the scans?
 
@@ -259,6 +259,7 @@ So: merge to fill in what one scan could not see. To measure a feature, use the 
 | **Merge at your points although the shapes did not confirm them?** | The confirmation for the above. | **Merge anyway**, or check your points (two may be swapped) and align again. |
 | **Merge although a pair disagrees?** | Several scans: not all placed, or a pair disagrees by more than 2 mm. | Look at the scans together first; pick points and align again if one does not sit. |
 | "… is not placed, so the scans cannot be merged yet." | A scan of the list has no pose. | Pick points between it and a placed scan, or remove it. |
+| **“…” cannot be merged** | It was imported from another scanner's file and has no recording. | Align to it; merge scans that were recorded here. |
 | **“…” cannot be merged again** | It is a merged scan and has no recording of its own. | Align to it; merge the scans that were recorded instead. |
 | **“…” cannot be merged** | Its recording was removed to free space, or is not on disk. | Choose scans that still have their recordings. |
 | "Another scan of this project is already called “…”." | The merged scan's name is taken. | Click **Use “…”** or type another name. |

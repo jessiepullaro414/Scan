@@ -56,6 +56,23 @@ export const KEEP_CHOICE: Record<KeepChoice, { title: string; text: string }> = 
   },
 };
 
+/** A choice's title and text for this scan: an imported scan never had a recording, so the words name none. */
+export function keepChoice(c: KeepChoice, scan: Pick<Scan, "imported"> | null): { title: string; text: string } {
+  if (c === "standard" && scan?.imported)
+    return {
+      title: KEEP_CHOICE.standard.title,
+      text:
+        "The undo history is removed. The mesh, the report and the saved fitted shapes stay: the mesh can still be edited, " +
+        "measured and exported. This cannot be undone.",
+    };
+  return KEEP_CHOICE[c];
+}
+
+/** The choices the dialog offers: those that keep a recording are not offered for an imported scan, which has none. */
+export function keepChoices(scan: Pick<Scan, "imported"> | null): KeepChoice[] {
+  return scan?.imported ? ["standard"] : KEEP_CHOICES;
+}
+
 /** "30 frames a second" (whole numbers; one decimal below 10). */
 export function fpsText(fps: number): string {
   const v = fps >= 10 ? Math.round(fps) : Math.round(fps * 10) / 10;
@@ -78,14 +95,16 @@ export function thinnedLine(thinned: Scan["thinned"] | ScanKeepPlan["thinned"] |
 }
 
 /** The hover text of that label: what was removed and when, and what is on disk again since (R1's numbers). */
-export function keepTitle(scan: Pick<Scan, "keep" | "freed" | "thinned">, disk?: ScanDiskUse | null, when?: (iso: string) => string): string {
+export function keepTitle(scan: Pick<Scan, "keep" | "freed" | "thinned" | "imported">, disk?: ScanDiskUse | null, when?: (iso: string) => string): string {
   const mode = scan.keep ?? "full";
   if (mode === "full") return "";
   const freed = scan.freed ?? [];
   const total = freed.reduce((a, f) => a + f.bytes, 0);
   const last = freed.length ? freed[freed.length - 1].when : null;
   const what =
-    mode === "standard"
+    mode === "standard" && scan.imported
+      ? "its undo history was removed"
+      : mode === "standard"
       ? "its recording, processing stages and undo history were removed"
       : scan.thinned
         ? "half of the camera frames, its processing stages and undo history were removed"
@@ -106,8 +125,8 @@ export function keepTitle(scan: Pick<Scan, "keep" | "freed" | "thinned">, disk?:
 }
 
 /** Whether the scan still has the frames its mesh is made from (a merged scan, or one that keeps its result only, has not). */
-export function canRemake(scan: Pick<Scan, "has_recording" | "merged_from" | "keep">): boolean {
-  return scan.has_recording !== false && scan.keep !== "standard" && !scan.merged_from?.length;
+export function canRemake(scan: Pick<Scan, "has_recording" | "merged_from" | "keep" | "imported">): boolean {
+  return scan.has_recording !== false && scan.keep !== "standard" && !scan.merged_from?.length && !scan.imported;
 }
 
 // ---------------------------------------------------------------- what a freed scan can still run
@@ -129,13 +148,15 @@ export const BLOCK = {
   stagesGone: "The stage files this needs were removed to free space. Make mesh, or Follow the camera, builds them again from the recording.",
   merged: "This scan was merged from other scans and has no recording of its own. Merge those scans again to make it again.",
   noRecording: "This scan has no recording. Record the part again to make a new mesh.",
+  imported: "This scan was imported from a file, it has no recording, so its mesh cannot be made again here.",
 } as const;
 
 /** The actions that read the recording's frames (the engine's `_need_recording`). */
 const READS_FRAMES: StageAction[] = ["make_mesh", "track", "straighten", "fuse", "spacetime", "recipe_all"];
 
 /** Why the scan has no frames to read, in the engine's order, or null when it has them. */
-function noFrames(scan: Pick<Scan, "keep" | "has_recording" | "merged_from">): string | null {
+function noFrames(scan: Pick<Scan, "keep" | "has_recording" | "merged_from" | "imported">): string | null {
+  if (scan.imported) return BLOCK.imported;
   if (scan.keep === "standard") return BLOCK.resultOnly;
   if (scan.merged_from?.length) return BLOCK.merged;
   if (scan.has_recording === false) return BLOCK.noRecording;
@@ -167,10 +188,11 @@ function filesGone(stage: StageLite | undefined, freedAt: number): boolean {
  * process state (`state` null) only the recording decides.
  */
 export function stageBlock(
-  scan: Pick<Scan, "keep" | "freed" | "has_recording" | "merged_from">,
+  scan: Pick<Scan, "keep" | "freed" | "has_recording" | "merged_from" | "imported">,
   state: StagesLite | null,
   action: StageAction,
 ): string | null {
+  if (scan.imported) return BLOCK.imported; // the engine refuses every stage of an imported scan, Refine with lasers too
   if (READS_FRAMES.includes(action)) {
     const why = noFrames(scan);
     if (why) return why;
@@ -188,7 +210,7 @@ export function stageBlock(
 }
 
 /** Why Make mesh (Remake, Rebuild) cannot run on this scan, or null: the same rule as `stageBlock(…, "make_mesh")`. */
-export function remakeBlock(scan: Pick<Scan, "keep" | "freed" | "has_recording" | "merged_from">): string | null {
+export function remakeBlock(scan: Pick<Scan, "keep" | "freed" | "has_recording" | "merged_from" | "imported">): string | null {
   return stageBlock(scan, null, "make_mesh");
 }
 

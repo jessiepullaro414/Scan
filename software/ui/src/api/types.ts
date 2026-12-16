@@ -76,6 +76,8 @@ export type Scan = {
   result: ScanResult | null;
   /** M4: present on a merged scan: the scans it was made from. A merged scan has no recording of its own. */
   merged_from?: { id: string; name: string }[];
+  /** Present on a scan made by another scanner and imported from a file: like a merged scan it has no recording. */
+  imported?: ImportedFrom;
   /** R2: what the user chose to keep on disk ("full" until space was freed); says what was removed. */
   keep?: KeepMode;
   /** R2: each time the scan's space was freed. */
@@ -92,6 +94,30 @@ export type Scan = {
   camera_skipped?: number;
   /** SR7: the frames that could not be saved while recording (not in `n_frames`); absent on older scans (not known). */
   frames_not_written?: number;
+};
+
+/** The units a scan file can be imported in ("auto": the engine judges from the part's size, as for a CAD model). */
+export type ImportUnit = "auto" | "mm" | "cm" | "m" | "in";
+
+/**
+ * Where an imported scan came from (`POST /api/projects/{pid}/scans/import`): the file, its format, the unit its numbers
+ * were read in (`unit_assumed`: chosen by the engine, not the user), whether it held only points (then meshed), and
+ * the mesh's size as imported. `n_points`: the points of a point cloud.
+ */
+export type ImportedFrom = {
+  file: string;
+  format: "ply" | "obj" | "stl";
+  unit: Exclude<ImportUnit, "auto">;
+  unit_assumed: boolean;
+  points_only: boolean;
+  /** The part's size as imported, mm (x, y, z), and the engine's sentence saying it and the unit. */
+  size_mm: [number, number, number];
+  size_text: string;
+  n_vertices: number;
+  n_faces: number;
+  n_points?: number;
+  /** Of a point cloud: the detail the surface was made at, mm; walls under about two of these may be closed. */
+  cell_mm?: number;
 };
 
 /** R3: what a recording thinned to the frames Standard quality uses holds, and held before. */

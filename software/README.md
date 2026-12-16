@@ -361,6 +361,35 @@ next frame once the scanner turned DEG degrees, or after N recorded frames; a sc
 turning is caught by the gap alone), `--poisson` (watertight Poisson mesh), `--start` / `--stop`
 (frame range). The calibration comes from the recording itself; `--calib PATH` overrides it.
 
+### Import a scan from another scanner
+
+A mesh or point cloud made by another 3D scanner (for example exported from Creality Scan,
+Revopoint or Einstar) can become a scan of a Studio project. On the project page press
+**Import scan**, pick or drop the file (PLY, OBJ or STL, up to 100 MB) and choose its unit:
+
+- **Auto** (the default): the numbers are read as millimetres when that makes the part's longest
+  side 10 mm to 2 m. Otherwise the app does not guess: it says how large the part would be in each
+  unit, and asks you to choose.
+- **mm, cm, m, inch**: when you know the unit; it is used whatever size it gives. Most scanners
+  save in millimetres.
+
+After the import the app always says the part's size in mm and the unit it read, in the message,
+in the scan's notes and in its report. Check that size: files do not say their unit.
+
+The imported scan can be opened, measured, aligned with other scans, compared with a CAD model,
+edited and exported like any other. It has no recording, so its mesh cannot be made again, and it
+cannot be merged with other scans (a merge works from the scans' recordings); the app says so
+where it applies.
+
+Nothing thin is lost: points are joined only where the file gives them exactly the same
+position, and only triangles with exactly no area (a line or a point) are left out, so a plate a
+fraction of a millimetre thick keeps both its sides. Whatever is left out is counted in the scan's
+notes. A file of points only (no faces) is made into a surface; walls thinner than about two of
+its detail steps may come out closed, and the app says that size in mm. Import a mesh when you
+have one. A file of points may hold up to 1,000,000 points with directions (normals), 400,000
+without; a larger one is refused, not thinned out. The colours of a PLY mesh are kept; those of an
+OBJ file or of a file of points are not, and the notes say so.
+
 ### The GPU and `ohs bench`
 
 Processing uses the GPU when the PC has one: NVIDIA, AMD or Intel, discrete or integrated, through

@@ -83,12 +83,12 @@ export function pathWarningChip(report: unknown): { text: string; title: string 
  * The title over the report's other notes. A merge's notes say what it left out and what it kept (a raised area that
  * may be a thin part); the scan's summary has them as one list, without the server's grouping, so the title fits both.
  */
-export function notesTitle(merged: boolean): string {
-  return merged ? "Notes from the merge" : "Notes on making the mesh";
+export function notesTitle(merged: boolean, imported = false): string {
+  return imported ? "Notes from the import" : merged ? "Notes from the merge" : "Notes on making the mesh";
 }
 
 /** The scan row's chip for the report's other notes (a merged scan's: what the merge left out); null when none. */
-export function notesChip(report: unknown, merged: boolean): { text: string; title: string } | null {
+export function notesChip(report: unknown, merged: boolean, imported = false): { text: string; title: string } | null {
   const said = splitWarnings(report).other;
-  return said.length ? { text: notesTitle(merged), title: said.join(" ") } : null;
+  return said.length ? { text: notesTitle(merged, imported), title: said.join(" ") } : null;
 }

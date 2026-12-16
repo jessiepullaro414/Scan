@@ -43,6 +43,7 @@ const notes = notesChip({ warnings: [MERGE, ENGINE] }, true);
 // summary has them as one list without the server's grouping: a title that fits both (UX_PLAN, noticed with R1)
 check(!!notes && notes.text === "Notes from the merge" && notes.title === MERGE, `the merge's chip: ${JSON.stringify(notes)}`);
 check(notesTitle(true) === "Notes from the merge" && notesTitle(false) === "Notes on making the mesh", "the titles");
+check(notesTitle(true, true) === "Notes from the import" && notesChip({ warnings: ["x"] }, true, true)!.text === "Notes from the import", "an imported scan's notes are the import's");
 check(!/left out/.test(notesTitle(true)), "not “What the merge left out” over a note that says something was kept");
 check(notesChip({ warnings: [ENGINE] }, true) === null && notesChip({ frames: {} }, false) === null, "no notes: no chip");
 // an older engine's sentence (with "GPU") is still the path's

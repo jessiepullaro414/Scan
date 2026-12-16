@@ -216,7 +216,7 @@ export function RecipesPanel({
   sid: string;
   state: ProcessState;
   busy: boolean;
-  scan?: Pick<Scan, "keep" | "freed" | "has_recording" | "merged_from">;
+  scan?: Pick<Scan, "keep" | "freed" | "has_recording" | "merged_from" | "imported">;
 }) {
   // R2: "Everything" reads the recording again (lib/keepMode.ts)
   const allBlocked = scan ? stageBlock(scan, state, "recipe_all") : null;

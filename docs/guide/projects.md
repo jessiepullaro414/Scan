@@ -6,6 +6,7 @@ On this page:
 
 - [What a project and a scan are](#what-a-project-and-a-scan-are)
 - [Create, rename and open a project](#create-rename-and-open-a-project)
+- [Import a scan from another scanner](#import-a-scan-from-another-scanner)
 - [The project page](#the-project-page)
 - [What a scan's status means](#what-a-scans-status-means)
 - [Rename a scan](#rename-a-scan)
@@ -27,6 +28,8 @@ A **scan** is one pass of the scanner over the part. Every scan keeps its **reco
 
 A **merged scan** is made by merging two or more scans of the same part (see [align-merge.md](align-merge.md)). It has a mesh but no recording of its own.
 
+An **imported scan** is a file made by another 3D scanner (see [Import a scan from another scanner](#import-a-scan-from-another-scanner)). It has a mesh but no recording either.
+
 ## Create, rename and open a project
 
 To create a project:
@@ -41,6 +44,23 @@ To open a project, click its card on Home. When you point at a card, a **Scan** 
 To rename the project you have open, click the pencil button (**Rename project**) at the top of the project page, type the new name and click **Rename**.
 
 With more than four projects, Home shows a **Search projects** box.
+
+## Import a scan from another scanner
+
+A scan exported from another 3D scanner's software, as a PLY, OBJ or STL file of at most 100 MB, can become a scan of your project.
+
+1. On the project page, click **Import scan**.
+2. Drop the file on the dialog, or click **Choose file…**.
+3. Leave **Unit of the file** on **Auto**, or pick **mm**, **cm**, **m** or **inch** if you know it.
+4. Click **Import**.
+
+**Check the size.** These files do not say their unit. **Auto** reads the numbers as millimetres when that makes the part's longest side 10 mm to 2 m. Outside that it does not guess: it says how large the part would be in each unit and asks you to choose. After every import the app says the part's size in mm. If the size is wrong, import the file again with another unit, and move the wrong one to the trash.
+
+**A mesh keeps its thin parts.** Nothing is joined or smoothed. Only triangles with no area at all, or with a corner that is missing from the file, are left out, and the scan's notes count them.
+
+**A file with only points** (a point cloud, with no faces) is made into a surface first. Walls thinner than about two of its detail steps can come out closed; the notes say that size in mm. When the other software can export a mesh, import the mesh instead. A point cloud of more than 400,000 points (1,000,000 when the file holds their directions, also called normals) is refused: export it with fewer points, or as a mesh.
+
+You can view, measure, align, compare, edit and export an imported scan like any other. Because it has no recording, its mesh cannot be made again, and it cannot be merged with other scans. Its report says which file it came from, its size and its unit, so a reader can see that it was not measured with this scanner.
 
 ## The project page
 
@@ -57,6 +77,7 @@ The buttons at the top:
 | **Rename project** (pencil) | Renames the project. |
 | **Move project to trash** (bin) | Moves the whole project to the trash, after asking. |
 | **Align and merge scans** | Lines up two to eight scans of the same part and merges them. Shown when at least two scans have a mesh. See [align-merge.md](align-merge.md). |
+| **Import scan** | Brings in a scan made by another 3D scanner. See [Import a scan from another scanner](#import-a-scan-from-another-scanner). |
 | **New scan** | Opens the Scan page for this project. While a scan of this project is running it reads **Back to live scan**. |
 
 The **Details** column of a scan can show:
@@ -66,11 +87,12 @@ The **Details** column of a scan can show:
 | **Markers** or **Markerless** | The tracking mode the scan was made with (see [scanning.md](scanning.md)). |
 | Frames and duration | How many camera frames the recording holds and how long the scan lasted. |
 | **Merged** | The scan was made by merging other scans and has no recording of its own. |
+| **Imported** | The scan came from another scanner's file and has no recording. Point at it for the file's name and the unit it was read in. |
 | **Scanned with a calibration that needed a check**, or **...that needed recalibrating** | The scan's own calibration status was not Valid. Point at it for the reason. See [setup.md](setup.md). |
 | **Tracking may have slid** | The camera path has a jump no hand makes. Point at it for the full sentence. See [make-mesh.md](make-mesh.md#if-tracking-may-have-slid). |
 | **The mesh is incomplete** | The mesh model ran out of room, so surface seen late in the scan was not added. Point at it for the full sentence. See [make-mesh.md](make-mesh.md#other-notes-after-make-mesh). |
 | **N frames lost** | The recording lost frames: some could not be saved, or the camera skipped some. Point at it for the full sentence. Scans saved before the app counted these frames never show it. See [scanning.md](scanning.md#after-you-stop). |
-| **Notes on making the mesh** (or **Notes from the merge**) | Other notes from the processing report. Point at it to read them. |
+| **Notes on making the mesh** (or **Notes from the merge**, **Notes from the import**) | Other notes from the processing report. Point at it to read them. |
 | **Keeps the recording and the result**, **Keeps half the frames and the result** or **Keeps the result only** | You freed space on this scan (see [Free space](#free-space)). Point at it for what was removed and when. |
 | Size and **Free space…** | What the scan takes on disk. Point at it for the parts; click it to free space. |
 
@@ -282,6 +304,9 @@ A scan gets the whole computer. If a mesh is still being made when you start the
 | **This scan is recording. Stop it first.** | You tried to move a recording scan to the trash. | Stop the scan, then try again. |
 | **This scan is busy: its mesh is being made, or it is being aligned or merged. Wait for it to finish, or cancel it.** | A job is using the scan. | Wait, or cancel the job in the Jobs panel. |
 | **Moved "..." to the trash** | The project or scan is in the trash. | Restore it from **Trash** on Home if you need it back. |
+| **The file “…” does not say its unit, and its size does not tell. The part's longest side is ...** | **Auto** would give the part an unlikely size. | Pick the unit that gives the right size, then click **Import** again. |
+| **The file “…” holds only points, ... more than the ... the app can make a surface from** | The point cloud is too large. | Export it as a mesh, or with fewer points. |
+| **The scan could not be saved, so nothing was imported. The disk is full.** | No half-made scan was left behind. | Free some space, then import the file again. |
 | **Restore its project first.** | The scan's project is in the trash too, or gone. | Restore the project, then the scan. |
 | **Restored "..."** (**Its name was taken, so it is now "..."**) | The item is back. Its name was already in use, so it got a new one. | Rename it if you like. |
 | **Some items could not be deleted** | A program has a file of them open. | Close that program, then empty the trash again. |

@@ -399,6 +399,13 @@ export class MockAlign {
         `${the} "${s.name}" has no recording: it was removed to free space (the scan keeps its result only)`,
         "merge scans that still have their recordings; this one can still be aligned, edited, measured and exported",
       );
+    if (needRecording && s.imported)
+      // made by another scanner (importing.ts; the engine's words, ohs/server/aligning.py)
+      this.host.fail(
+        409,
+        `${the} "${s.name}" cannot be merged: this scan was imported from a file, it has no recording, and a merge fuses the scans' recordings again`,
+        "merge scans that were recorded here; this one can still be aligned, edited, measured, compared and exported",
+      );
     if (needRecording && s.merged_from?.length)
       this.host.fail(409, `${the} "${s.name}" has no recording (a merged scan, or its recording was removed)`, "merge scans that still have their recordings");
     return s;

@@ -158,6 +158,8 @@ class ReportManager:
         from ohs.calib import health
         from ohs.types import ScannerCalibration
 
+        if entry.get("imported"):  # made by another scanner (ohs.server.importing): no calibration of this app's to show
+            return None
         if entry.get("merged_from"):
             return {"made_with": "merge", "merged_from": [str(m.get("name") or m.get("id")) for m in entry["merged_from"]
                                                           if isinstance(m, dict)]}
@@ -227,6 +229,16 @@ class ReportManager:
         if cleaning:
             notes.append(str(cleaning))
         return {"from": names, "notes": notes, "warnings": [str(w) for w in rep.get("warnings") or [] if w]}
+
+    @staticmethod
+    def _imported(entry: dict, rep: dict | None) -> dict | None:
+        """A scan made by another scanner (:mod:`ohs.server.importing`): where it came from, its size and unit, and
+        what the import noted; None for any other scan. An assumed unit is a warning, a chosen one is not."""
+        info = entry.get("imported")
+        if not isinstance(info, dict):
+            return None
+        said = [str(w) for w in (rep or {}).get("warnings") or [] if w]
+        return {**info, "warnings": [w for w in said if info.get("unit_assumed") or w != info.get("size_text")]}
 
     def _check(self, pid: str, sid: str, tolerance_mm: float) -> dict:
         r = self.st.processing.check(pid, sid, float(tolerance_mm))
@@ -358,6 +370,9 @@ class ReportManager:
         merge = self._merge(scan, rep)
         if merge:
             data["merge"] = merge
+        imported = self._imported(scan, rep)
+        if imported:
+            data["imported"] = imported
         status = rep.get("health_status") if rep is not None else None
         if isinstance(status, dict) and status.get("state") in HEALTH_STATES:
             # the scan's own status (H3/H4): what the scan saw of its calibration, not today's setup state
