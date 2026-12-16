@@ -285,6 +285,9 @@ const del = async (path: string) => {
 };
 const delJson = async <T>(path: string) => (await send<T>("DELETE", path)).data;
 
+/** The same requests for API modules kept in their own file (`api/assist.ts`). */
+export const request = { get, post, delJson };
+
 /**
  * A per-vertex map of the current mesh, served as two files: `{base}.json` (its statistics, with the
  * mesh `version` and the number of `vertices`) and `{base}.bin` (one float32 per vertex). They are read

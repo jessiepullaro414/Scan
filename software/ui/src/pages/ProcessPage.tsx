@@ -82,6 +82,7 @@ import { LasersLegend } from "./viewer/LasersLegend";
 import { useCheck } from "./viewer/useCheck";
 import { useDeviation } from "./viewer/useDeviation";
 import { useLasers } from "./viewer/useLasers";
+import { ScanDoctorPanel } from "../components/ScanDoctor";
 import type { Shading } from "./viewer/ViewerCanvas";
 
 const TOOLS: { id: SelectTool; label: string; key: string; icon: LucideIcon; hint: string }[] = [
@@ -542,6 +543,7 @@ export default function ProcessPage({ pid, sid }: { pid: string; sid: string }) 
   const details = (
     <>
       <StatsPanel stats={stats} loading={(!state && !entry?.error && !projectError) || (!!state?.current && !stats)} />
+      <ScanDoctorPanel pid={pid} sid={sid} ready={!!state?.current} />
       {state?.current ? (
         <Panel title="Scan check" icon={CHECK_ICON}>
           <CheckPanel

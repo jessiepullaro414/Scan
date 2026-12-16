@@ -1,6 +1,9 @@
 # OpenHandScan: AI plan
 
-Written 2026-12-15, at the owner's request. This is a proposal: nothing below is built. It covers two kinds of AI:
+Written 2026-12-15, at the owner's request. It covers two kinds of AI:
+
+**Status (2026-12-15).** Steps 1 and 2 of section 5 are built: the client and its settings (`ohs/assist/`), the scan doctor (`ohs/assist/doctor.py`), the routes (`ohs/server/assisting.py`), Settings → Assistant and the Process page's "What happened in this scan?" panel, with tests (`tests/test_assist.py`, `ui/src/lib/doctor.test.ts`). Checked with a fake local server and a fake Claude client only: no real model has answered yet, so the "done when" of 3.1 (the planted faults named first) is still to measure. Claude needs `pip install anthropic` (the `assist` extra). The rest of this plan is still a proposal.
+
 
 - **An assistant**: a language model (Claude, ChatGPT, or a local model) that explains, guides and suggests, in words.
 - **Learned vision**: image models that run on the scanner's computer, offline, inside the processing.

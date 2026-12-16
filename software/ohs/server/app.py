@@ -54,6 +54,7 @@ from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ohs import __version__
+from ohs.server.assisting import add_routes as add_assist_routes
 from ohs.server.cad import CadExport
 from ohs.server.disk import project_disk_use
 from ohs.server.features import FeatureManager
@@ -1459,6 +1460,9 @@ def create_app(config: Any = None, *, projects_dir: Any = None, static_dir: Any 
                 sender.cancel()
                 with contextlib.suppress(BaseException):
                     await sender
+
+    # ------------------------------------------------------------------ the assistant (docs/AI_PLAN.md)
+    add_assist_routes(app, st)
 
     # ------------------------------------------------------------------ unknown API paths, then the UI
     @app.api_route("/api/{rest:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"], include_in_schema=False)
