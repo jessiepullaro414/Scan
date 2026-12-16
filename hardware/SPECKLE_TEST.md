@@ -9,17 +9,43 @@ grain of bright and dark spots, the kind of texture stereo matching needs. The g
 by how big the laser spot is on the diffuser: a smaller spot gives bigger grains. It stays the
 same size in the picture at every distance, so the grain only has to be set once.
 
+## Two ways to hold the laser
+
+- **The nose** (`stl/laser_nose.stl`), the easier one. A sleeve pushes into the projector's 17 mm
+  lens hole from the front, and a collar stands 18 mm in front of the head. The diffuser goes on
+  the collar's front, so you can change the tape and slide the laser without opening anything.
+  The pattern isn't cut down by the lens holder.
+- **The cartridge** (`stl/laser_cartridge.stl`). It goes where the LED cartridge was and keeps
+  everything inside the head, but changing the diffuser or the laser's position means taking it out.
+
+For both, take out the LED cartridge and the M12 lens holder's lens first. For the nose, take the
+holder out too.
+
+### Fitting the nose
+
+1. Focus the laser on the bench, as in step 1 below.
+2. Remove the LED cartridge (four M2 screws) and the M12 holder with it.
+3. Push the nose into the lens hole from the front. If it's loose, wrap one turn of tape round
+   its sleeve. The projector points about 10 degrees down from the face, so the collar touches
+   the face on one side and stands about 2 mm off on the other. That's expected.
+4. Feed the laser in from the front, through the collar and the hole, until its front is about
+   5 mm behind the window, and snug the M2 pinch screw lightly. Its wires go out through the bay
+   at the back.
+5. Stick the diffuser over the window on the collar's front (the shallow round recess takes a
+   14 mm film disc), and wire the laser as in step 5 below.
+
 ## What you need
 
-- `stl/laser_cartridge.stl` (Arducam metal lens holder) or `stl/laser_cartridge_cla020.stl`
-  (Commonlands CLA020). Print it front face down, with no supports; PLA is fine for a test.
+- `stl/laser_nose.stl`, or `stl/laser_cartridge.stl` (Arducam metal lens holder) or
+  `stl/laser_cartridge_cla020.stl` (Commonlands CLA020). Print it front face down, with no
+  supports; PLA is fine for a test.
 - The 12 mm 650 nm dot laser.
 - A diffuser: one layer of **Scotch Magic tape** (the frosted kind), or a 10 × 10 mm square of the
   white diffusion film from the LED kit.
 - One M2 screw for the pinch (any length from 4 to 6 mm). The cartridge reuses the LED cartridge's
   four M2 × 8 screws and the lens holder's two screws.
 
-## Fitting it
+## Fitting the cartridge
 
 1. **Set the laser's focus first, on the bench.** Power it, aim it at paper about 10 mm in front of
    it, and turn its lens until the spot is small there. Never look into the beam.
@@ -65,4 +91,5 @@ doesn't rest on how the meshes look.
 - Too dim: 5 mW spread over the whole view.
 - Grain too fine to see.
 - The two cameras seeing different speckle.
-- The empty holder limits the pattern to about ±30° around the lens axis.
+- With the cartridge, the empty holder limits the pattern to about ±30° around the lens axis
+  (the nose doesn't).

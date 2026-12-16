@@ -68,7 +68,7 @@
 //  variants and layouts; only the head changes.
 // =====================================================================
 
-part = "assembly"; // [assembly, head, faceplate, back_cover, grip_left, grip_right, led_cartridge, laser_cartridge]
+part = "assembly"; // [assembly, head, faceplate, back_cover, grip_left, grip_right, led_cartridge, laser_cartridge, laser_nose]
 show_fans = true;
 lasers = 2; // [2, 4]  2 = one vertical + one horizontal line laser (the default build);  4 = adds a left vertical and a low horizontal one
 layout4 = "wide"; // [wide, compact]  lasers = 4 only.  wide = as first built (the default);  compact = a smaller head, see "4-laser variant"
@@ -589,6 +589,32 @@ module laser_cartridge() {
     }
 }
 
+// Laser nose (the same experiment, an easier fit): a sleeve that pushes into the LED projector's 17 mm
+// lens hole from the front and holds the 12 mm dot laser on the projector's axis. Take out the LED
+// cartridge and the M12 holder first; the laser's back and its wires reach into the bay behind. The collar
+// stands in front of the head, so the diffuser (tape over the front window) can be changed and the laser
+// slid (its front 1.5 to about 12 mm behind the diffuser) and pinched with an M2 screw without opening
+// anything. Modelled with its front face on z = 0, which is how it prints.
+ln_in      = led_front_t + 3;    // length inside the lens hole
+ln_in_d    = led_lens_hole - 0.4; // push fit; wrap a turn of tape round it if it is loose
+ln_collar  = 18;                 // length in front of the head
+ln_collar_d = 22;
+ln_front_t = 1.5;
+ln_screw_z = 13;                 // pinch screw, from the front face
+module laser_nose() {
+    difference() {
+        union() {
+            cylinder(d=ln_collar_d, h=ln_collar);
+            translate([0, 0, ln_collar - eps]) cylinder(d=ln_in_d, h=ln_in + eps);
+            translate([0, 0, ln_collar + ln_in - 0.8]) cylinder(d1=ln_in_d, d2=ln_in_d - 1.2, h=0.8);  // lead-in
+        }
+        translate([0, 0, -eps]) cylinder(d=lc_window, h=ln_front_t + 2*eps);                      // window (and the laser's stop)
+        translate([0, 0, -eps]) cylinder(d=14, h=0.3 + eps);                                       // recess for a film disc
+        translate([0, 0, ln_front_t]) cylinder(d=laser_d + laser_clear, h=ln_collar + ln_in);      // laser bore
+        translate([0, 0, ln_screw_z]) rotate([-90, 0, 0]) cylinder(d=setscrew_pilot, h=ln_collar_d); // M2 pinch
+    }
+}
+
 // ============================= FACEPLATE ===============================
 // Modelled flat: z = 0 is the front (bed side), local XY = world XZ.
 module faceplate() {
@@ -817,5 +843,6 @@ if (part == "faceplate")  faceplate();
 if (part == "back_cover") back_cover();
 if (part == "led_cartridge") led_cartridge();                                         // front face on bed
 if (part == "laser_cartridge") laser_cartridge();                                     // front face on bed
+if (part == "laser_nose") laser_nose();                                               // front face on bed
 if (part == "grip_left")  translate([0,0,grip_x/2]) rotate([0,-90,0]) grip_left();   // outer face on bed
 if (part == "grip_right") translate([0,0,grip_x/2]) rotate([0, 90,0]) grip_right();  // outer face on bed
