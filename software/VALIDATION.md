@@ -10439,6 +10439,54 @@ The study below read one sheet (horizontal_2) as 1.44 degrees off its calibratio
 - Next: X4r-3 (horizontal_2's labelling) first; then the per-frame, per-line offset. What only the real scanner can show: with the scanner on a stand facing a flat plate, a still recording and one with light taps on the head (do the lines move in the picture: lasers loose in their holders?), and a slow pass over a flat plate.
 - Nothing in the code changed. Scripts and outputs: `D:\OpenHandScan-work\scratch\x4r\t2`.
 
+## Refine with lasers moves the surface only where the laser lines agree (FEATURE_PLAN X4r-11, 2026-12-16)
+
+On the owner's scan the laser lines of different moments lie about 0.5 mm apart at the same place, and the step pulled
+the mesh onto their local averages: round bosses became less round. Now the scan's time is cut into blocks of 3 s, with
+1 s left out where two blocks meet. The correction that every other block asks for must help the other blocks' points at
+least half as much as their own does, over about 25 mm of surface and both ways; elsewhere the surface stays. A place
+seen by one half only takes the verdict of the surface around it. The points are kept per frame, with each frame's time
+and recording, in `laser_lines.npz` beside `laser_points.ply`.
+
+The owner's whole scan (5062 frames, 192 s), frames lined up better (X4r-4, not in yet), the first boss out of round per
+slice / against one cylinder (mm rms):
+
+| | first boss | of the surface moved | held back, of where it would move |
+|---|---|---|---|
+| no laser step | 0.171 / 0.306 | | |
+| the old step | 0.191 / 0.494 | 51 % | |
+| even frames against odd frames | 0.184 / 0.401 | 50 % | 1.5 % |
+| blocks of 3 s, nothing left out between them | 0.181 / 0.317 | 21 % | 73 % |
+| **blocks of 3 s, 1 s left out (built)** | **0.171 / 0.313** | 16 % | 84 % |
+
+The last row was repeated end to end: a fuse on this PC's graphics card wrote the file, and the app's own calls read it
+and gave the same numbers.
+
+- **Why not even against odd frames (nearly shipped):** neighbours 33 ms apart share their position, view and depth error,
+  so they always agree. The error is gone only after about 100 frames (3 s). The study had split by the camera's frame
+  numbers, whose parity stays the same for 43 frames at a time in this recording, so it compared different moments by
+  accident. A test with lines that drift slowly holds 0 % with even and odd, 100 % with blocks of time.
+- **What it keeps:** drifting lines over a depth error they all show are still corrected, and the far face of a 0.4 mm
+  plate does not move. No vertex moves further than with the old step.
+- **What it costs:** time: 5 s became 13 s on 2.0 million points. Disk: about 35 MB for this scan.
+- **Short scans are not checked:** under about 3 s there is only one moment, so they get the old step. The simulator's
+  recordings last 1.2 s, so the scorecard cannot judge the check; the tests above do.
+- **A first version was not built:** it asked for a gain in millimetres. A rough surface shrinks that gain, so it held
+  back a true 0.5 mm offset under agreeing lines (0.133 mm left, the old step 0.002, this one 0.017).
+- **What it cannot see:** an error all frames share. Two passes 0.6 mm apart, or a laser whose plane is off as a whole,
+  pass the check (both tried). Lining the passes up is Straighten's job.
+- A scan made before this, or a file that is missing, damaged, without times or of another cloud, gets the old step.
+
+**The lines' own shape into the mesh: measured, not built.** Where at least five lines of each half (here: split by the
+camera's frame numbers) and both directions cross, the halves agree on 0.087 mm rms of shape that the mesh lacks (3 mm cells, correlation 0.69). Such places are
+0.1 to 0.3 % of the surface, and it is not shown that this shape is the part's and not an error the lines share.
+
+### The cameras' row offset is not the cause of the bumps
+
+The right picture's rows lie about 0.2 px off the left's after rectification. Correcting it changes the depth of single
+frames against the other passes' mesh from 0.722 to 0.717 mm rms (0.729 with the wrong sign), and the share of the error
+that follows the texture's slope from 1.8 % to 0.4 %. Real, but 1 to 2 % of the error. Not built yet.
+
 ## Make mesh keeps each frame's depth for its later steps (FEATURE_PLAN X4q-6, 2026-12-16)
 
 Follow the camera and Straighten's fuse both measured the depth of every frame. Make mesh now keeps it on disk and
@@ -10518,6 +10566,10 @@ From the four calibrated sheets (n.X + d = 0 in the left camera's frame, baselin
 | vertical_2 | (-0.997, 0.083, 0.004), -22.1 | the low laser, its line turned upright, 22 mm beside a camera | weak |
 
 The same in every calibration since 2026-12-14. The build guide has each lens turned to suit its channel's name; with three leads on other channels than the guide's, that turns two lenses the wrong way. Calibration passed all four (line residuals 0.05 to 0.22 mm): it checks that a line fits a plane, not that the plane can measure. FEATURE_PLAN X4r-1.
+
+**Confirmed on 2026-12-16 by a photo of the scanner's front** (a line lens spreads its line across its ribs): the top laser
+(level, about 8 degrees off) and one side laser (upright) are right; the other side laser draws a level line and the low one an
+upright line, a quarter turn off each.
 
 ## A scan is recorded uncompressed (FEATURE_PLAN X4q-2, 2026-12-15)
 

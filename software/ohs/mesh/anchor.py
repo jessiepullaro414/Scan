@@ -19,6 +19,20 @@ that explains the disagreement:
 4. **Only significant corrections:** the laser cloud has its own correlated errors (one line
    per frame shares its plane and its centre biases). A correction under ``min_mm`` is taken as
    that error and not applied; from ``2 * min_mm`` it is applied in full (a smooth step between).
+5. **Only where the lines confirm it** (X4r-11, with ``halves``: which half of the frames each
+   point comes from, :func:`time_halves`: alternating blocks of 3 s, different moments; even
+   and odd frames are neighbours that share their error and always agree). Near each vertex, the correction each half asks
+   for alone must bring the other half's points there closer to the surface about as much as
+   their own half's correction does (at least ``agree`` x 1/2 of it, both ways); otherwise the
+   lines disagree with each other more than with the surface, and the surface there stays. A
+   place only one half saw cannot be checked: it takes the verdict of the checked surface
+   around it (over ``check_mm``), else the scan's own; with nothing checked anywhere the step is
+   as without halves (``report["held_back"]``: the share held back, and the check's numbers).
+   Without ``halves`` (a laser cloud without frame halves, e.g. older scans) the step is as
+   before.
+   What it cannot see: it compares frames with frames, so an error that all frames share passes
+   it. A whole pass that is off (two passes 0.6 mm apart are not held back) is for Straighten;
+   a laser whose sheet is off as a whole, for the laser check of Follow the camera.
 
 On the simulator (``VALIDATION.md``, "Refine with lasers"): a 0.25 mm smooth depth bias near the
 laser lines drops to 0.05-0.06 mm (median error), and without a bias the mesh is unchanged
@@ -35,9 +49,15 @@ import numpy as np
 
 from ohs.mesh.topology import as_mesh, edge_table, rows, vertex_normals
 
-__all__ = ["AnchorParams", "anchor_to_points", "laser_agreement", "laser_agreement_by_line", "AGREEMENT_GATE_MM"]
+__all__ = ["AnchorParams", "anchor_to_points", "time_halves", "HALF_BLOCK_S", "HALF_GAP_S", "laser_agreement", "laser_agreement_by_line", "AGREEMENT_GATE_MM"]
 
 AGREEMENT_GATE_MM = 3.0  # laser_agreement: laser points farther than this from the surface are stray
+#: the frame halves of :func:`anchor_to_points`' check are alternating blocks of this much time (s): a scan's laser
+#: error stays alike over 20-50 frames and is gone by about 100 (3 s, the owner's scan), so the halves are different
+#: moments by principle (even and odd frames are 33 ms apart and always agree)
+HALF_BLOCK_S = 3.0
+#: ... with this much time (s) around each block boundary in neither half (a visit across a boundary)
+HALF_GAP_S = 1.0
 
 Progress = Callable[[float, str], None]
 
@@ -50,6 +70,11 @@ class AnchorParams:
     lateral: float = 1.5  # x the median edge: points projecting farther from their vertex are off the mesh
     coverage: float = 0.1  # full strength where the laser density is at least this share of the typical
     iterations: int = 3  # robust re-weighting rounds
+    # X4r-11: with ``halves`` (each point's half of the frames), the step applies only when each half's correction
+    # brings the other half's points closer (module docstring, 5); 0 turns the check off
+    agree: float = 1.0
+    #: X4r-11: the reach of that check (mm): a patch of surface about this wide must be confirmed as a whole
+    check_mm: float = 25.0
 
 
 def _stats(x: np.ndarray) -> dict:
@@ -64,8 +89,65 @@ def _smoothstep(x: np.ndarray) -> np.ndarray:
     return x * x * (3.0 - 2.0 * x)
 
 
+def time_halves(t: np.ndarray, source: np.ndarray | None = None, block_s: float = HALF_BLOCK_S,
+                gap_s: float = HALF_GAP_S) -> np.ndarray:
+    """The halves for :func:`anchor_to_points`' check from each point's time ``t`` (s) and recording ``source``
+    (a merge: each recording's own clock, from its own first time): int8, 1 and 0 for alternating blocks of
+    ``block_s``, -1 (neither half) within ``gap_s / 2`` of a block boundary, at the start and for a NaN time."""
+    t = np.asarray(t, dtype=np.float64).reshape(-1)
+    src = np.zeros(len(t), np.int64) if source is None else np.asarray(source, dtype=np.int64).reshape(-1)
+    out = np.full(len(t), -1, dtype=np.int8)
+    ok = np.isfinite(t)
+    for s in np.unique(src[ok]):
+        k = ok & (src == s)
+        x = t[k] - float(t[k].min())
+        b = np.floor(x / block_s)
+        ph = x - b * block_s
+        half = ((b.astype(np.int64) + int(s)) % 2).astype(np.int8)
+        out[k] = np.where((ph < 0.5 * gap_s) | (ph > block_s - 0.5 * gap_s), np.int8(-1), half)
+    return out
+
+
+def _wide_blur(VU: np.ndarray, NU: np.ndarray, a0: np.ndarray, a1: np.ndarray, m: int, p: AnchorParams, h: float,
+               alpha: float, say: Progress):
+    """The blur over ``p.check_mm`` of the frame-halves check, on a coarse graph: the vertices (``VU``, normals
+    ``NU``; mesh edges ``a0``-``a1``) gathered into cells of about check_mm / 10 that hold vertices facing the same way
+    only (so the two faces of a thin wall stay apart), joined where a mesh edge joins them (along the surface).
+    Returns ``wide(x)``: per vertex, its cell's blurred sum. About as costly as one blur of the step's own, at any
+    edge length."""
+    from scipy.sparse import coo_matrix, diags, identity  # noqa: PLC0415
+
+    c = max(float(p.check_mm) / 10.0, h)
+    ax = np.argmax(np.abs(NU), axis=1)
+    face = ax * 2 + (NU[np.arange(len(NU)), ax] < 0)  # which of six directions the vertex faces
+    key = np.c_[np.floor(VU / c).astype(np.int64), face]
+    _, cell = np.unique(key, axis=0, return_inverse=True)
+    cell = cell.reshape(-1)
+    k = int(cell.max()) + 1 if len(cell) else 0
+    b0, b1 = cell[a0], cell[a1]
+    cross = b0 != b1
+    A = coo_matrix((np.ones(2 * int(cross.sum())), (np.r_[b0[cross], b1[cross]], np.r_[b1[cross], b0[cross]])),
+                   shape=(k, k)).tocsr()
+    A.data[:] = 1.0  # one link per pair of cells
+    deg = np.asarray(A.sum(axis=1)).ravel()
+    deg[deg == 0] = 1.0
+    S = ((1.0 - alpha) * identity(k, format="csr") + alpha * (diags(1.0 / deg) @ A)).tocsr()
+    steps = max(1, int(round(2.0 * float(p.check_mm) ** 2 / (alpha * c * c))))
+
+    def wide(x: np.ndarray) -> np.ndarray:
+        y = np.bincount(cell, weights=x, minlength=k)
+        for i in range(steps):
+            if i % 50 == 0:
+                say(i / steps, "checking the laser lines against each other")
+            y = S @ y
+        return y[cell]
+
+    return wide
+
+
 def anchor_to_points(V: np.ndarray, F: np.ndarray, P: np.ndarray, params: AnchorParams | None = None, *,
-                     N: np.ndarray | None = None, progress: Progress | None = None
+                     N: np.ndarray | None = None, progress: Progress | None = None,
+                     halves: np.ndarray | None = None
                      ) -> tuple[np.ndarray, np.ndarray, dict]:
     """Pull the mesh ``(V, F)`` onto the laser points ``P`` (M,3), all in mm in one frame.
 
@@ -74,7 +156,14 @@ def anchor_to_points(V: np.ndarray, F: np.ndarray, P: np.ndarray, params: Anchor
     (beyond ``gate_mm``, or rejected by the robust fit), ``used``; ``residual_before`` /
     ``residual_after`` (``median`` and ``p95`` of the absolute residuals of the used points,
     ``mean`` signed, mm); ``moved_share`` (vertices moved by at least 0.01 mm) and ``moved``
-    (``median``, ``p95``, ``max`` of their offsets, mm); ``ms``.
+    (``median``, ``p95``, ``max`` of their offsets, mm); ``held_back``: of the vertices the step
+    would move by 0.01 mm or more (``would_share`` of all vertices), the share it held back
+    because the frame halves did not confirm it there (``share``), of which seen by both halves
+    (``disagree``) or by one only and held with the checked surface around it (``one_half``);
+    ``checked`` (False: nothing could be checked, the step as without halves; None without
+    ``halves``); and ``check`` (per half: the other half's points, their median distance
+    ``before_mm``, ``after_mm`` that half's correction and ``own_mm`` their own half's; None
+    without ``halves``); ``ms``.
     """
     from scipy.sparse import coo_matrix, diags, identity  # noqa: PLC0415
     from scipy.spatial import cKDTree  # noqa: PLC0415
@@ -84,7 +173,10 @@ def anchor_to_points(V: np.ndarray, F: np.ndarray, P: np.ndarray, params: Anchor
     say = progress or (lambda f, m: None)
     V, F = as_mesh(V, F)
     P = np.asarray(P, dtype=np.float64).reshape(-1, 3)
-    P = P[np.all(np.isfinite(P), axis=1)]
+    if halves is not None and np.asarray(halves).reshape(-1).shape[0] != len(P):
+        raise ValueError(f"halves has {np.asarray(halves).reshape(-1).shape[0]} entries for {len(P)} laser points")
+    finite = np.all(np.isfinite(P), axis=1)
+    P = P[finite]
     n = len(V)
     report: dict = {"points": int(len(P)), "on_surface": 0, "outliers": 0, "used": 0,
                     "residual_before": _stats(np.zeros(0)), "residual_after": _stats(np.zeros(0)),
@@ -151,9 +243,64 @@ def anchor_to_points(V: np.ndarray, F: np.ndarray, P: np.ndarray, params: Anchor
         u = e / c
         w = np.where(ok & (jU >= 0) & (np.abs(u) < 1.0), (1.0 - u * u) ** 2, 0.0)
 
-    # 3. only the significant part
+    # 3. only the significant part, and only where the lines agree with each other
     say(0.92, "moving the surface")
-    delta[U] = field * _smoothstep(np.abs(field) / p.min_mm - 1.0) if p.min_mm > 0 else field
+    step = _smoothstep(np.abs(field) / p.min_mm - 1.0) if p.min_mm > 0 else np.ones(m)
+    held: dict = {"share": 0.0, "disagree": 0.0, "one_half": 0.0, "would_share": 0.0, "checked": None, "check": None}
+    if halves is not None and p.agree > 0:
+        # X4r-11: near each vertex, the correction one half of the frames asks for must help the OTHER half's points
+        # about as much as that half's own correction does (both ways): cross gain / own gain, each the mean of
+        # |distance| before - after over about ``check_mm`` along the surface. The ratio, not the gain itself: the
+        # surface's own scatter shrinks both alike. Full step from a ratio of ``agree`` x 1/2, none at 0 or below.
+        hv = np.asarray(halves).reshape(-1)[finite]
+        # bool: True / False; or 1 / 0 with -1 in neither half (:func:`time_halves`)
+        ha, hb = (hv, ~hv) if hv.dtype == bool else (hv == 1, hv == 0)
+        sel = (w > 0) & (jU >= 0)
+        wide = _wide_blur(V[U], N[U], a0, a1, m, p, h, alpha, lambda f, msg: say(0.92 + 0.06 * f, msg))
+        fields = {}
+        for name, side in (("a", ha), ("b", hb)):
+            k = sel & side
+            bwh = blur(np.bincount(jU[k], weights=w[k], minlength=m))
+            brh = blur(np.bincount(jU[k], weights=w[k] * r[k], minlength=m))
+            fh = np.divide(brh, bwh, out=np.zeros(m), where=bwh > 0) * q
+            fields[name] = fh * (_smoothstep(np.abs(fh) / p.min_mm - 1.0) if p.min_mm > 0 else 1.0)
+        # a half "saw" a place when it holds at least a tenth of the points there
+        allw = wide(np.bincount(jU[sel], minlength=m).astype(np.float64))
+        ratios, seen, check = [], [], {}
+        floor = 0.5 * max(p.min_mm, 0.02)  # own gain per point below this: nothing to gain, no full step
+        for name, theirs, other in (("a", hb, "b"), ("b", ha, "a")):
+            o = sel & theirs  # the other half's points: this half's correction against their own half's
+            e0 = np.abs(r[o])
+            e1, es = np.abs(r[o] - fields[name][jU[o]]), np.abs(r[o] - fields[other][jU[o]])
+            bn = wide(np.bincount(jU[o], minlength=m).astype(np.float64))
+            cross = wide(np.bincount(jU[o], weights=e0 - e1, minlength=m))
+            own = wide(np.bincount(jU[o], weights=e0 - es, minlength=m))
+            there = (bn > 0.1 * allw) & (allw > 0)
+            seen.append(there)
+            ratios.append(np.where(there, cross / np.maximum(own, floor * np.maximum(bn, 1e-12)), np.nan))
+            check[name] = {"points": int(o.sum()), "before_mm": round(float(np.median(e0)), 4) if o.any() else None,
+                           "after_mm": round(float(np.median(e1)), 4) if o.any() else None,
+                           "own_mm": round(float(np.median(es)), 4) if o.any() else None}
+        both = seen[0] & seen[1]
+        would = np.abs(field * step) >= 0.01
+        gate = np.ones(m)
+        gate[both] = _smoothstep(np.minimum(ratios[0], ratios[1])[both] / (0.5 * p.agree))
+        checked = both & (q > 0)
+        if checked.any():
+            # a place only one half saw takes the verdict of the checked surface around it (over ``check_mm``),
+            # where nothing near was checked the scan's own: cannot be checked is not no
+            cw = wide(checked.astype(np.float64))
+            near = wide(np.where(checked, gate, 0.0))
+            mine = float(gate[checked & would].mean()) if (checked & would).any() else float(gate[checked].mean())
+            fill = np.divide(near, cw, out=np.full(m, mine), where=cw > 1e-3 * float(cw.max()))
+            gate[~both] = np.clip(fill[~both], 0.0, 1.0)
+        kept = would & (gate < 0.5)
+        nw = max(int(would.sum()), 1)
+        held = {"share": round(float(kept.sum() / nw), 4), "disagree": round(float((kept & both).sum() / nw), 4),
+                "one_half": round(float((kept & ~both).sum() / nw), 4), "would_share": round(float(would.sum() / n), 4),
+                "checked": bool(checked.any()), "check": check}
+        step = step * gate
+    delta[U] = field * step
     V2 = V + delta[:, None] * N
     used = w > 0
     moved = np.abs(delta) >= 0.01
@@ -164,7 +311,8 @@ def anchor_to_points(V: np.ndarray, F: np.ndarray, P: np.ndarray, params: Anchor
         "moved": {"median": round(float(np.median(np.abs(delta[moved]))), 4),
                   "p95": round(float(np.percentile(np.abs(delta[moved]), 95)), 4),
                   "max": round(float(np.abs(delta[moved]).max()), 4)} if moved.any() else report["moved"],
-        "smooth_mm": p.smooth_mm, "min_mm": p.min_mm, "ms": round(1e3 * (time.perf_counter() - t0), 1),
+        "smooth_mm": p.smooth_mm, "min_mm": p.min_mm, "held_back": held,
+        "ms": round(1e3 * (time.perf_counter() - t0), 1),
     })
     return V2, delta, report
 
@@ -191,7 +339,8 @@ def laser_agreement(V: np.ndarray, F: np.ndarray, P: np.ndarray, *, N: np.ndarra
 
     V, F = as_mesh(V, F)
     P = np.asarray(P, dtype=np.float64).reshape(-1, 3)
-    P = P[np.all(np.isfinite(P), axis=1)]
+    finite = np.all(np.isfinite(P), axis=1)
+    P = P[finite]
     n = len(V)
     values = np.full(n, np.nan, dtype=np.float32)
     stats: dict = {"n": 0, "covered": None, "mean_mm": None, "rms_mm": None, "p50_mm": None, "p95_mm": None,

@@ -7,7 +7,10 @@ resolution, 1 mm voxels) over the raw frames of a recording folder and writes in
   of the TSDF (or screened Poisson with ``poisson=True``), small disconnected pieces removed
   (under ``clean_min_component`` of the faces and under ``ohs.track.export.KEEP_AREA_MM2`` in area;
   ``report["mesh"]["cleaning"]`` says what went, and a warning names a removed piece of some size), world frame, mm;
-* ``laser_points.ply``: the laser cloud, voxel-averaged at ``laser_voxel_mm`` (0.2 mm);
+* ``laser_points.ply``: the laser cloud, voxel-averaged at ``laser_voxel_mm`` (0.2 mm); beside it
+  ``laser_lines.npz``, the same points raw with the laser frame each came from and that frame's time
+  (``ohs.track.fusion.save_laser_lines``; "Refine with lasers" checks its correction with them, one block of time
+  against another);
 * ``trajectory.csv``: ``index,t,ok,T00..T33`` (``T_wc`` row-major) per processed frame;
 * ``features_frames.csv`` (only when the feature odometry placed frames, ohs.app.pipeline "Feature odometry"):
   ``index,t,features_quality`` of each such frame: its pose in ``trajectory.csv`` is not ICP's and its depth must be
@@ -760,6 +763,22 @@ def _weak_summary(rows: list[dict]) -> dict:
 
 
 # --------------------------------------------------------------------------- main entry
+def _save_lines(out: Path, cloud: Any, lp: Path, files: dict, keep: Any = None, lines: Any = None) -> None:
+    """``laser_lines.npz`` beside ``lp`` (:func:`ohs.track.fusion.save_laser_lines`); a failure costs only the
+    check of "Refine with lasers" (it then works as before), never the scan."""
+    from ohs.track.fusion import LASER_LINES, save_laser_lines  # noqa: PLC0415
+
+    t0 = time.perf_counter()
+    try:
+        got = save_laser_lines(out / LASER_LINES, cloud, lp, keep=keep, lines=lines)
+    except Exception as exc:  # noqa: BLE001 - see above
+        log.warning("the laser points per frame (%s) could not be written: %s", LASER_LINES, exc)
+        return
+    files["laser_lines"] = str(out / LASER_LINES)
+    log.info("laser points per frame: %d points, %.1f MB, written in %.0f ms", got["points"], got["bytes"] / 1e6,
+             1000.0 * (time.perf_counter() - t0))
+
+
 def process_recording(
     rec_path: str | Path,
     out_dir: str | Path,
@@ -1223,6 +1242,7 @@ def process_recording(
                  p.laser_voxel_mm)
         save_points_ply(lp, laser_pts)
         files["laser_points"] = str(lp)
+        _save_lines(out, cloud, lp, files)
         report["lasers"] = {
             "planes": sorted(pipe.planes),
             "n_points_raw": cloud.raw_counts(),

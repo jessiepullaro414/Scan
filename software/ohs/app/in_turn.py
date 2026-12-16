@@ -167,7 +167,7 @@ class LaserFrames:
             if self.apply_check and e.drop is not None:
                 pts = {name: np.asarray(P)[~e.drop[name]] for name, P in pts.items()}
                 dropped += sum(int(m.sum()) for m in e.drop.values())
-            n = self.pipe.add_laser_frame(pts, pl.T_wc)
+            n = self.pipe.add_laser_frame(pts, pl.T_wc, t=e.t)
             n_with += int(n > 0)
             for name, P in pts.items():  # as the laser cloud counts them (rows without NaN)
                 m = int(np.isfinite(np.asarray(P, dtype=np.float64).reshape(-1, 3)).all(axis=1).sum())

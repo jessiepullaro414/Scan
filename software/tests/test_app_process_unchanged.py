@@ -18,6 +18,9 @@ They were taken again on 2026-12-15: eleven more (``params.fusion``: ``relock_ve
 X4q-3, all off by default: the free-space rule judging re-locks after short losses only, and the weak-view gate). The
 new report with those eleven keys taken out gives the old report's digest exactly; the trajectory, the laser points
 and the meshes keep the digests of 2026-11-27.
+
+On 2026-12-16 (X4r-11) one file was added to the lists of files: ``laser_lines.npz``, the laser points per frame
+beside the laser cloud. Every digest stays as it was: the trajectory, the laser points, the meshes and the report.
 """
 from __future__ import annotations
 
@@ -46,14 +49,14 @@ REFERENCE = {
         "mesh_vertices": 80221, "mesh.ply": "3856a7677c0a6033e6873498c3423708a1be34ed35aa87b720c7bcf5b4d36acd",
         "mesh.stl": "3856a7677c0a6033e6873498c3423708a1be34ed35aa87b720c7bcf5b4d36acd", "tracked": 8,
         "report": "1adbdd1f4446327a663927eb6599bdc0cc3728277739ee78429f671a85f61e98",
-        "files": ["laser_points.ply", "mesh.ply", "mesh.stl", "report.json", "trajectory.csv"],
+        "files": ["laser_lines.npz", "laser_points.ply", "mesh.ply", "mesh.stl", "report.json", "trajectory.csv"],
     },
     "every_2nd_from_1": {
         "trajectory_rows": 4, "trajectory.csv": "538e2544f05df6eb0d453b23381ed100e5de9cfa79988710dc1cd176295674ca",
         "laser_points": 2327, "laser_points.ply": "ea9039f60e8bd0ddfed8b71fca703ab0cfab16334b7c8ce8b6fbd2b6b191a75e",
         "mesh_vertices": 71618, "mesh.ply": "7c41852b7bb3249d6269445caea8a9ff1b3223d16e20c017ead6b8c09b34ffa4",
         "mesh.stl": None, "tracked": 4, "report": "7660ea2dbe5266f3cea5dc6aa040660aa13c27798c6ef0b68aecf1c7af827fa0",
-        "files": ["laser_points.ply", "mesh.ply", "report.json", "trajectory.csv"],
+        "files": ["laser_lines.npz", "laser_points.ply", "mesh.ply", "report.json", "trajectory.csv"],
     },
 }
 

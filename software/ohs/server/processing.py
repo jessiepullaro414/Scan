@@ -44,7 +44,8 @@ are "not measured", 50 mm), the stats get ``sigma_mm`` and ``result/mesh.ply`` i
 
     state.json             stages, base, edits, cursor, version, the stats of every cached step
     track/                 process_recording output: mesh.ply (not cleaned), trajectory.csv,
-                           report.json, laser_points.ply, marker_map.json (marker mode)
+                           report.json, laser_points.ply, laser_lines.npz (the same laser points raw,
+                           per frame, with each frame's time), marker_map.json (marker mode)
     straighten/            the fuse at the corrected poses (same files) + straighten.json
     straighten.json        the loop-closure report of the last straighten (also when skipped)
     fuse/                  the fuse at the current poses and the chosen voxel size
@@ -56,6 +57,8 @@ are "not measured", 50 mm), the stats get ``sigma_mm`` and ``result/mesh.ply`` i
 
 A new base also copies the stage's ``report.json``, ``trajectory.csv``, ``laser_points.ply`` and
 ``marker_map.json`` into ``result/`` (the M1 files), so the viewer and downloads stay complete.
+``laser_lines.npz`` stays in the stage folders (Refine with lasers reads it there; a stage folder's copies of the
+source stage's files take it along); result/ does not need it.
 
 **Frames in turn** (a recording whose frames alternate dot frames and laser frames, :mod:`ohs.app.process`): the
 stages run as on any scan; ``trajectory.csv`` holds the dot frames (the loops and every fuse read those),
@@ -125,6 +128,7 @@ from ohs.server.projects import IMPORTED_NO_RECORDING, report_summary, user_warn
 from ohs.server.protocol import (QUALITY_NAMES, ApiError, jsonable, normalize_quality, now_iso, plain_reason,
                                  quality_or_none, sentence)
 from ohs.server.util import safe_call
+from ohs.track.fusion import LASER_LINES
 from ohs.track.posegraph import read_trajectory  # the one reader of trajectory.csv (also in __all__ here)
 
 __all__ = ["ProcessManager", "RecipeStore", "ScanProcess", "BUILTIN_RECIPES", "PROCESS_KINDS", "MESH_OPS",
@@ -818,6 +822,74 @@ def refine_changes(rep: dict) -> bool:
     return not (rep["used"] < MIN_LASER_POINTS or rep["moved_share"] < REFINE_MIN_SHARE)
 
 
+#: X4r-11: "Refine with lasers" says it held back when the laser lines disagreed with each other over at least this
+#: share of where it would have moved the surface (``anchor_to_points``' ``held_back``)
+REFINE_HELD_SHARE = 0.1
+#: the sentence when the lines' disagreement held back the step (nothing changed, or part of the surface kept)
+REFINE_HELD_ALL = ("The laser lines from different moments of the scan disagree with each other more than with the "
+                   "surface here, so the mesh was left as it was")
+REFINE_HELD_PART = ("where the laser lines from different moments of the scan disagreed with each other more than with the "
+                    "surface ({:g} % of where it would have moved), it was left as it was")
+#: ... and where only one half of the laser frames saw the surface: those lines could not be checked, and the checked
+#: lines around them disagreed (``anchor_to_points`` gives such a place the verdict of the checked surface around it)
+REFINE_FEW_ALL = ("Too few laser lines crossed here to check them, and the lines around them disagreed with each "
+                  "other, so the mesh was left as it was")
+REFINE_FEW_PART = ("where too few laser lines crossed to check them and the lines around them disagreed ({:g} % of "
+                   "where it would have moved), it was left as it was")
+
+
+def refine_held_words(rep: dict) -> tuple[str | None, list[str]]:
+    """What "Refine with lasers" says about what its check held back (``anchor_to_points``' ``held_back``):
+    ``(whole, parts)``: the sentence when nothing was moved, and the clauses added when part was. "Disagree" only for
+    places both halves of the frames saw; places one half saw are "too few laser lines". Nothing when the step without
+    the check would have moved under :data:`REFINE_MIN_SHARE` of the surface, or a kind is under
+    :data:`REFINE_HELD_SHARE` of where it would have moved."""
+    hb = rep.get("held_back") or {}
+    if float(hb.get("would_share") or 0.0) < REFINE_MIN_SHARE:
+        return None, []
+    kinds = [(float(hb.get("disagree") or 0.0), REFINE_HELD_ALL, REFINE_HELD_PART),
+             (float(hb.get("one_half") or 0.0), REFINE_FEW_ALL, REFINE_FEW_PART)]
+    kinds = [k for k in kinds if k[0] >= REFINE_HELD_SHARE]
+    if not kinds:
+        return None, []
+    return max(kinds, key=lambda k: k[0])[1], [part.format(round(100.0 * share)) for share, _, part in kinds]
+
+
+def refine_held_share(rep: dict) -> float:
+    """Of where "Refine with lasers" would have moved the surface, the share it held back because the laser lines
+    disagreed there (0 for a report from before X4r-11)."""
+    return float((rep.get("held_back") or {}).get("share") or 0.0)
+
+
+def refine_points(src_dir: Path) -> tuple[np.ndarray, np.ndarray | None, str]:
+    """The laser points "Refine with lasers" pulls a stage's mesh onto: ``(P, halves, why)``. With the stage's
+    ``laser_lines.npz`` that belongs to its ``laser_points.ply`` (:func:`ohs.track.fusion.load_laser_lines`) and holds
+    at least :data:`MIN_LASER_POINTS` points in each half: its raw points (float32, as stored), and ``halves`` from
+    their laser frame's time, alternating blocks of 3 s per recording (:func:`ohs.mesh.time_halves`: different
+    moments; the correction is checked with one half against the other, :func:`ohs.mesh.anchor_to_points`).
+    Otherwise (scans made before it; a file that is missing, damaged, not this cloud's or without frame times; a half
+    with too few points, e.g. a scan of a few seconds): ``laser_points.ply``, ``halves`` None (the step as before), and
+    ``why`` says why."""
+    from ohs.mesh import time_halves
+    from ohs.track.export import load_ply
+    from ohs.track.fusion import load_laser_lines
+
+    lp = src_dir / "laser_points.ply"
+    lines, why = load_laser_lines(src_dir / LASER_LINES, lp)
+    if lines is not None and lines["frame_time"] is None:
+        why, lines = f"{LASER_LINES} has no frame times (written before they were kept)", None
+    if lines is not None:
+        per_frame = time_halves(lines["frame_time"], lines["frame_source"])
+        halves = per_frame[lines["frame"]]
+        fewer = int(min((halves == 1).sum(), (halves == 0).sum()))
+        if fewer >= MIN_LASER_POINTS:
+            return lines["points"], halves, ""
+        why = f"one half of the laser frames' time in {LASER_LINES} has only {fewer} points"
+        del lines, halves
+    P = load_ply(lp)["vertices"] if lp.is_file() else np.zeros((0, 3))
+    return P, None, why
+
+
 def save_refined_mesh(path: Path, V: np.ndarray, F: np.ndarray, S: np.ndarray | None, L: np.ndarray | None) -> None:
     """A refinement's mesh (``mesh.ply``): the vertices moved, each keeping its sigma and its count of looks."""
     from ohs.mesh import vertex_normals
@@ -920,7 +992,7 @@ def write_spacetime_stage(out: Path, src_dir: Path, src: str, V2: np.ndarray, F:
     files, and its ``report.json`` with ``"spacetime"`` (``rep`` without ``patch_results``, and ``source``). Returns
     the report."""
     save_refined_mesh(out / "mesh.ply", V2, F, S, L)  # each vertex keeps its sigma and its count of looks
-    for name in ("trajectory.csv", "laser_points.ply", "marker_map.json"):
+    for name in ("trajectory.csv", "laser_points.ply", LASER_LINES, "marker_map.json"):
         if (src_dir / name).is_file():
             shutil.copy2(src_dir / name, out / name)
     report: dict = {}
@@ -2736,7 +2808,6 @@ class ProcessManager:
         (:func:`ohs.mesh.anchor_to_points`). Returns the summary; ``skipped`` (base and edits
         unchanged) when the scan has no laser points or the mesh already agrees with them."""
         from ohs.mesh import anchor_to_points
-        from ohs.track.export import load_ply
 
         before = self._stage_start(sp, "refine", ctx.job.id)
         try:
@@ -2748,8 +2819,10 @@ class ProcessManager:
                 quality = sp.state["stages"]["track"].get("quality")
             src_dir = sp.dir / str(src)
             prog(0.0, "Reading the laser points", force=True)
-            lp = src_dir / "laser_points.ply"
-            P = load_ply(lp)["vertices"] if lp.is_file() else np.zeros((0, 3))
+            P, halves, why = refine_points(src_dir)
+            if why:
+                log.info("scan %s/%s: Refine with lasers without the check by halves of the frames (%s): the step as "
+                         "before", sp.pid, sp.sid, why)
             if len(P) < MIN_LASER_POINTS:
                 msg = ("This scan has no laser points (the lasers were off or not calibrated), so the mesh was left "
                        "as it is")
@@ -2757,12 +2830,21 @@ class ProcessManager:
                                 moved_pct=0.0, moved_mm=None, residual_before_mm=None, residual_after_mm=None)
                 return msg
             V, F, S, L = _read_stage_mesh(src_dir / "mesh.ply", with_looks=True)
-            V2, _, rep = anchor_to_points(V, F, P, progress=lambda f, m: prog(0.05 + 0.85 * f, f"Refining: {m}"))
+            V2, _, rep = anchor_to_points(V, F, P, progress=lambda f, m: prog(0.05 + 0.85 * f, f"Refining: {m}"),
+                                          halves=halves)
             ctx.check()
+            if (rep.get("held_back") or {}).get("checked") is False:
+                log.info("scan %s/%s: Refine with lasers: no place was seen by both halves of the laser frames, so "
+                         "nothing could be checked: the step as before", sp.pid, sp.sid)
             r0, r1 = rep["residual_before"]["median"], rep["residual_after"]["median"]
             fields = {"source": src, "points": rep["used"], "outliers": rep["outliers"],
                       "moved_pct": round(100.0 * rep["moved_share"], 1), "moved_mm": rep["moved"]["p95"],
                       "residual_before_mm": r0, "residual_after_mm": r1}
+            fields["held_back_pct"] = round(100.0 * refine_held_share(rep), 1)
+            whole, parts = refine_held_words(rep)
+            if not refine_changes(rep) and whole and rep["used"] >= MIN_LASER_POINTS:
+                self._stage_end(sp, "refine", state="skipped", summary=whole, **fields)
+                return whole
             if not refine_changes(rep):
                 msg = (f"The mesh already agrees with the laser lines ({(r0 or 0.0):.2f} mm median difference over "
                        f"{rep['used']:,} points), so nothing was changed" if rep["used"] >= MIN_LASER_POINTS else
@@ -2775,7 +2857,7 @@ class ProcessManager:
             tmp.mkdir(parents=True)
             try:
                 save_refined_mesh(tmp / "mesh.ply", V2, F, S, L)  # the vertices move: each keeps its sigma and looks
-                for name in ("trajectory.csv", "laser_trajectory.csv", "laser_points.ply", "marker_map.json"):
+                for name in ("trajectory.csv", "laser_trajectory.csv", "laser_points.ply", LASER_LINES, "marker_map.json"):
                     if (src_dir / name).is_file():
                         shutil.copy2(src_dir / name, tmp / name)
                 report: dict = {}
@@ -2795,6 +2877,8 @@ class ProcessManager:
             self._new_base(sp, "refine", sp.dir / "refine", report, quality)
             summary = (f"Pulled {fields['moved_pct']:g} % of the surface onto {rep['used']:,} laser points, by up to "
                        f"{rep['moved']['p95']:.2f} mm (95 %); the median difference fell from {r0:.2f} to {r1:.2f} mm")
+            for part in parts:
+                summary += "; " + part
             self._stage_end(sp, "refine", state="done", summary=summary, job_id=ctx.job.id, **fields)
             return summary
         except (JobCancelled, InterruptedError):
@@ -2995,7 +3079,7 @@ class ProcessManager:
                     self._stage_end(sp, FINE_WALLS, state="skipped", summary=info["line"], source=src, why=info["why"],
                                     kept_mb=info["kept_mb"], regions=info["regions"], warnings=info["warnings"])
                     return info
-                for name in ("trajectory.csv", "laser_points.ply", "marker_map.json"):
+                for name in ("trajectory.csv", "laser_points.ply", LASER_LINES, "marker_map.json"):
                     if (src_dir / name).is_file():
                         shutil.copy2(src_dir / name, tmp / name)
                 report = _read_json(src_dir / "report.json") or {}

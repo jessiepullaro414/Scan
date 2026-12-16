@@ -56,7 +56,7 @@ from typing import Any, Callable, Sequence
 import numpy as np
 
 from ohs.app.pipeline import FramePipeline, default_fusion_params, effective_scale
-from ohs.app.process import READ_AHEAD_FRAMES, ProcessParams, _check_export, _jsonable
+from ohs.app.process import READ_AHEAD_FRAMES, ProcessParams, _check_export, _jsonable, _save_lines
 from ohs.io.recording import RecordingReader
 from ohs.mesh import support as _support
 from ohs.mesh.confidence import SIGMA_NONE_MM, sigma_stats
@@ -458,6 +458,8 @@ def merge_scans(scans: Sequence[ScanInput], out_dir: str | Path, params: Process
                     raise
                 pipe.cloud = cloud
                 cur = ci
+            if per_scan:  # another recording, another clock (the laser frames' halves are blocks of time)
+                pipe.laser_cloud().new_source()
             frames = reader.iter_ahead(positions, READ_AHEAD_FRAMES)
             try:
                 for frame in frames:
@@ -537,6 +539,15 @@ def merge_scans(scans: Sequence[ScanInput], out_dir: str | Path, params: Process
             laser_pts = laser_pts[~on_table]
         save_points_ply(out / "laser_points.ply", laser_pts)
         files["laser_points"] = str(out / "laser_points.ply")
+        # and the same points raw, per frame (X4r-11: Refine with lasers checks with them), without the tables' too
+        lines = cloud.lines()  # once: about 17 bytes a point
+        raw_off = np.zeros(len(lines[0]), dtype=bool)
+        if on_table.any():
+            for (_, _, _, _, T, support, _) in plan:
+                if isinstance(support, SupportMap):
+                    raw_off |= _support.laser_points_on_table(lines[0], support, T=T)
+        _save_lines(out, cloud, out / "laser_points.ply", files, keep=~raw_off if raw_off.any() else None, lines=lines)
+        del lines
         planes |= set(pipe.planes)
         take_left_out(pipe)
         warnings: list[str] = []

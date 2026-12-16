@@ -8,9 +8,15 @@ world frame, grouped by laser name (``"vertical"`` / ``"horizontal"`` or any oth
 the same ``voxel_mm`` cube are replaced by their mean, which both thins the cloud and averages
 the sub-pixel noise of repeated passes. ``min_count`` can additionally drop voxels seen fewer
 than N times (isolated outliers).
+
+:meth:`LaserCloud.lines` and :func:`save_laser_lines` keep the raw points with the laser frame each came from
+(``laser_lines.npz`` beside ``laser_points.ply``, X4r-11): "Refine with lasers" checks its correction with one half
+of the frames against the other (:func:`ohs.mesh.anchor_to_points`' ``halves``). :func:`load_laser_lines` reads it
+back only when it belongs to the ``laser_points.ply`` beside it (written together, so at the same poses).
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 from collections.abc import Iterable, Mapping
 from pathlib import Path
@@ -19,9 +25,13 @@ import numpy as np
 
 from ohs.geometry import transform_points
 
-__all__ = ["LaserCloud", "voxel_average"]
+__all__ = ["LASER_LINES", "LaserCloud", "load_laser_lines", "save_laser_lines", "voxel_average"]
 
 log = logging.getLogger(__name__)
+
+#: the laser points per frame beside a stage's ``laser_points.ply`` (:func:`save_laser_lines`)
+LASER_LINES = "laser_lines.npz"
+_LINES_VERSION = 2  # 2: with each frame's time and recording (X4r-11: the frame halves are blocks of time)
 
 _KEY_BITS = 21  # per axis: +-2^20 voxels (+-210 m at 0.2 mm)
 _KEY_OFF = 1 << (_KEY_BITS - 1)
@@ -49,6 +59,10 @@ class LaserCloud:
 
     def __init__(self) -> None:
         self._chunks: dict[str, list[np.ndarray]] = {}
+        self._frames: dict[str, list[int]] = {}  # per chunk: the number of the frame it came with (lines())
+        self._times: list[float] = []  # per frame number: its time (s; NaN: not given)
+        self._sources: list[int] = []  # ... and which recording it came from (:meth:`new_source`)
+        self._source = 0
         self._n_frames = 0
         self._n_additions = 0
 
@@ -73,36 +87,54 @@ class LaserCloud:
 
     def clear(self) -> None:
         self._chunks.clear()
+        self._frames.clear()
+        self._times.clear()
+        self._sources.clear()
+        self._source = 0
         self._n_frames = 0
         self._n_additions = 0
 
-    def add(self, pts_c: np.ndarray, T_wc: np.ndarray, name: str = "laser") -> int:
+    def add(self, pts_c: np.ndarray, T_wc: np.ndarray, name: str = "laser", t: float | None = None) -> int:
         """Add camera-frame points ``pts_c`` (N,3) seen at pose ``T_wc`` as one frame; NaN rows are skipped.
-        A frame with several laser lines: :meth:`add_frame`.
+        A frame with several laser lines: :meth:`add_frame`. ``t``: the frame's time (s, the recording's clock).
 
         Returns the number of points added.
         """
-        n = self._add(pts_c, T_wc, name)
-        self._n_frames += int(n > 0)
-        return n
+        return self._count(self._add(pts_c, T_wc, name, self._n_frames), t)
 
-    def add_frame(self, pts_c: Mapping[str, np.ndarray], T_wc: np.ndarray) -> int:
+    def add_frame(self, pts_c: Mapping[str, np.ndarray], T_wc: np.ndarray, t: float | None = None) -> int:
         """Add one frame's camera-frame points per laser name (``{name: (N,3)}``) seen at pose ``T_wc``; NaN rows
-        are skipped. The frame counts once in :attr:`n_frames` when any line gave points.
+        are skipped. The frame counts once in :attr:`n_frames` when any line gave points. ``t``: the frame's time
+        (s, the recording's clock).
 
         Returns the number of points added.
         """
-        n = sum(self._add(P, T_wc, name) for name, P in pts_c.items())
-        self._n_frames += int(n > 0)
+        return self._count(sum(self._add(P, T_wc, name, self._n_frames) for name, P in pts_c.items()), t)
+
+    def new_source(self) -> None:
+        """The frames added from now on come from another recording (a merge): its clock is not this one's."""
+        self._source += 1
+
+    def frame_times(self) -> tuple[np.ndarray, np.ndarray]:
+        """Per frame number (:meth:`lines`): its time (s, float64; NaN where none was given) and its recording
+        (int32, 0, 1, ... as :meth:`new_source` counted them)."""
+        return np.asarray(self._times, dtype=np.float64), np.asarray(self._sources, dtype=np.int32)
+
+    def _count(self, n: int, t: float | None) -> int:
+        if n > 0:
+            self._times.append(float("nan") if t is None else float(t))
+            self._sources.append(self._source)
+            self._n_frames += 1
         return n
 
-    def _add(self, pts_c: np.ndarray, T_wc: np.ndarray, name: str) -> int:
+    def _add(self, pts_c: np.ndarray, T_wc: np.ndarray, name: str, frame: int) -> int:
         P = np.asarray(pts_c, dtype=np.float64).reshape(-1, 3)
         P = P[np.all(np.isfinite(P), axis=1)]
         if len(P) == 0:
             return 0
         T = np.asarray(T_wc, dtype=np.float64).reshape(4, 4)
         self._chunks.setdefault(name, []).append(transform_points(T, P))
+        self._frames.setdefault(name, []).append(int(frame))
         self._n_additions += 1
         return int(len(P))
 
@@ -115,6 +147,21 @@ class LaserCloud:
         sel = self.names if names is None else [n for n in names if n in self._chunks]
         chunks = [c for n in sel for c in self._chunks[n]]
         return np.concatenate(chunks) if chunks else np.zeros((0, 3))
+
+    def lines(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[str]]:
+        """The raw world points with where each came from: ``(P (N,3) float32, frame (N,) int32, laser (N,) uint8,
+        names)``. ``frame`` numbers the frames that gave points in the order they were added (0, 1, 2, ...; not the
+        recording's frame numbers, which a frame step can make all odd); ``laser`` indexes ``names``."""
+        names = self.names
+        P, fr, la = [], [], []
+        for k, n in enumerate(names):
+            for c, f in zip(self._chunks[n], self._frames[n]):
+                P.append(c.astype(np.float32))
+                fr.append(np.full(len(c), f, dtype=np.int32))
+                la.append(np.full(len(c), k, dtype=np.uint8))
+        if not P:
+            return np.zeros((0, 3), np.float32), np.zeros(0, dtype=np.int32), np.zeros(0, dtype=np.uint8), names
+        return np.concatenate(P), np.concatenate(fr), np.concatenate(la), names
 
     def points(self, voxel_mm: float | None = 0.2, names: Iterable[str] | None = None,
                min_count: int = 1) -> np.ndarray:
@@ -133,3 +180,68 @@ class LaserCloud:
         P = self.points(voxel_mm, names, min_count)
         log.info("LaserCloud: %d raw points -> %d after %s mm voxel averaging", len(self), len(P), voxel_mm)
         return save_points_ply(path, P)
+
+
+def _file_sha1(path: Path) -> str:
+    h = hashlib.sha1()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 22), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def save_laser_lines(path: str | Path, cloud: LaserCloud, cloud_ply: str | Path,
+                     keep: np.ndarray | None = None, lines: tuple | None = None) -> dict:
+    """Write the cloud's raw points per frame (:meth:`LaserCloud.lines`; ``keep``: a mask over them, e.g. without
+    the table's) as ``laser_lines.npz``: ``points`` (N,3) float32 world mm, ``frame`` int32, ``laser`` uint8 (an
+    index into ``names``), per frame number its time ``frame_time`` (float64 s) and recording ``frame_source`` (int32,
+    :meth:`LaserCloud.frame_times`), and the SHA-1 of ``cloud_ply``, the ``laser_points.ply`` written beside it from the same
+    cloud (:func:`load_laser_lines` reads the file only with that one); ``lines``: ``cloud.lines()`` when the caller
+    has it already. Returns ``{"points", "bytes"}``."""
+    path = Path(path)
+    P, fr, la, names = lines if lines is not None else cloud.lines()
+    if keep is not None:
+        keep = np.asarray(keep, dtype=bool).reshape(-1)
+        P, fr, la = P[keep], fr[keep], la[keep]
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "wb") as fh:  # np.savez on a name would add ".npz"
+        np.savez(fh, version=np.int32(_LINES_VERSION), points=np.asarray(P, np.float32),
+                 frame=np.asarray(fr, np.int32), laser=np.asarray(la, np.uint8), names=np.array(names if names else [""], dtype=str),
+                 frame_time=cloud.frame_times()[0], frame_source=cloud.frame_times()[1],
+                 cloud_sha1=np.array(_file_sha1(Path(cloud_ply))))
+    tmp.replace(path)
+    return {"points": int(len(P)), "bytes": int(path.stat().st_size)}
+
+
+def load_laser_lines(path: str | Path, cloud_ply: str | Path) -> tuple[dict | None, str]:
+    """``(lines, why)``: the file :func:`save_laser_lines` wrote (``{"points" (N,3) float32, "frame" (N,) int32,
+    "laser" (N,) uint8, "names", "frame_time" (F,) float64 s, "frame_source" (F,) int32}``, as stored; the two per
+    frame number are None in a file of version 1, which has no times) and ``""``; or ``None`` and why not (missing, damaged, or written with another
+    ``laser_points.ply`` than ``cloud_ply``: then its poses may not be the mesh's)."""
+    path, cloud_ply = Path(path), Path(cloud_ply)
+    if not path.is_file():
+        return None, f"no {path.name}"
+    if not cloud_ply.is_file():
+        return None, f"no {cloud_ply.name} beside {path.name}"
+    try:
+        with np.load(path, allow_pickle=False) as z:
+            version = int(z["version"])
+            if version not in (1, _LINES_VERSION):
+                return None, f"{path.name} has version {version}"
+            P, fr, la = z["points"], z["frame"], z["laser"]
+            ft, fs = (z["frame_time"], z["frame_source"]) if version >= 2 else (None, None)
+            names = [str(n) for n in z["names"]]
+            sha = str(z["cloud_sha1"])
+    except Exception as exc:  # noqa: BLE001 - a damaged file of any kind: the caller goes on without it
+        return None, f"{path.name} could not be read ({type(exc).__name__})"
+    if (P.dtype != np.float32 or fr.dtype != np.int32 or la.dtype != np.uint8 or P.ndim != 2 or P.shape[1] != 3
+            or fr.shape != (len(P),) or la.shape != (len(P),)):
+        return None, f"{path.name} is inconsistent"
+    if not np.isfinite(P).all() or (len(la) and int(la.max()) >= len(names)) or (len(fr) and int(fr.min()) < 0):
+        return None, f"{path.name} holds invalid values"
+    if ft is not None and (ft.dtype != np.float64 or fs.dtype != np.int32 or ft.shape != fs.shape or ft.ndim != 1
+                           or (len(fr) and int(fr.max()) >= len(ft))):
+        return None, f"{path.name} has inconsistent frame times"
+    if sha != _file_sha1(cloud_ply):
+        return None, f"{path.name} belongs to another {cloud_ply.name} (the poses may have changed)"
+    return {"points": P, "frame": fr, "laser": la, "names": names, "frame_time": ft, "frame_source": fs}, ""

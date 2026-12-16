@@ -1436,7 +1436,7 @@ def _app_fine_walls(base: Path, st: Path, info: dict) -> Path:
         r.update(rep)
         if not rep.get("acted"):
             return base
-        for name in ("trajectory.csv", "laser_points.ply", "marker_map.json"):
+        for name in ("trajectory.csv", "laser_points.ply", "laser_lines.npz", "marker_map.json"):
             if (base / name).is_file():
                 shutil.copy2(base / name, out / name)
         report = json.loads((base / "report.json").read_text(encoding="utf-8")) if (base / "report.json").is_file() else {}
@@ -1515,21 +1515,23 @@ def _app_refine(src: Path, st: Path, info: dict) -> Path:
     from ohs.mesh import anchor_to_points
     from ohs.server import processing as SP
     from ohs.server.protocol import jsonable
-    from ohs.track.export import load_ply
+    from ohs.track.fusion import LASER_LINES
 
     t = time.perf_counter()
     r: dict[str, Any] = {"source": src.name, "acted": False}
     info["refine"] = r
     try:
-        lp = src / "laser_points.ply"
-        P = load_ply(lp)["vertices"] if lp.is_file() else np.zeros((0, 3))
+        P, halves, why = SP.refine_points(src)  # the stage's own reading: the laser points per frame when it has them
         r["points"] = int(len(P))
+        r["halves"] = halves is not None
+        if why:
+            r["halves_why"] = why
         if len(P) < SP.MIN_LASER_POINTS:
             r["why"] = "no laser points"
             return src
         V, F, S, L = SP._read_stage_mesh(src / "mesh.ply", with_looks=True)
-        V2, _, rep = anchor_to_points(V, F, P)
-        r.update(used=rep["used"], outliers=rep["outliers"], moved_pct=round(100.0 * rep["moved_share"], 1),
+        V2, _, rep = anchor_to_points(V, F, P, halves=halves)
+        r.update(held_back=rep.get("held_back"), used=rep["used"], outliers=rep["outliers"], moved_pct=round(100.0 * rep["moved_share"], 1),
                  moved_mm_p95=rep["moved"]["p95"], residual_before_mm=rep["residual_before"]["median"],
                  residual_after_mm=rep["residual_after"]["median"])
         if not SP.refine_changes(rep):
@@ -1539,7 +1541,7 @@ def _app_refine(src: Path, st: Path, info: dict) -> Path:
         shutil.rmtree(out, ignore_errors=True)
         out.mkdir(parents=True)
         SP.save_refined_mesh(out / "mesh.ply", V2, F, S, L)
-        for name in ("trajectory.csv", "laser_points.ply", "marker_map.json"):
+        for name in ("trajectory.csv", "laser_points.ply", LASER_LINES, "marker_map.json"):
             if (src / name).is_file():
                 shutil.copy2(src / name, out / name)
         report = json.loads((src / "report.json").read_text(encoding="utf-8")) if (src / "report.json").is_file() else {}

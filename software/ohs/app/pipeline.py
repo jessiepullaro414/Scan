@@ -1373,7 +1373,7 @@ class FramePipeline:
             if self._held_now is not None:  # the scan's start: added at the frame's pose when the start is over
                 self._held_now.pts = pts
             elif track.ok:
-                self.cloud.add_frame(pts, track.T_wc)  # all lines at once: the frame counts once
+                self.cloud.add_frame(pts, track.T_wc, t=t)  # all lines at once: the frame counts once
             wait = _ms(t0)
             tim["laser_extract"] = min(wait, max(0.0, 1e3 * (t_lines - t0)))
             tim["laser_triangulate"] = wait - tim["laser_extract"]
@@ -1445,12 +1445,12 @@ class FramePipeline:
                 for key, n in c.items():
                     entry[key] = entry.get(key, 0) + int(n)
 
-    def add_laser_frame(self, pts: dict[str, np.ndarray], T_wc: np.ndarray) -> int:
+    def add_laser_frame(self, pts: dict[str, np.ndarray], T_wc: np.ndarray, t: float | None = None) -> int:
         """Add a laser frame's points (camera frame C, :meth:`laser_frame`) to the laser cloud at the pose placed for
-        it (``T_wc``): the frame counts once. Returns the number of points added."""
+        it (``T_wc``; ``t``: the frame's time, s): the frame counts once. Returns the number of points added."""
         if not self._closed:
             self.finish_start()
-        return self.cloud.add_frame(pts, np.asarray(T_wc, dtype=np.float64).reshape(4, 4))
+        return self.cloud.add_frame(pts, np.asarray(T_wc, dtype=np.float64).reshape(4, 4), t=t)
 
     def _clip_depth(self, depth: np.ndarray, plane: Any) -> np.ndarray:
         """``depth`` with 0 (no measurement) wherever the pixel's point is not in the half-space
@@ -1858,7 +1858,7 @@ class FramePipeline:
                 r = e.of(tr)
                 if r is not None and r.ok:
                     self._fuse(e.depth, r.T_wc, e.t, {}, e.sigma, pos=e.pos, hole=e.hole)
-                    self.cloud.add_frame(e.pts, r.T_wc)
+                    self.cloud.add_frame(e.pts, r.T_wc, t=e.t)
             rep["ms"] = round(_ms(t0), 1)
             self.start_report = rep
             return
@@ -1885,7 +1885,7 @@ class FramePipeline:
                 self._trajectory[e.pos] = (e.t, T_prev.copy(), False)
                 continue
             self._fuse(e.depth, T, e.t, {}, e.sigma, pos=e.pos, hole=e.hole)
-            self.cloud.add_frame(e.pts, T)
+            self.cloud.add_frame(e.pts, T, t=e.t)
             self._trajectory[e.pos] = (e.t, T.copy(), True)
             T_prev = T
         self._n_ok = sum(1 for _, _, k in self._trajectory if k)
