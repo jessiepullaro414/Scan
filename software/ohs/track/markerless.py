@@ -233,6 +233,91 @@ every 5th frame, half size) that one-frame model shows a median 217 pixels (0 at
   takeover does not switch worlds. ``ohs.server.session`` drops the ring, keyframe and coverage entries of the
   frames before it, so the live preview does not mix the two worlds.
 
+**A relocalisation it can stand behind** (``FusionParams.relock_*``; ENGINE_PLAN X4q; every one off by default, the
+live scan switches them on with :data:`LIVE_RELOCK`, Make mesh does not). The owner's live scan 10 processed 7.5
+frames a second, so a frame after one or two lost frames came half a second after the last good one, the hand had
+moved 43 to 86 mm, and the relocalisation started from the last good pose turned by the gyro, with no translation: two
+re-locks landed 58 and 94 mm from the true place (rotation right to under a degree) at fitness 0.29 and 0.30, passed
+every gate (40 mm times the widening) and were fused at once into every model; one stayed 94 mm off for 5 s. Right
+re-locks of the same scan had fitness 0.63 and 0.65: fitness, the share of agreeing pixels and the share of pixels
+where the frame sees past the model's surface do not tell a right re-lock from a wrong one (the oracle run of REPORT
+X4q). What does: **the free space the model has seen.** The tracking model writes the space in front of every surface
+it sees as empty (the GPU model throughout the view; the Open3D model near its surfaces), so a frame registered at a
+wrong place puts its surfaces where the model has seen nothing. The share of the frame's compared points that do,
+:meth:`MarkerlessTracker._empty_frac` (``info["empty_frac"]``), was 0.1 to 2.3 % at the five right re-locks of scan 10
+and 25 to 28 % at the two wrong ones; ordinary tracked frames 0.45 % on the median, 6.3 % at the worst of 20.
+
+* **Refused when it contradicts the model** (``relock_empty_max``): a frame registered after lost frames whose
+  ``empty_frac`` is above the limit is lost, "relock_contradicts"; one whose share cannot be taken (no point to
+  classify) is lost too, "relock_unjudged". A tracker whose model has no look-up at all (the Open3D model on a GPU
+  device), or whose look-up failed (an OpenCL error mid-scan: one warning, never raised out of :meth:`track`), has
+  the rule off until the next reset: one log line, ``info["relock_rule"]`` False, and re-locks judged as before the
+  rule, from the one start, rather than every one refused for good.
+* **Only while the loss is short** (``relock_rule_max_lost_s``; ``relock_rule_max_lost`` lost frames when the frames
+  have no times): after a longer loss the rule stands aside, the re-lock is taken from the one start as without the
+  rule (no "relock_contradicts", "relock_unsure" or "relock_unjudged"), its share is still reported and
+  ``info["relock_rule"]`` says "not judged: lost 5.12 s". On scan 10 the wrong re-locks it refused came after 2 to 11
+  lost frames; after 5 to 7 s of loss it refused right ones (share up to 0.171) and never caught a wrong one (a twin
+  90 mm along repeated geometry scores 0.000: no free-space measure sees it).
+* **Starts compared** (``relock_velocity_starts``, ``relock_velocity_tau_s``): it is registered from the prediction
+  ("rest", the last good pose turned by the gyro) and from that pose moved by each fraction of the last good velocity
+  carried through the time lost, decayed (``v * tau * (1 - exp(-dt / tau))``: half the plain constant velocity at
+  0.55 s with tau 0.35 s). Every result is gated from its own start and from the prediction (a velocity start may not
+  carry a result past the prediction's jump gate). Of the results that pass every gate and the free-space test, those
+  within ``relock_equal_empty`` of the lowest ``empty_frac`` are equals (the right re-locks of scan 10 spread over
+  0.1 to 2.3 %) and the highest fitness among them is kept. When another equal is a different pose
+  (``relock_agree_mm``, :data:`RELOCK_AGREE_DEG`) with a fitness within ``relock_unsure_fitness`` of the kept one's,
+  the model cannot tell which is right: lost, "relock_unsure". ``info["candidate"]`` names the start kept. On scan 10
+  the velocity did not point where the hand went (the plain constant velocity was never nearer the true place than no
+  translation at five re-locks), so the extra start finds the right place when it is near; at 60931 it landed worse
+  (4.1 % against 0.3 %) and is not kept.
+
+**How** ``empty_frac`` **is measured** (:meth:`MarkerlessTracker._empty_frac`; the oracle's ``front_empty_2 /
+(agree_2 + behind_2 + front_empty_2 + front_band_2)``, REPORT X4q). The frame's finest-level ICP points at the
+registered pose are projected into the ray cast the registration used (cast at its start, the points moved by the
+ICP's correction, as ICP associates them). Points that fall on no model pixel are not counted ("unknown"). The others,
+by their depth along the camera z against the model's surface there (:data:`EMPTY_TOL_MM`, 2 mm): "agree" (within it),
+"behind" (farther), "front" (nearer). Each front point is looked up in the tracking model at its world position, the
+nearest voxel (``rint(X / voxel)``): "empty" when the voxel was observed (weight > 0) with a TSDF of at least
+:data:`EMPTY_TSDF` (0.99: at least the truncation from every surface: the model saw that space empty), "band" when
+observed with a lower TSDF (near a surface the caster did not accept: young, low weight, an edge, the border rule),
+"unseen" when never observed (weight 0, or outside the GPU window, or no Open3D block there): no contradiction, left
+out of the share. ``empty_frac = empty / (agree + behind + empty + band)``; None when that is 0. Never-seen space is
+left out by construction, so a first view of new surface in front of an old hit is no contradiction. The look-up: on
+the GPU model the kernel ``ohs_tsdf_sample`` (:meth:`ohs.track.volume_gpu.GpuTsdfVolume.sample`; its processor twin
+:func:`ohs.track.volume_gpu.sample_host` reads the downloaded volume with the same index arithmetic); on the Open3D
+model (processor path) the block hash map and the voxel attributes (CPU device only; on another device the measure is
+not available: None). The ray cast alone counted the band as empty (on scan 10 a median 7.8 % of ordinary frames, 41 %
+at the right re-lock 57123): it does not separate. It is measured on every registered frame while
+``relock_empty_max`` is set (the live scan), reported in ``info["empty_frac"]`` and gates only re-locks; with the
+settings off nothing of it runs.
+
+``info["relock"]`` (a frame after lost frames with a setting on): each start's ``reason`` (None: passed),
+``start_mm`` (from the prediction), ``fitness``, ``rmse_mm``, ``moved_mm`` (from its start), ``empty_frac`` and its
+counts ``n_near``, ``n_empty``, ``n_band``; and ``kept``, ``equals``, ``rivals``, ``counts`` (the kept one's, also
+``info["empty_counts"]``, as on every registered frame while the measure runs). What does not change: every frame with the settings off.
+
+**A view too weak to hold the position** (``FusionParams.weak_strength``, ``weak_jump_mm``; ENGINE_PLAN X4q piece 2;
+off by default, :data:`LIVE_WEAK_VIEW` holds the settings). On the GPU live replay of scan 10 every step that slid off
+Make mesh's path by more than 5 mm (9 of them, ordinary frames and one re-lock) held its weakest translation at
+0.011-0.017 of the problem's strongest direction (``info["trans_strength"]``) and had moved 8.9 to 87 mm from the
+prediction; good steps in views under 0.02 moved at most 4.4 mm. With the setting, a registered frame whose strength is
+under ``weak_strength`` and whose move from the prediction within the translations it holds that weakly (the
+eigen-directions of the translation information under ``weak_strength`` of the largest eigenvalue: the weakest one,
+and on a plate both directions along it) exceeds ``weak_jump_mm`` is lost, "weak_view" (``info["weak_jump_mm"]``). A
+move along what the view holds (toward a plate) is not counted. The prediction is the tracker's (after lost frames:
+the last good pose, turned by the gyro), not widened with lost frames: a re-lock in a weak view must land within the
+limit of it, so a hand that keeps moving over a weak view stays lost until the view is strong again or it comes back.
+On the processor path (Open3D model) the same scan is weak far more often (683 of 2289 steps under 0.02 against about
+50 on the GPU) and the gate lost it at 29 s for good (REPORT X4q piece 2). On the GPU model the replay of scan 10
+with the gate kept every frame within 3.9 mm of Make mesh's path (118 mm at worst without it), refused 4 frames and
+re-locked right after 13 lost frames. So the gate is in force only on the models ``weak_models`` names (the GPU model;
+the live scan's :data:`LIVE_WEAK_VIEW`): on the Open3D model, also after a fall-back to it, it is off, one log line
+says so, and ``info["weak_gate"]`` says on every registered frame whether it was in force (with ``weak_strength``
+set). A lost tracker comes back once the view holds the position again (strength at least ``weak_strength``: the gate
+no longer applies and the re-lock is judged as any other), within the jump gate (40 mm times 1 + lost frames, at most
+``max_widen``) of its last pose and where ICP reaches from its starts.
+
 **Model backends** (``FusionParams.model_backend``, :attr:`MarkerlessTracker.model_backend`):
 
 * ``"open3d"``: the sparse Open3D ``VoxelBlockGrid`` above (CPU, or CUDA via ``device``). It
@@ -362,6 +447,39 @@ RAYCAST_WEIGHT_THRESHOLD = 3.0  # the Open3D model's ray-cast weight threshold w
 # ... and the first velocity after the start or a lost frame (mm/s): the simulator's hand moves at most 119 mm/s
 # (4 mm a frame at 30 fps), times 2.5
 VELOCITY_MAX_SPEED = 300.0
+# FusionParams.relock_velocity_starts (module docstring, "A relocalisation it can stand behind"): a start the carried
+# velocity moves less than this (mm) from the "rest" start is not tried (it would register as that one does) ...
+RELOCK_MIN_OFFSET_MM = 5.0
+# ... and two results are "different poses" when their translations lie more than relock_agree_mm apart or their
+# rotations more than this (deg; the gyro holds the rotation of a relocalisation to a fraction of a degree)
+RELOCK_AGREE_DEG = 3.0
+# MarkerlessTracker._empty_frac (module docstring, "How empty_frac is measured"): a point within this (mm, camera z) of
+# the model's surface agrees with it; nearer is "front", looked up in the model ...
+EMPTY_TOL_MM = 2.0
+# ... where a voxel observed with at least this TSDF (truncated SDF / truncation) is space the model saw empty
+EMPTY_TSDF = 0.99
+#: the live scan's relocalisation (ohs.app.live, PipelineProcessor.params(); module docstring, "A relocalisation it
+#: can stand behind"): FusionParams fields, chosen from the owner's scan 10 (REPORT X4q, 2026-12-15). 0.12: about
+#: twice the worst ordinary tracked frame (6.3 %), half the best wrong re-lock (25.4 %)
+LIVE_RELOCK: dict[str, Any] = {
+    "relock_velocity_starts": (1.0,),
+    "relock_velocity_tau_s": 0.35,
+    "relock_empty_max": 0.12,
+    # the rule only while the loss is short (X4q-3, the attempts on the card): the wrong re-locks it refused came after
+    # 2 to 11 lost frames (under 1 s); after 63 to 87 (5 to 7 s) it refused right ones (share up to 0.171) and never
+    # caught a wrong one (the 90 mm twin scores 0.000). 50 frames: 4 s at the scan's 12.3 frames a second
+    "relock_rule_max_lost_s": 4.0,
+    "relock_rule_max_lost": 50,
+}
+#: the live scan's weak-view gate (module docstring, "A view too weak to hold the position"), on the GPU tracking model
+#: only: 6 mm: good steps in views under 0.02 moved at most 1.6-4.4 mm from the prediction on the GPU live replays of
+#: scan 10, its bad steps at least 8.9 mm; on the Open3D model a third of the steps are that weak and the gate locked
+#: the scan out (REPORT X4q piece 2)
+LIVE_WEAK_VIEW: dict[str, Any] = {
+    "weak_strength": 0.02,
+    "weak_jump_mm": 6.0,
+    "weak_models": ("gpu",),
+}
 # FusionParams.model_normals = "vertex_map": no normal across a step in the vertex map's depth larger than this (mm);
 # a 0.5 mm plate's edge is no such step (its normals there follow the fused ramp)
 VERTEX_MAP_STEP_MM = 4.0
@@ -514,6 +632,39 @@ class FusionParams:
     # re-seed: the frames fused before it would stay in the final model, spool, laser cloud and preview.
     reseed_max_frames: int | None = 3
     reseed_after_lost: int | None = None
+    # A relocalisation it can stand behind (module docstring; ENGINE_PLAN X4q). All off by default (the tracker as
+    # before); the live scan switches them on (LIVE_RELOCK). A frame registered after lost frames whose share of points
+    # in space the model holds as empty (info["empty_frac"]) is above relock_empty_max is refused
+    # ("relock_contradicts"; "relock_unjudged" when the share cannot be taken). None: off; while set, empty_frac is
+    # measured (and reported) on every registered frame.
+    relock_empty_max: float | None = None
+    # ... judged only while the loss is short: past relock_rule_max_lost_s seconds since the last good frame (when the
+    # frame and that one have times; else past relock_rule_max_lost lost frames) the rule stands aside, the re-lock is
+    # taken from the one start as without it, its share still reported, info["relock_rule"] "not judged: lost ..."
+    # (module docstring, "A relocalisation it can stand behind"). None: no limit.
+    relock_rule_max_lost_s: float | None = None
+    relock_rule_max_lost: int | None = None
+    # ... it is registered from the last good pose turned by the gyro ("rest", as before) and from that pose moved by
+    # each of these fractions of the last good velocity carried through the time lost (decayed with
+    # relock_velocity_tau_s, at most VELOCITY_MAX_SPEED); of the results that pass, those within relock_equal_empty of
+    # the lowest empty_frac are equals and the highest fitness among them is kept; another equal more than
+    # relock_agree_mm away with a fitness within relock_unsure_fitness of it makes the frame "relock_unsure".
+    # (): one start, as before.
+    relock_velocity_starts: tuple[float, ...] = ()
+    relock_velocity_tau_s: float = 0.35
+    relock_agree_mm: float = 10.0
+    relock_equal_empty: float = 0.02
+    relock_unsure_fitness: float = 0.05
+    # A view too weak to hold the position (module docstring; ENGINE_PLAN X4q, piece 2): a registered frame, tracked or
+    # re-locked, whose translation strength (info["trans_strength"]) is under weak_strength and whose move from the
+    # prediction within the translations it holds that weakly (eigenvalue under weak_strength of the largest) exceeds
+    # weak_jump_mm is refused ("weak_view"; info["weak_jump_mm"]). None: off (the tracker as before); the live scan
+    # switches it on (LIVE_WEAK_VIEW). It is in force only on the tracking models named in weak_models (the GPU model:
+    # on the Open3D model a third of scan 10's steps were that weak and the gate locked the scan out; when the model
+    # is or becomes Open3D the gate is off, one log line says so, and info["weak_gate"] says which on every frame).
+    weak_strength: float | None = None
+    weak_jump_mm: float = 6.0
+    weak_models: tuple[str, ...] = ("gpu",)
 
     def __post_init__(self) -> None:
         n = len(self.icp_strides)
@@ -561,6 +712,31 @@ class FusionParams:
             raise ValueError(f"slip_starts must name one or more of {SLIP_STARTS}, got {self.slip_starts!r}")
         if isinstance(self.fuse_lag, bool) or int(self.fuse_lag) != self.fuse_lag or int(self.fuse_lag) < 0:
             raise ValueError(f"fuse_lag must be a whole number of frames >= 0, got {self.fuse_lag!r}")
+        if isinstance(self.relock_velocity_starts, (int, float)):
+            self.relock_velocity_starts = (self.relock_velocity_starts,)
+        self.relock_velocity_starts = tuple(float(f) for f in self.relock_velocity_starts)
+        if any(not f > 0 for f in self.relock_velocity_starts):
+            raise ValueError(f"relock_velocity_starts must be fractions > 0, got {self.relock_velocity_starts!r}")
+        if (not self.relock_velocity_tau_s >= 0 or not self.relock_agree_mm > 0 or not self.relock_equal_empty >= 0
+                or not self.relock_unsure_fitness >= 0):
+            raise ValueError("relock_velocity_tau_s, relock_equal_empty and relock_unsure_fitness must be >= 0 and "
+                             f"relock_agree_mm > 0, got {self.relock_velocity_tau_s!r}, {self.relock_equal_empty!r}, "
+                             f"{self.relock_unsure_fitness!r}, {self.relock_agree_mm!r}")
+        if self.relock_empty_max is not None and not 0 <= self.relock_empty_max < 1:
+            raise ValueError(f"relock_empty_max must be in [0, 1) (or None), got {self.relock_empty_max!r}")
+        if self.relock_rule_max_lost_s is not None and not self.relock_rule_max_lost_s >= 0:
+            raise ValueError(f"relock_rule_max_lost_s must be >= 0 (or None), got {self.relock_rule_max_lost_s!r}")
+        v = self.relock_rule_max_lost
+        if v is not None and (isinstance(v, bool) or int(v) != v or int(v) < 0):
+            raise ValueError(f"relock_rule_max_lost must be a whole number >= 0 (or None), got {v!r}")
+        if (self.weak_strength is not None and not 0 < self.weak_strength <= 1) or not self.weak_jump_mm > 0:
+            raise ValueError("weak_strength must be in (0, 1] (or None) and weak_jump_mm > 0, got "
+                             f"{self.weak_strength!r}, {self.weak_jump_mm!r}")
+        if isinstance(self.weak_models, str):
+            self.weak_models = (self.weak_models,)
+        self.weak_models = tuple(str(m).strip().lower() for m in self.weak_models)
+        if any(m not in ("open3d", "gpu") for m in self.weak_models):
+            raise ValueError(f"weak_models must name tracking models ('gpu', 'open3d'), got {self.weak_models!r}")
 
     @property
     def trunc_mm(self) -> float:
@@ -638,6 +814,10 @@ class _IcpOutput:
     weak: list = field(default_factory=list)  # [{"kind": "slide" | "turn", "axis": [x, y, z]}]
     trans_strength: float = 0.0  # _translation_strength of the final correspondences
     trans_axis: np.ndarray | None = None  # ... and that weakest translation's direction (unit, model-view camera frame)
+    # every translation eigen-direction (columns, weakest first, model-view camera frame) and its eigenvalue over the
+    # whole problem's largest (trans_ratios[0] == trans_strength): FusionParams.weak_strength
+    trans_ratios: np.ndarray | None = None
+    trans_vecs: np.ndarray | None = None
     ok_numeric: bool = True
 
 
@@ -916,6 +1096,9 @@ class MarkerlessTracker:
         self._v_w: np.ndarray | None = None  # the velocity guard's last velocity (world, mm/s); None: at rest
         self._guard_mm = 0.0  # how far (mm a frame) the guard moved the last accepted frame's velocity
         self._weak_mm = 0.0  # ... and the weak-step rule (FusionParams.weak_step_*) its carried step
+        self._weak_off_logged = False  # the weak-view gate's "off on this model" line was logged (weak_models)
+        self._sample_failed = False  # the model's look-up raised once: no free-space measure until the next reset
+        self._rule_off_logged = False  # the free-space rule's "off: no look-up on this model" line was logged
         self._R_acc = np.eye(3)  # gyro rotation accumulated since the last good frame
         # intervals since the last good frame that came without a gyro rotation, and their seconds: with any, _R_acc
         # misses a part of the rotation and is not a prior (ENGINE_PLAN R2-4)
@@ -1490,8 +1673,11 @@ class MarkerlessTracker:
             J = np.concatenate([np.cross(Q, Nt), Nt], axis=1)
             H = _scaled_information(J, Q)
             out.min_eig_ratio, out.weak = _weak_directions(J, Q, p.degenerate_eig_ratio, H)
-            out.trans_strength = _translation_strength(J, Q, H)
-            out.trans_axis = np.linalg.eigh(H[3:, 3:])[1][:, 0]
+            top = float(np.linalg.eigvalsh(H)[-1])  # what _translation_strength computes itself when not given
+            out.trans_strength = _translation_strength(J, Q, H, top)
+            ev_t, out.trans_vecs = np.linalg.eigh(H[3:, 3:])
+            out.trans_axis = out.trans_vecs[:, 0]
+            out.trans_ratios = np.maximum(ev_t, 0.0) / max(top, 1e-30)
         return out
 
     # ------------------------------------------------------------------ public API
@@ -1690,12 +1876,48 @@ class MarkerlessTracker:
             info["sparse_model"] = again is not None
             info["raycast_border_mm"] = view.border_mm
             info["model_frames"] = self._model_frames()
+        # the free-space rule needs the model's look-up: without one for this tracker as a whole (Open3D on a GPU
+        # device, or after the look-up failed) the rule is off and re-locks are judged as before it, from the one start
+        rule = p.relock_empty_max is not None and self._can_sample()
+        # ... and judges a re-lock only while the loss is short (FusionParams.relock_rule_max_lost_s / _lost); past
+        # that it stands aside: the re-lock is taken from the one start as without it, the share still reported
+        aside = self._rule_aside(lost, t) if rule else None
+        if p.relock_empty_max is not None:
+            info["relock_rule"] = aside or rule
+            if not rule and not self._rule_off_logged:
+                log.info("markerless: the free-space relocalisation rule is off: the %s tracking model has no look-up "
+                         "%s", self.model_backend, "(it failed)" if self._sample_failed else "on this device")
+                self._rule_off_logged = True
+        if lost and ((rule and aside is None) or (p.relock_empty_max is None and p.relock_velocity_starts)):
+            # a relocalisation: registered from more starts and compared, refused when it puts surfaces where the model
+            # has seen empty space or when two places fit alike (module docstring, "A relocalisation it can stand
+            # behind")
+            te = time.perf_counter()
+            res, T_est, view, reason, info["relock"] = self._relock_compare(src_res, view, res, T_est, reason, T_pred,
+                                                                            widen, rot_sigma, t)
+            timings["relock"] = 1e3 * (time.perf_counter() - te)
+            info["empty_frac"] = info["relock"].get("empty_frac")
+            info["empty_counts"] = info["relock"].get("counts")
+            kept = info["relock"].get("kept")
+            if kept is not None and kept != "rest":
+                name = info["candidate"] = kept  # the start the kept result came from
+        elif rule:
+            # the same measure on every registered frame while it is on, reported only (module docstring, "How
+            # empty_frac is measured")
+            te = time.perf_counter()
+            info["empty_counts"] = {}
+            info["empty_frac"] = self._empty_frac(src_res[-1][0], view, res.T_delta, info["empty_counts"])
+            timings["empty_frac"] = 1e3 * (time.perf_counter() - te)
         if reason is None and lost == 0 and p.slip_check_mm is not None and res.trans_axis is not None:
             # a step that slid along the weakly held direction: registered again from other starts (module docstring,
             # "A frame that slides into another fit"; FusionParams.slip_check_mm)
             res, T_est, view, slip = self._slip_check(src_res, view, res, T_est, T_pred, rot_sigma)
             if slip is not None:
                 info["slip_check"] = slip
+                if slip["kept"] != "first":  # measured at the first result, not the one kept
+                    info.pop("empty_frac", None)
+                    info.pop("empty_counts", None)
+                    timings.pop("empty_frac", None)
         timings["icp"] = 1e3 * (time.perf_counter() - tc)
         info["input"] = "alt" if used_alt else "main"
         D = invert_se3(T_pred) @ T_est
@@ -1711,8 +1933,24 @@ class MarkerlessTracker:
         if res.trans_axis is not None:
             info["trans_axis"] = [round(float(a), 4) for a in res.trans_axis]
             axis_w = view.T_wc[:3, :3] @ res.trans_axis
+        gate_on = p.weak_strength is not None and self.model_backend in p.weak_models
+        if p.weak_strength is not None:
+            info["weak_gate"] = gate_on  # in force on this frame's model (FusionParams.weak_models)
+            if not gate_on and not self._weak_off_logged:
+                log.info("markerless: the weak-view gate is off on the %s tracking model (FusionParams.weak_models "
+                         "%s)", self.model_backend, ", ".join(p.weak_models) or "none")
+                self._weak_off_logged = True
+        if (reason is None and gate_on and res.trans_vecs is not None
+                and res.trans_strength < p.weak_strength):
+            # a view too weak to hold the position, and the pose moved where it holds it weakly (module docstring, "A
+            # view too weak to hold the position"; FusionParams.weak_strength)
+            c = (view.T_wc[:3, :3] @ res.trans_vecs).T @ (T_est[:3, 3] - T_pred[:3, 3])
+            info["weak_jump_mm"] = round(float(np.linalg.norm(c[res.trans_ratios < p.weak_strength])), 3)
+            if info["weak_jump_mm"] > p.weak_jump_mm:
+                reason = "weak_view"
         if reason is not None:
             return self._lost_or_reseed(reason, t, info, t0, timings, depth, have_prior)
+        weak = None if axis_w is None else (float(res.trans_strength), axis_w)
         ti = time.perf_counter()
         lag = self._fuse_lag()
         if lag or self._pending:
@@ -1727,8 +1965,7 @@ class MarkerlessTracker:
         if lost:
             log.info("markerless: relocalised after %d lost frames (%s, fitness %.2f)", lost, name, res.fitness)
         was, leave = self._sparse_mode, self._sparse_exit
-        self._accept(T_est, t, consecutive=(lost == 0),
-                     weak=None if axis_w is None else (float(res.trans_strength), axis_w))
+        self._accept(T_est, t, consecutive=(lost == 0), weak=weak)
         full = self._full_border()
         if view.sparse is True and view.border_mm is not None and full is not None and view.border_mm < full:
             self._sparse_frames += 1  # accepted on the small border
@@ -1920,6 +2157,228 @@ class MarkerlessTracker:
         r = np.einsum("ij,ij->i", diff[good], Nt[good])
         return float(np.minimum(r * r, cap2).sum() + (n - len(r)) * cap2) / n
 
+    # ------------------------------------------------------------------ relocalisation (FusionParams.relock_*)
+    def _relock_starts(self, T_pred: np.ndarray, t: float | None) -> list[tuple[str, np.ndarray]]:
+        """The extra starts of a relocalisation (``FusionParams.relock_velocity_starts``): the prediction ("rest", the
+        last good pose turned by the gyro) moved by each fraction of the last good velocity carried through the time
+        since that pose, ``v * tau * (1 - exp(-dt / tau))`` (``relock_velocity_tau_s``; 0: ``v * dt``), ``v`` at most
+        :data:`VELOCITY_MAX_SPEED`. None without a velocity (the last good frame relocalised or started the scan, no
+        frame times), and none closer than :data:`RELOCK_MIN_OFFSET_MM` to the prediction."""
+        p = self.params
+        if not p.relock_velocity_starts or self._last_step is None or t is None or self._t_last is None:
+            return []
+        R_s, t_s, dt_s = self._last_step
+        dt = float(t) - float(self._t_last)
+        if not dt_s or not dt_s > 0 or not dt > 0:
+            return []
+        v = (self._T_last[:3, :3] @ R_s.T) @ np.asarray(t_s, dtype=np.float64) / float(dt_s)  # world, mm/s
+        speed = float(np.linalg.norm(v))
+        if speed > VELOCITY_MAX_SPEED:
+            v = v * (VELOCITY_MAX_SPEED / speed)
+        tau = float(p.relock_velocity_tau_s)
+        carry = tau * (1.0 - np.exp(-dt / tau)) if tau > 0 else dt  # seconds of the velocity carried
+        out = []
+        for f in p.relock_velocity_starts:
+            d = float(f) * carry * v
+            if float(np.linalg.norm(d)) < RELOCK_MIN_OFFSET_MM:
+                continue
+            T = np.array(T_pred, dtype=np.float64, copy=True)
+            T[:3, 3] += d
+            out.append((f"velocity_{float(f):g}", T))
+        return out
+
+    def _rule_aside(self, lost: int, t: float | None) -> str | None:
+        """Why the free-space rule does not judge this frame's re-lock ("not judged: lost 5.12 s", or "... lost 51
+        frames" when the frame or the last good one has no time), or None while it does: the loss is longer than
+        ``relock_rule_max_lost_s`` (``relock_rule_max_lost`` without times; None: no limit)."""
+        p = self.params
+        if not lost:
+            return None
+        if p.relock_rule_max_lost_s is not None and t is not None and self._t_last is not None:
+            lost_s = float(t) - float(self._t_last)
+            return f"not judged: lost {lost_s:.2f} s" if lost_s > p.relock_rule_max_lost_s else None
+        if p.relock_rule_max_lost is not None and lost > p.relock_rule_max_lost:
+            return f"not judged: lost {lost} frames"
+        return None
+
+    def _relock_compare(self, src: list[tuple[np.ndarray, np.ndarray]], view: _ModelView, res: _IcpOutput,
+                        T_est: np.ndarray, reason: str | None, T_pred: np.ndarray, widen: float, rot_sigma: float,
+                        t: float | None) -> tuple[_IcpOutput, np.ndarray, _ModelView, str | None, dict]:
+        """A relocalisation (module docstring, "A relocalisation it can stand behind"): the frame's registration from
+        the prediction (``res``, ``T_est``, ``reason``: what :meth:`track` found) and from each extra start
+        (:meth:`_relock_starts`; each cast with the first view's border, gated from its own start and from the
+        prediction with the same widening) compared, each with its :meth:`_empty_frac`. Clear: passes every gate and
+        the free-space test (``relock_empty_max``; None: no test). Among the clear results, those within
+        ``relock_equal_empty`` of the lowest ``empty_frac`` are equals and the highest fitness among them is kept.
+        Refused: "relock_contradicts" when results pass the gates but none is clear and some was measured,
+        "relock_unjudged" when none of them could be measured, "relock_unsure" when another equal is a different pose
+        (``relock_agree_mm``, :data:`RELOCK_AGREE_DEG`) with a fitness within ``relock_unsure_fitness`` of the kept
+        one's. Returns ``(res, T_est, view, reason, info["relock"])``; with no result that passes the gates, the
+        first one's."""
+        p = self.params
+        # (start name, start pose, ICP result, pose, view, gate reason, empty_frac); each measured before the next cast
+        n0: dict = {}
+        ef0 = self._empty_frac(src[-1][0], view, res.T_delta, n0)
+        cands: list[tuple[str, np.ndarray, _IcpOutput | None, np.ndarray | None, _ModelView | None, str | None,
+                          float | None, dict]] = [("rest", T_pred, res, T_est, view, reason, ef0, n0)]
+        last = view
+        for name, T_s in self._relock_starts(T_pred, t):
+            if last.maps is not None:  # a GPU view lives in the staging buffer, which the next cast overwrites
+                last.maps = last.maps.copy()
+            v = self._raycast(T_s, border_mm=view.border_mm)
+            if v is None or v.n_valid < p.min_model_px:
+                cands.append((name, T_s, None, None, None, "model_not_visible", None, {}))
+                continue
+            last = v
+            r = self._icp(src, v, widen, rot_sigma, extra_coarse=True)
+            T = v.T_wc @ r.T_delta
+            # gated from its own start and from the prediction: no start carries a result past the prediction's gate
+            why = self._gate(r, T_s, T, widen) or self._gate(r, T_pred, T, widen)
+            n_c: dict = {}
+            cands.append((name, T_s, r, T, v, why, self._empty_frac(src[-1][0], v, r.T_delta, n_c), n_c))
+        out: dict[str, Any] = {"candidates": []}
+        for name, T_s, r, T, _, why, ef, n_c in cands:
+            c: dict[str, Any] = {"start": name, "reason": why, "empty_frac": ef, **n_c,
+                                 "start_mm": round(float(np.linalg.norm(T_s[:3, 3] - T_pred[:3, 3])), 2)}
+            if r is not None and T is not None and np.all(np.isfinite(T)):
+                c.update(fitness=round(float(r.fitness), 4), rmse_mm=round(float(r.rmse), 4),
+                         moved_mm=round(float(np.linalg.norm(T[:3, 3] - T_s[:3, 3])), 2))
+            out["candidates"].append(c)
+        passed = [c for c in cands if c[5] is None]
+        if not passed:
+            out["empty_frac"], out["counts"] = ef0, n0
+            return res, T_est, view, reason, out
+        lim = p.relock_empty_max
+        why = None
+        if lim is None:
+            clear = passed
+        else:
+            clear = [c for c in passed if c[6] is not None and c[6] <= lim]
+        if clear:
+            low = min(1.0 if c[6] is None else c[6] for c in clear)
+            equals = [c for c in clear if (1.0 if c[6] is None else c[6]) <= low + p.relock_equal_empty]
+            best = max(equals, key=lambda c: c[2].fitness)
+            rivals = [c[0] for c in equals if c is not best and self._relock_apart(c[3], best[3])
+                      and best[2].fitness - c[2].fitness <= p.relock_unsure_fitness]
+            out["equals"] = [c[0] for c in equals]
+            if rivals:
+                why = "relock_unsure"
+                out["rivals"] = rivals
+        else:
+            measured = [c for c in passed if c[6] is not None]
+            why = "relock_contradicts" if measured else "relock_unjudged"
+            best = min(measured, key=lambda c: c[6]) if measured else passed[0]
+        name, _, r, T, v, _, ef, n_c = best
+        out.update(kept=name, empty_frac=ef, counts=n_c)
+        if why is not None:
+            log.info("markerless frame %d: relocalisation from %s refused (%s): %s of the points in space the model "
+                     "saw empty, fitness %.2f", self._frame, name, why, "?" if ef is None else f"{100 * ef:.1f} %",
+                     r.fitness)
+        return r, T, v, why, out
+
+    def _empty_frac(self, P: np.ndarray, view: _ModelView, T_delta: np.ndarray,
+                    counts: dict | None = None) -> float | None:
+        """The share of the frame's points ``P`` (its camera frame, mm; the finest ICP level) that the registration
+        ``T_delta`` (from ``view``'s camera, as :meth:`_icp` returns it) puts in space the model saw empty (module
+        docstring, "How empty_frac is measured"): ``empty / (agree + behind + empty + band)`` over the points that fall
+        on a model pixel of ``view``, each front point looked up in the model (:meth:`_sample_model`). None when there
+        is nothing to classify or the model has no look-up. ``counts``, when given, gets ``n_near`` (agree and
+        behind), ``n_empty`` and ``n_band`` (so a share of a small sample shows as one)."""
+        if view is None or len(P) == 0 or not np.all(np.isfinite(T_delta)):
+            return None
+        X = P @ T_delta[:3, :3].T + T_delta[:3, 3]  # the points in the view's camera frame
+        K = view.K
+        w, h = view.size
+        z = X[:, 2]
+        zs = np.where(z > 1e-6, z, 1.0)
+        u = np.rint(K[0, 0] * X[:, 0] / zs + K[0, 1] * X[:, 1] / zs + K[0, 2]).astype(np.int64)
+        vv = np.rint(K[1, 1] * X[:, 1] / zs + K[1, 2]).astype(np.int64)
+        sel = np.flatnonzero((z > 1e-6) & (u >= 0) & (u < w) & (vv >= 0) & (vv < h))
+        pix = vv[sel] * w + u[sel]
+        ok = view.valid[pix]
+        if not ok.any():
+            return None
+        sel, pix = sel[ok], pix[ok]
+        # the model's depth along z at those pixels (the GPU maps hold it as it is)
+        zm = view.dense[0][pix, 2] if view.dense is not None else view.maps[pix, 0].astype(np.float64)
+        dz = z[sel] - zm
+        n_near = int(np.count_nonzero(dz >= -EMPTY_TOL_MM))  # agree and behind
+        front = sel[dz < -EMPTY_TOL_MM]
+        n_empty = n_band = 0
+        if len(front):
+            Xw = X[front] @ view.T_wc[:3, :3].T + view.T_wc[:3, 3]  # their world positions
+            looked = self._sample_model(Xw)
+            if looked is None:
+                if counts is not None:  # the front points could not be looked up: their classes unknown
+                    counts.update(n_near=n_near, n_empty=None, n_band=None)
+                return None
+            ts, wt = looked
+            seen = wt > 0
+            n_empty = int(np.count_nonzero(seen & (ts >= EMPTY_TSDF)))
+            n_band = int(np.count_nonzero(seen)) - n_empty
+        n = n_near + n_empty + n_band
+        if counts is not None:
+            counts.update(n_near=n_near, n_empty=n_empty, n_band=n_band)
+        return round(n_empty / n, 5) if n else None
+
+    def _sample_model(self, Xw: np.ndarray) -> tuple[np.ndarray, np.ndarray] | None:
+        """``(tsdf, weight)`` of the tracking model at the voxels nearest the world points ``Xw`` (N,3 mm): the GPU
+        volume through its kernel (:meth:`ohs.track.volume_gpu.GpuTsdfVolume.sample`), the Open3D grid through its
+        block hash map (CPU device only). 0, 0 where nothing was observed. None: no look-up on this model, or it
+        failed: an error (a GPU driver's, mid-scan) is logged once and the look-up stays off until the next reset
+        (:meth:`_can_sample`); it never raises out of :meth:`track`."""
+        if not self._can_sample():
+            return None
+        try:
+            return self._look_up(Xw)
+        except Exception as exc:  # noqa: BLE001 - an OpenCL / Open3D error must not end the scan
+            self._sample_failed = True
+            log.warning("markerless frame %d: the tracking model's look-up failed (%s: %s); the free-space measure is "
+                        "off for this model until it is reset", self._frame, type(exc).__name__, exc)
+            return None
+
+    def _can_sample(self) -> bool:
+        """The tracking model has a look-up (:meth:`_sample_model`) for this tracker as a whole: the GPU volume, or the
+        Open3D grid on the CPU device; not after a look-up failed (until the next reset)."""
+        if self._sample_failed:
+            return False
+        if self._gpu is not None:
+            return True
+        return self._vbg is not None and str(self.device).upper().startswith("CPU")
+
+    def _look_up(self, Xw: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """:meth:`_sample_model` on a model that has the look-up (it may raise)."""
+        if self._gpu is not None:
+            g = np.rint(Xw / self._gpu.voxel_mm).astype(np.int64)
+            return self._gpu.sample(g)
+        o3c = self._o3c
+        p = self.params
+        res = int(p.block_resolution)
+        g = np.rint(Xw / float(p.voxel_mm)).astype(np.int64)
+        keys = np.floor_divide(g, res)
+        loc = g - keys * res
+        ts, wt = np.zeros(len(g), np.float32), np.zeros(len(g), np.float32)
+        if len(g) == 0:
+            return ts, wt
+        uk, inv = np.unique(keys, axis=0, return_inverse=True)
+        buf, mask = self._vbg.hashmap().find(o3c.Tensor(np.ascontiguousarray(uk, dtype=np.int32)))
+        buf = buf.cpu().numpy().astype(np.int64).reshape(-1)[inv.reshape(-1)]
+        found = mask.cpu().numpy().astype(bool).reshape(-1)[inv.reshape(-1)]
+        i = np.flatnonzero(found)
+        if len(i):
+            tsdf = self._vbg.attribute("tsdf").numpy()  # (blocks, res, res, res, 1), voxel [z, y, x]
+            weight = self._vbg.attribute("weight").numpy()
+            b, c = buf[i], loc[i]
+            ts[i] = tsdf[b, c[:, 2], c[:, 1], c[:, 0], 0]
+            wt[i] = weight[b, c[:, 2], c[:, 1], c[:, 0], 0]
+        return ts, wt
+
+    def _relock_apart(self, A: np.ndarray, B: np.ndarray) -> bool:
+        """Two poses are different ones (``relock_agree_mm``, :data:`RELOCK_AGREE_DEG`)."""
+        D = invert_se3(A) @ B
+        return bool(np.linalg.norm(D[:3, 3]) > self.params.relock_agree_mm
+                    or rotation_angle_deg(D[:3, :3]) > RELOCK_AGREE_DEG)
+
     def _accept(self, T_wc: np.ndarray, t: float | None, consecutive: bool | None,
                 weak: tuple[float, np.ndarray] | None = None) -> None:
         self._guard_mm = 0.0
@@ -2065,9 +2524,9 @@ class MarkerlessTracker:
 
     def _fail(self, reason: str, t: float | None, info: dict, t0: float, timings: dict) -> TrackResult:
         self._sparse_mode = self._sparse_exit = False  # a lost frame ends the memory: the next one starts afresh
+        info = dict(info)
         if self._initialized:
             self._n_lost += 1
-        info = dict(info)
         info["reason"] = reason
         info["lost_frames"] = self._n_lost
         log.debug("markerless frame %d failed: %s", self._frame, reason)

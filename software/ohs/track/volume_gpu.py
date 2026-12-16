@@ -114,7 +114,7 @@ import numpy as np
 
 from ohs.compute import launches
 
-__all__ = ["GpuTsdfVolume", "PendingRaycast", "plan_edge", "BRICK", "EDGE_CHOICES"]
+__all__ = ["GpuTsdfVolume", "PendingRaycast", "plan_edge", "BRICK", "EDGE_CHOICES", "sample_host", "decode_words"]
 
 log = logging.getLogger(__name__)
 
@@ -497,6 +497,17 @@ __kernel void ohs_tsdf_scale_weights(__global uint *vol, const float factor, con
     const int wn = clamp((int)((float)wv * factor + 0.5f), 1, max_weight);
     vol[i] = ((uint)wn << 16) | (v & 0xFFFFu);
 }
+
+// One work-item per point: the voxel word (TSDF and weight) at local voxel q[i].xyz (0 .. N-1 per axis: the host
+// sends only points inside the window). Reads vol only (GpuTsdfVolume.sample).
+__kernel void ohs_tsdf_sample(__global const uint *vol, const int NB, const int bmx, const int bmy, const int bmz,
+                              __global const int4 *q, const int n, __global uint *out)
+{
+    const int i = get_global_id(0);
+    if (i >= n) return;
+    const int4 c = q[i];
+    out[i] = vol[vaddr(c.x, c.y, c.z, NB, bmx, bmy, bmz)];
+}
 """
 
 _I, _F = np.int32, np.float32
@@ -511,7 +522,31 @@ _ARGS = {
     "ohs_tsdf_brick_flags": [None, None],
     "ohs_tsdf_gather_bricks": [None, None, None],
     "ohs_tsdf_scale_weights": [None, _F, _I, _I],
+    "ohs_tsdf_sample": [None, _I, _I, _I, _I, None, _I, None],
 }
+
+
+def decode_words(words: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Voxel words (uint32) as ``(tsdf, weight)`` float32, as :meth:`GpuTsdfVolume.download` decodes them."""
+    w = np.asarray(words, dtype=np.uint32)
+    return (w & 0xFFFF).astype(np.uint16).view(np.int16).astype(np.float32) / np.float32(_QS), (w >> 16).astype(np.float32)
+
+
+def sample_host(tsdf: np.ndarray, weight: np.ndarray, origin_voxels: np.ndarray | None,
+                g: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The processor twin of :meth:`GpuTsdfVolume.sample`: ``(tsdf, weight)`` at the global voxels ``g`` (N,3)
+    from :meth:`GpuTsdfVolume.download`'s arrays (``[z, y, x]``, local); 0, 0 outside the window."""
+    g = np.asarray(g, dtype=np.int64).reshape(-1, 3)
+    ts, wt = np.zeros(len(g), np.float32), np.zeros(len(g), np.float32)
+    if origin_voxels is None or len(g) == 0:
+        return ts, wt
+    loc = g - np.asarray(origin_voxels, dtype=np.int64)
+    e = tsdf.shape[0]
+    idx = np.flatnonzero(np.all((loc >= 0) & (loc < e), axis=1))
+    c = loc[idx]
+    ts[idx] = tsdf[c[:, 2], c[:, 1], c[:, 0]]
+    wt[idx] = weight[c[:, 2], c[:, 1], c[:, 0]]
+    return ts, wt
 
 
 def plan_edge(requested: int, max_alloc_mb: float, mem_mb: float) -> int:
@@ -631,6 +666,9 @@ class GpuTsdfVolume:
         self._wg_ray = self._local_2d("ohs_tsdf_raycast", (8, 8))
         self._wg_box = self._local_2d("ohs_normal_box", (16, 16))
         self._wg1 = self._local_1d(256)
+        lim = int(self._k["ohs_tsdf_sample"].get_work_group_info(cl.kernel_work_group_info.WORK_GROUP_SIZE,
+                                                                  dev.device))
+        self._wg_sample = max(1, min(64, lim, int(dev.device.max_work_group_size)))  # GpuTsdfVolume.sample
         self._events: dict[str, Any] = {}
         self._times: dict[str, float] = {}
         self.ob: np.ndarray | None = None  # window origin in bricks (global), None until the first integration
@@ -985,3 +1023,41 @@ class GpuTsdfVolume:
         a = a.transpose(0, 3, 1, 4, 2, 5).reshape(self.edge, self.edge, self.edge)
         tsdf = (a & 0xFFFF).astype(np.uint16).view(np.int16).astype(np.float32) / np.float32(_QS)
         return tsdf, (a >> 16).astype(np.float32)
+
+    def sample(self, g: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """``(tsdf, weight)`` float32 at the global voxels ``g`` (N,3) (the nearest voxel of each point, rounded by
+        the caller), as :meth:`download` decodes them; 0, 0 (never observed) outside the window. Blocking: queued
+        behind the fusion and ray casts already in this volume's in-order queue, so it sees the volume they leave.
+        Reads the volume only; :func:`sample_host` is its processor twin (``ohs.track.markerless``, "How
+        empty_frac is measured")."""
+        g = np.asarray(g, dtype=np.int64).reshape(-1, 3)
+        ts, wt = np.zeros(len(g), np.float32), np.zeros(len(g), np.float32)
+        if self.ob is None or len(g) == 0:
+            return ts, wt
+        loc = g - self.origin_voxels
+        idx = np.flatnonzero(np.all((loc >= 0) & (loc < self.edge), axis=1))
+        m = len(idx)
+        if m == 0:
+            return ts, wt
+        cl = self.cl
+        q = np.zeros((m, 4), dtype=np.int32)
+        q[:, :3] = loc[idx]
+        mf = cl.mem_flags
+        qbuf = cl.Buffer(self.dev.ctx, mf.READ_ONLY | mf.COPY_HOST_PTR, hostbuf=q)
+        obuf = None
+        try:
+            obuf = cl.Buffer(self.dev.ctx, mf.WRITE_ONLY, size=m * 4)  # inside: qbuf is released if this fails
+            lw = self._wg_sample
+            bm = self.obm
+            ev = self._k["ohs_tsdf_sample"](self.queue, (_round_up(m, lw),), (lw,), self._vol, self.nb,
+                                             int(bm[0]), int(bm[1]), int(bm[2]), qbuf, m, obuf)
+            launches.note("tracking_model.sample", ev, m)
+            self._note("sample", ev)
+            words = np.empty(m, dtype=np.uint32)
+            cl.enqueue_copy(self.queue, words, obuf, is_blocking=True)
+        finally:
+            qbuf.release()
+            if obuf is not None:
+                obuf.release()
+        ts[idx], wt[idx] = decode_words(words)
+        return ts, wt

@@ -160,6 +160,14 @@ LOST_HINTS = {
     "low_fitness": "Too little overlap: slow down and go back to the scanned area",
     "high_rmse": "Surfaces do not line up: go back slowly to the scanned area",
     "jump": "Moved too fast: go back slowly to the scanned area",
+    # a re-lock the tracker could not stand behind (ohs.track.markerless, "A relocalisation it can stand behind")
+    "relock_contradicts": "The scanner found a place that doesn't match what it has already seen: move back over a part "
+                          "you scanned a moment ago.",
+    "relock_unjudged": "The scanner can't check where it is: point it at a part you have already scanned.",
+    "relock_unsure": "This view fits more than one place: move to a spot with an edge, a hole or a corner you scanned "
+                     "before.",
+    # ... and a view too weak to hold the position ("A view too weak to hold the position")
+    "weak_view": "This view is too flat to follow: tilt the scanner so an edge or a corner is in view.",
     "no_tags": "No AprilTags in view: point at the tagged area",
     "few_tags": "Too few AprilTags in view: keep at least 2-3 tags visible",
 }

@@ -17,6 +17,18 @@ const REASONS: Record<string, Reason> = {
   low_fitness: { text: "Little overlap with the model", hint: "Slow down and keep the scanned area in view." },
   high_rmse: { text: "Surface doesn't match the live preview", hint: "Hold steady; check the part hasn't moved." },
   jump: { text: "Moved too fast", hint: "Slow down and return to the last good spot." },
+  // a re-lock the tracker could not stand behind, and a view too flat to hold the position (the same words as the
+  // server's LOST_HINTS, which the live badge shows)
+  relock_contradicts: {
+    text: "The scanner found a place that doesn't match what it has already seen",
+    hint: "Move back over a part you scanned a moment ago.",
+  },
+  relock_unjudged: { text: "The scanner can't check where it is", hint: "Point it at a part you have already scanned." },
+  relock_unsure: {
+    text: "This view fits more than one place",
+    hint: "Move to a spot with an edge, a hole or a corner you scanned before.",
+  },
+  weak_view: { text: "This view is too flat to follow", hint: "Tilt the scanner so an edge or a corner is in view." },
   // markers (AprilTags)
   not_initialized: { text: "Waiting for tags", hint: "Show at least 2 AprilTags to start the map." },
   no_tags: { text: "No tags in view", hint: "Point at an area with AprilTag stickers." },

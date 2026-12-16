@@ -581,3 +581,32 @@ def test_the_program_words_guard_catches_the_old_texts(src):
 ])
 def test_the_program_words_guard_lets_plain_texts_through(src):
     assert not program_words(src)
+
+
+# --------------------------------------------------------------------------- the tracker's new lost reasons (X4q-3)
+#: what the scan page says when the tracker refuses a re-lock, or a view too weak to follow, verbatim
+NEW_LOST_HINTS = {
+    "relock_contradicts": "The scanner found a place that doesn't match what it has already seen: move back over a part "
+                          "you scanned a moment ago.",
+    "relock_unjudged": "The scanner can't check where it is: point it at a part you have already scanned.",
+    "relock_unsure": "This view fits more than one place: move to a spot with an edge, a hole or a corner you scanned "
+                     "before.",
+    "weak_view": "This view is too flat to follow: tilt the scanner so an edge or a corner is in view.",
+}
+
+
+@pytest.mark.parametrize("code", sorted(NEW_LOST_HINTS))
+def test_the_new_lost_reasons_are_said_in_plain_words(code):
+    """A frame the tracker refused for one of its new reasons shows its own sentence (the status' tracking.reason, with
+    tracking.code the reason), and the sentence follows the rules above: no program word, no retired name."""
+    np = pytest.importorskip("numpy")
+    from ohs.server.session import LOST_HINTS, tracking_state
+    from ohs.types import TrackResult
+
+    text = NEW_LOST_HINTS[code]
+    assert LOST_HINTS.get(code) == text
+    st = tracking_state(TrackResult(np.eye(4), False, {"reason": code}), "markerless")
+    assert (st["state"], st["code"], st["reason"]) == ("lost", code, text)
+    src = f"X_HINT = {text!r}"
+    found = problems(src) + retired_names(src) + program_words(src)
+    assert not found, found

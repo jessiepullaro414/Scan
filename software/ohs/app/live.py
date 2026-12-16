@@ -1649,7 +1649,7 @@ class PipelineProcessor:
         import dataclasses
 
         pl = _pipeline_module()
-        from ohs.track.markerless import FusionParams
+        from ohs.track.markerless import LIVE_RELOCK, LIVE_WEAK_VIEW, FusionParams
         from ohs.track.markers import MarkerParams
         from ohs.vision.depth import DepthParams
 
@@ -1658,6 +1658,14 @@ class PipelineProcessor:
         s_eff = pl.effective_scale(width) if hasattr(pl, "effective_scale") else float(live.scale)
         depth = pl.default_depth_params(s_eff) if hasattr(pl, "default_depth_params") else DepthParams()
         depth = dataclasses.replace(depth, min_depth_mm=float(live.depth_min_mm), max_depth_mm=float(live.depth_max_mm))
+        # the live scan's relocalisation and weak-view gate (ohs.track.markerless, "A relocalisation it can stand
+        # behind", "A view too weak to hold the position": the gate on the GPU tracking model only); Make mesh keeps
+        # the defaults. Without a voxel size this is what the pipeline picks for fusion=None, plus the live values
+        if live.voxel_mm is not None:
+            fusion = FusionParams(voxel_mm=float(live.voxel_mm))
+        else:
+            fusion = pl.default_fusion_params(s_eff) if hasattr(pl, "default_fusion_params") else FusionParams()
+        fusion = dataclasses.replace(fusion, **LIVE_RELOCK, **LIVE_WEAK_VIEW)
         return pl.PipelineParams(
             mode=self.mode,
             scale=float(live.scale),
@@ -1665,7 +1673,7 @@ class PipelineProcessor:
             use_lasers=self.use_lasers,
             integrate_depth=True,
             depth=depth,
-            fusion=None if live.voxel_mm is None else FusionParams(voxel_mm=float(live.voxel_mm)),
+            fusion=fusion,
             markers=MarkerParams(tag_mm=float(self.cfg.markers.tag_mm)),
             recon="open3d",  # the live preview: rewind re-fuses keyframes; the confidence TSDF is for the final mesh
         )

@@ -183,11 +183,17 @@ The badge says what is wrong and what to do. The common reasons:
 | **Little overlap with the model** | Slow down and keep the scanned area in view. |
 | **Surface doesn't match the live preview** | Hold steady; check the part has not moved. |
 | **Moved too fast** | Slow down and return to the last good spot. |
+| **The scanner found a place that doesn't match what it has already seen** | Move back over a part you scanned a moment ago. |
+| **The scanner can't check where it is** | Point it at a part you have already scanned. |
+| **This view fits more than one place** | Move to a spot with an edge, a hole or a corner you scanned before. |
+| **This view is too flat to follow** | Tilt the scanner so an edge or a corner is in view. |
 | **Waiting for tags** (markers) | Show at least 2 AprilTags to start the map. |
 | **No tags in view** (markers) | Point at an area with AprilTag stickers. |
 | **Too few tags** (markers) | Keep 2 or more tags in view, or add stickers. |
 | **Tags don't agree** (markers) | A tag may have moved; hold steady. |
 | **Tag positions are inconsistent** (markers) | Move closer or reduce motion blur. |
+
+The four reasons about a place or a view are the scanner being careful. Sometimes it loses its place and, when it finds a spot again, it is not sure the spot is right. Rather than guess, it waits and asks you to go back over a part you scanned a moment ago. On a part that repeats itself, such as a row of equal pipes, it can still settle one repeat along: if the live model suddenly shows a doubled surface, rewind to before it happened.
 
 Flat, smooth, plain areas can let the scanner "slide": the shape does not pin down where it is. Use tags for those.
 

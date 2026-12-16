@@ -10511,6 +10511,47 @@ A scan made in the app is now written as `.pgm` frame files (the same pixels, no
 - The stored report digests of `tests/test_app_process_unchanged.py` were out of date since X4l (2026-12-14), which added an empty `steps` entry to the report's temperature part: the reports of the two code states differ in that key only, every result file is identical. The digests follow it. The test runs on the processor path only, which is how it was missed.
 - Not checked on the real scanner: the camera writing 123 MB a second to the drive for a whole scan without "Saving is behind".
 
+## A re-lock the tracker can stand behind (FEATURE_PLAN X4q-3, 2026-12-15)
+
+The owner's report: "it jumped ... that is a performance bug". On the real scan of 2026-12-15 (193 s, an intake
+manifold) the live path re-locked in a wrong place after short losses: at 95 s in every replay of the committed code.
+
+**What is built** (live scan only; Make mesh keeps the defaults, where all of it is off):
+
+- After a loss the next frame is registered from the last good pose and from that pose carried along the last good
+  velocity, and the results are compared instead of taking the first that passes.
+- The model is asked whether the result is believable: the share of the frame's points that land in space the model
+  has already seen empty. Above 12 % the re-lock is refused and the frame stays lost; so it is when no start gives a
+  clear answer or two different places fit alike.
+- The rule judges only losses up to 4 s (50 lost frames when the frames carry no times). Measured on the card: the
+  wrong re-locks it refused came after 2 to 11 lost frames and scored 19 to 29 %; after losses of 5 to 7 s the same
+  measure refused right re-locks (up to 17 %; the Make mesh path itself scores up to 23 % there, because a few
+  millimetres of pose error after a long turn spill points past silhouettes) and never caught a wrong one. Past the
+  limit the re-lock is taken as the committed code takes it.
+- A view that holds the position too weakly (translation strength under 0.02) with a step over 6 mm along the weak
+  direction is refused, tracked or re-locked (GPU tracking model only).
+- A refused frame is not fused and the person is told why (four new sentences); nothing is removed from the model.
+
+**Whole-scan replays at the camera's pace, graphics card, frames more than 10 mm from the Make mesh path:**
+
+| | per run |
+|---|---|
+| committed code, five runs | 184, 11, 106, 264, 9 (wrong at 95 s in every run, and in a sixth) |
+| with the change, four runs | 231, 0, 0, 1 |
+
+The 95 s jump is gone in three runs and is one frame (39 mm) in the fourth.
+
+**What stays open.** The part repeats itself: a place 90 mm along the runners fits the model everywhere and scores
+0 % on every free-space measure tried (plain, deep in open space, off edges, weighted, far in front), so no version
+of this rule can see it. One replay with the change took it at 147.8 s after 78 lost frames, as the committed code did
+in one of its runs; which place the registration finds first is chance. Tried and not built: accepting only a unique
+re-lock (at 4 of 7 right re-locks a place 90 mm away scored as well or better) and a provisional re-lock that is
+dropped when the next seconds disagree (it separates the one wrong case with margins of 0.04 to 0.05: too thin to
+build on one case). A first version with the 12 % bar at every loss length was measured and not adopted: it refused
+the right re-lock at 147 s in every run and two of four then took the twin.
+
+Checks: two independent reads; 41 test files, 687 passed and 5 skipped on the graphics-card path, 659 passed and 33 skipped on the processor path; no driver timeout in any run.
+
 ## Where the time goes by core, and depth one frame ahead (FEATURE_PLAN X4q-5, 2026-12-15)
 
 The owner asked whether everything that can run on its own thread does. Measured with a sampler written for it
