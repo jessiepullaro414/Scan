@@ -270,26 +270,43 @@ def _numbers(text: str) -> list[tuple[str, str | None]]:
     return out
 
 
-def _allowed(cited: list[dict]) -> list[tuple[float, frozenset[str]]]:
-    """Every number of the cited facts with the units it may be written with: its own, or, for one that shows none
-    ("0.55 px (fine under 0.15)"), any unit of the same fact."""
-    vals: list[tuple[float, frozenset[str]]] = []
-    for f in cited:
-        nums = [n for s in (f.get("value", ""), f.get("label", "")) for n in _numbers(str(s))]
-        every = frozenset(u for _, u in nums if u)
-        vals += [(float(n), frozenset({u}) if u else every) for n, u in nums]
-    return vals
+#: the brackets right after a measurement, and a limit in them: "0.55 px (fine under 0.15, recalibrate from 0.3; ...)"
+_BRACKETS = re.compile(r"\s*\(([^()]*)\)")
+_LIMIT_BEFORE = re.compile(r"\b(under|over|below|above|from|than|most|least|limit)\s+$", re.IGNORECASE)
+_LIMIT_AFTER = re.compile(r"\s*([,;]|$)")
 
 
-def _number_ok(written: str, unit: str | None, allowed: list[tuple[float, frozenset[str]]]) -> bool:
+def _limits(text: str) -> list[tuple[str, str]]:
+    """The limits written without a unit in the brackets right after a measurement, with that measurement's unit.
+    Never a count ("62 s (3720 frames)", "5 mm (near frame 2210)"): only what follows a word such as "under"."""
+    text = text.replace("\u2212", "-")
+    out = []
+    for m in _NUM.finditer(text):
+        u = _UNIT_AFTER.match(text, m.end())
+        b = _BRACKETS.match(text, u.end()) if u else None
+        if u and b:
+            inside = b.group(1)
+            out += [(k.group(), _UNITS[u.group(1).lower()]) for k in _NUM.finditer(inside)
+                    if _LIMIT_BEFORE.search(inside[:k.start()]) and _LIMIT_AFTER.match(inside, k.end())]
+    return out
+
+
+def _allowed(cited: list[dict]) -> list[tuple[float, str | None]]:
+    """Every number of the cited facts with the unit it may be written with: its own (None: it has none, a count for
+    example, and may be written with none only), or the one a limit in brackets takes (:func:`_limits`)."""
+    texts = [str(s) for f in cited for s in (f.get("value", ""), f.get("label", ""))]
+    return [(float(n), u) for s in texts for n, u in (*_numbers(s), *_limits(s))]
+
+
+def _number_ok(written: str, unit: str | None, allowed: list[tuple[float, str | None]]) -> bool:
     """Whether a number is one of the facts', perhaps rounded. A sign that is written must be the fact's (one left out
     is fine: "0.28 mm off" for -0.28), and so must a unit."""
     w = abs(float(written))
     d = len(written.split(".", 1)[1]) if "." in written else 0
-    for value, units in allowed:
+    for value, own in allowed:
         if (written[0] == "-" and value > 0) or (written[0] == "+" and value < 0):
             continue
-        if unit and unit not in units and not (unit == "deg" and "C" in units):  # "2.8 degrees" of temperature
+        if unit and unit != own and not (unit == "deg" and own == "C"):  # "2.8 degrees" of temperature
             continue
         v = abs(value)
         if d > 0 and round(v, d) == round(w, d):

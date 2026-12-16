@@ -172,10 +172,11 @@ class AssistManager:
             return self._answer(saved, s)
         return self._answer(None, s)
 
-    @staticmethod
-    def _answer(found: dict | None, s: AssistSettings) -> dict:
-        """``address``: where a question goes, for the line beside the button ("" when off)."""
-        return {"doctor": found, "assistant": s.provider, "address": s.url() if s.on else ""}
+    def _answer(self, found: dict | None, s: AssistSettings) -> dict:
+        """``address``: where a question goes, for the line beside the button ("" when off); ``has_key``: whether a key
+        goes with it (yes or no, never the key)."""
+        return {"doctor": found, "assistant": s.provider, "address": s.url() if s.on else "",
+                "has_key": s.on and self.keys.source(s.provider) is not None}
 
     def doctor_run(self, pid: str, sid: str) -> dict:
         k = (pid, sid)

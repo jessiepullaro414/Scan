@@ -34,8 +34,16 @@ check(sourceLine(base).includes("can be wrong"), "only the numbers were checked"
 check(receiver("local", "http://127.0.0.1:11434/v1") === null && receiver("local", "http://localhost:1234/v1") === null && receiver("local", "http://[::1]:1/v1") === null, "on this PC");
 check(receiver("local", "http://192.168.1.9:8080/v1") === "the model at 192.168.1.9:8080", "another machine is named");
 check(receiver("local", "http://127.0.0.1.example.com/v1") !== null && receiver("local", "nonsense") !== null, "never called local by mistake");
-check(sendsLine("off", "") === null, "off sends nothing");
-check(sendsLine("claude", "https://api.anthropic.com")!.includes("to Anthropic.") && sendsLine("openai", "")!.includes("to OpenAI."), "who receives it");
+check(sendsLine("off", "", true) === null, "off sends nothing");
+check(sendsLine("claude", "https://api.anthropic.com", true)!.includes("to Anthropic.") && sendsLine("openai", "", true)!.includes("to OpenAI."), "who receives it");
+check(!/encrypted/.test(sendsLine("claude", "", true)! + sendsLine("openai", "", true)!), "Claude and ChatGPT: always https");
+// a local model: this PC, another computer over http with and without a key, and https
+check(sendsLine("local", "http://127.0.0.1:11434/v1", true) === "The model runs on this PC: nothing is sent anywhere else.", "this PC");
+const withKey = sendsLine("local", "http://192.168.1.9:8080/v1", true)!;
+const noKey = sendsLine("local", "http://192.168.1.9:8080/v1", false)!;
+check(withKey.includes("not encrypted") && withKey.includes("your key, which goes along"), "http elsewhere with a key");
+check(noKey.includes("not encrypted") && !noKey.includes("key"), "http elsewhere without a key");
+check(!/encrypted|key/.test(sendsLine("local", "https://models.example.com/v1", true)!), "https elsewhere");
 check(readiness("claude", null, "claude-opus-5-5", true) === "Enter an API key below.", "Claude needs a key");
 check(readiness("local", null, " ", true)!.includes("model's name"), "local needs a model");
 check(readiness("local", null, "qwen3:8b", true) === null, "local ready without a key");

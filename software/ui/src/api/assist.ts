@@ -54,6 +54,8 @@ export type DoctorReply = {
   assistant: AssistProvider;
   /** where a question goes; "" when the assistant is off */
   address: string;
+  /** Whether a key goes with it (never the key itself). */
+  has_key: boolean;
 };
 
 export type AssistTest = { ok: true; provider: AssistProvider; model: string; ms: number; reply: string };

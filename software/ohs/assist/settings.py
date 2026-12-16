@@ -18,6 +18,7 @@ import json
 import logging
 import math
 import os
+import socket
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -25,7 +26,7 @@ from urllib.parse import urlparse
 
 from ohs.assist.errors import AssistError
 
-__all__ = ["PROVIDERS", "PROVIDER_LABELS", "DEFAULTS", "AssistSettings", "load", "save", "FILE_NAME"]
+__all__ = ["PROVIDERS", "PROVIDER_LABELS", "DEFAULTS", "AssistSettings", "load", "on_this_pc", "save", "FILE_NAME"]
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +46,19 @@ DEFAULTS: dict[str, dict[str, str]] = {
 
 MAX_TEXT = 200
 TIMEOUT_RANGE = (5.0, 600.0)
+
+
+def on_this_pc(url: str) -> bool:
+    """Whether an address is this PC's own (localhost, 127.x.x.x, ::1); the page's ``receiver`` decides the same way."""
+    try:
+        host = urlparse(url).hostname or ""
+        if host == "localhost":
+            return True
+        if ":" in host:
+            return socket.inet_pton(socket.AF_INET6, host) == bytes(15) + b"\x01"
+        return socket.inet_aton(host)[0] == 127
+    except (OSError, ValueError):
+        return False
 
 
 @dataclass

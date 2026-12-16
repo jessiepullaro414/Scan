@@ -9,7 +9,9 @@
 
 **Where a key goes.** Claude's and OpenAI's addresses are fixed (:data:`ohs.assist.settings.DEFAULTS`, https), and no
 redirect is followed: the standard library would copy the ``Authorization`` header to the new host, and the SDK's
-HTTP client its ``x-api-key``. A key is never put in an error or the log (:func:`_quoted` takes it out of a server's
+HTTP client its ``x-api-key``. A local model's optional key goes to the user's own address, also over plain http; the
+page's "what is sent" line then says that the connection is not encrypted. This PC's own address is never reached
+through a proxy. A key is never put in an error or the log (:func:`_quoted` takes it out of a server's
 own words).
 
 **Time.** ``timeout_s`` is the whole call's, not one read's (:func:`_within`).
@@ -20,6 +22,7 @@ given is sent: no picture, recording or mesh.
 from __future__ import annotations
 
 import http.client
+import importlib.util
 import json
 import logging
 import sys
@@ -31,7 +34,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from ohs.assist.errors import AssistError
-from ohs.assist.settings import DEFAULTS, AssistSettings
+from ohs.assist.settings import DEFAULTS, AssistSettings, on_this_pc
 
 __all__ = ["AssistError", "Reply", "chat", "anthropic_available", "packaged", "FALLBACK_MODELS"]
 
@@ -55,11 +58,11 @@ class Reply:
 
 
 def anthropic_available() -> bool:
+    """Whether the package is there, without loading it (Settings asks each time it opens)."""
     try:
-        import anthropic  # noqa: F401
-    except ImportError:
+        return importlib.util.find_spec("anthropic") is not None
+    except ValueError:
         return False
-    return True
 
 
 def packaged() -> bool:
@@ -96,8 +99,10 @@ def _who(s: AssistSettings) -> str:
 
 
 def _too_late(who: str) -> AssistError:
-    return AssistError(f"{who} did not answer in time.", "Try again, or allow a longer wait in Settings, under "
-                       "Assistant.", status=504)
+    hint = "Try again, or allow a longer wait in Settings, under Assistant."
+    if who != "The local model":  # the request left behind is not called back
+        hint += f" {who} may still finish this question and charge for it, so asking again can cost twice."
+    return AssistError(f"{who} did not answer in time.", hint, status=504)
 
 
 def _within(seconds: float, who: str, fn: Callable[[], str]) -> str:
@@ -207,7 +212,10 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _urlopen(req: urllib.request.Request, timeout: float) -> Any:
-    return urllib.request.build_opener(_NoRedirect).open(req, timeout=timeout)
+    handlers: list[Any] = [_NoRedirect]
+    if on_this_pc(req.full_url):  # a proxy set on the PC would carry the question to another one
+        handlers.append(urllib.request.ProxyHandler({}))
+    return urllib.request.build_opener(*handlers).open(req, timeout=timeout)
 
 
 def _openai_style(s: AssistSettings, key: str | None, model: str, system: str, user: str, urlopen: Callable) -> str:

@@ -123,6 +123,21 @@ def test_check_units_and_signs():
     assert ok("11301 points were used", "11301 used") and not ok("11301 mm", "11301 used")
 
 
+def test_a_count_never_takes_a_unit():
+    """A number without a unit is a count, unless it is a limit in the brackets right after a measurement."""
+    def ok(text, value):
+        return bool(doctor._check_item({"text": text, "facts": ["f"]},
+                                       {"f": {"id": "f", "label": "", "value": value}})[0])
+    loops = "7 loops closed of 48 candidates; the path was corrected by up to 2.3 mm"
+    assert ok("The path was corrected by up to 2.3 mm, with 7 of 48 loops closed.", loops)
+    assert not ok("The path was corrected by 48 mm.", loops) and not ok("corrected by 7 mm", loops)
+    limits = "0.55 px (fine under 0.15, recalibrate from 0.3; reads: recalibrate)"
+    assert ok("0.55 px, fine under 0.15 px, recalibrate from 0.3 px", limits) and not ok("under 0.15 mm", limits)
+    length = "62 s (3720 frame pairs recorded at 60 per second)"
+    assert ok("3720 frame pairs in 62 s", length) and not ok("3720 s", length) and not ok("60 s", length)
+    assert not ok("2210 mm", "5 mm (near frame 2210)") and ok("frame 2210", "5 mm (near frame 2210)")
+
+
 def test_a_long_point_ends_with_a_whole_sentence():
     s = "The laser is turned the wrong way. "
     assert doctor._shorten(s.strip()) == s.strip()
@@ -341,6 +356,21 @@ def test_a_redirect_is_not_followed(local_server, code):
     assert got == [] and "does not follow" in e.value.detail
 
 
+def test_this_pc_is_asked_without_a_proxy(local_server, monkeypatch):
+    """A proxy set on the PC would carry a question meant for this PC to another one."""
+    from ohs.assist.settings import on_this_pc
+
+    for url in ("http://127.0.0.1:1/v1", "http://localhost/v1", "http://LOCALHOST:1/v1", "http://[::1]:1/v1", "http://127.1/v1"):
+        assert on_this_pc(url), url
+    for url in ("http://192.168.1.9:8080/v1", "http://127.0.0.1.example.com/v1", "https://api.openai.com/v1", "x", ""):
+        assert not on_this_pc(url), url
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:9")  # nothing listens there
+    monkeypatch.setenv("no_proxy", "")
+    _Fake.reply = {"choices": [{"message": {"content": "ready"}}]}
+    s = AssistSettings(provider="local", base_url=local_server, model="m", timeout_s=10)
+    assert chat(s, None, "s", "u").text == "ready"
+
+
 def test_a_key_is_never_in_an_error_or_the_log(local_server, caplog):
     caplog.set_level(logging.DEBUG)
     s = AssistSettings(provider="local", base_url=local_server, model="m", timeout_s=10)
@@ -377,6 +407,11 @@ def test_the_wait_is_for_the_whole_answer():
     with pytest.raises(AssistError) as e:
         chat(s, None, "s", "u", urlopen=lambda req, timeout: Slow())
     assert e.value.status == 504 and time.perf_counter() - t0 < 2
+    assert "charge" not in e.value.hint  # the user's own model costs nothing
+    s = AssistSettings(provider="openai", model="m", timeout_s=0.3)
+    with pytest.raises(AssistError) as e:
+        chat(s, "k", "s", "u", urlopen=lambda req, timeout: Slow())
+    assert e.value.status == 504 and "can cost twice" in e.value.hint
 
 
 def test_claude_without_its_package(monkeypatch):
@@ -479,6 +514,16 @@ def test_manager(tmp_path):
 
     (res / "report.json").write_text(json.dumps({**REPORT, "warnings": []}), encoding="utf-8")
     assert m.doctor_get("p1", "s1")["doctor"] is None  # the report changed (Make mesh again)
+
+    # the page is told whether a key goes along, for "what is sent", never the key
+    far = AssistBody(provider="local", base_url="http://192.168.1.9:8080/v1", model="m")
+    m.set_settings(far)
+    assert m.doctor_get("p1", "s1")["has_key"] is False
+    m.set_key(KeyBody(provider="local", key="my-own-key"))
+    got = m.doctor_get("p1", "s1")
+    assert got["has_key"] is True and "my-own-key" not in json.dumps([got, m.state()])
+    m.set_settings(AssistBody(provider="off"))
+    assert m.doctor_get("p1", "s1")["has_key"] is False
 
     with pytest.raises(ApiError):
         m.set_settings(AssistBody(provider="nope"))

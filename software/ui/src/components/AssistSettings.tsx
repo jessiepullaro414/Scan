@@ -60,7 +60,7 @@ export function AssistSection() {
   const keyFor = p === "claude" || p === "openai" ? p : null;
   const keySource = keyFor ? state.keys[keyFor] : null;
   const notReady = readiness(saved.provider, saved.provider === "claude" || saved.provider === "openai" ? state.keys[saved.provider] : null, saved.model_used, state.anthropic_installed, state.packaged);
-  const sends = sendsLine(p, p === "local" ? form.base_url || def?.base_url || "" : "");
+  const sends = sendsLine(p, p === "local" ? form.base_url || def?.base_url || "" : "", p !== "off" && !!state.keys[p]);
 
   return (
     <Section

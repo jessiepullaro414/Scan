@@ -41,12 +41,18 @@ export function receiver(provider: AssistProvider, address: string): string | nu
   }
 }
 
-/** What leaves this PC when the button is pressed, and to whom: said in Settings and beside the button. */
-export function sendsLine(provider: AssistProvider, address: string): string | null {
+/**
+ * What leaves this PC when the button is pressed, and to whom: said in Settings and beside the button. A model on
+ * another computer is often reached over plain http: then the line says that it is not encrypted, and that the key
+ * goes along when there is one (`hasKey`).
+ */
+export function sendsLine(provider: AssistProvider, address: string, hasKey: boolean): string | null {
   if (provider === "off") return null;
   const to = receiver(provider, address);
   if (!to) return "The model runs on this PC: nothing is sent anywhere else.";
-  return `Sends the measurements and warnings in the scan's report to ${to}. A warning can contain a scan's name. No pictures, recordings or meshes.`;
+  const open = provider === "local" && !/^https:/i.test(address.trim());
+  const plain = open ? ` The connection is not encrypted: others on the network could read what is sent${hasKey ? ", and your key, which goes along with it" : ""}.` : "";
+  return `Sends the measurements and warnings in the scan's report to ${to}. A warning can contain a scan's name. No pictures, recordings or meshes.${plain}`;
 }
 
 /** What the "Ask" button says. */

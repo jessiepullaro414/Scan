@@ -61,6 +61,7 @@ export function ScanDoctorPanel({ pid, sid, ready }: { pid: string; sid: string;
   const [doctor, setDoctor] = useState<Doctor | null>(null);
   const [provider, setProvider] = useState<AssistProvider>("off");
   const [address, setAddress] = useState("");
+  const [hasKey, setHasKey] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ detail: string; hint: string | null } | null>(null);
 
@@ -81,6 +82,7 @@ export function ScanDoctorPanel({ pid, sid, ready }: { pid: string; sid: string;
         setDoctor(r.doctor);
         setProvider(r.assistant);
         setAddress(r.address);
+        setHasKey(r.has_key);
       })
       .catch(() => undefined); // nothing saved yet, or no mesh: the button below says what to do
     return () => {
@@ -99,6 +101,7 @@ export function ScanDoctorPanel({ pid, sid, ready }: { pid: string; sid: string;
       setDoctor(r.doctor);
       setProvider(r.assistant);
       setAddress(r.address);
+      setHasKey(r.has_key);
     } catch (e) {
       if (shown.current === asked) setError(describeError(e));
     } finally {
@@ -108,7 +111,7 @@ export function ScanDoctorPanel({ pid, sid, ready }: { pid: string; sid: string;
 
   if (!ready) return null;
   const many = (doctor?.points.length ?? 0) > 1;
-  const sends = sendsLine(provider, address);
+  const sends = sendsLine(provider, address, hasKey);
   return (
     <Panel
       title="What happened in this scan?"

@@ -66,7 +66,7 @@ export class MockAssist {
   doctor(method: string, key: string): Response {
     if (method === "GET") {
       const d = this.saved.get(key);
-      return json(200, { doctor: d && d.provider === this.s.provider ? d : null, assistant: this.s.provider, address: this.state().settings.url_used });
+      return json(200, { doctor: d && d.provider === this.s.provider ? d : null, assistant: this.s.provider, address: this.state().settings.url_used, has_key: this.s.provider !== "off" && !!this.keys[this.s.provider] });
     }
     const on = this.s.provider !== "off";
     const d: Doctor = {
@@ -89,6 +89,6 @@ export class MockAssist {
       made: nowIso(),
     };
     this.saved.set(key, d);
-    return json(200, { doctor: d, assistant: this.s.provider, address: this.state().settings.url_used });
+    return json(200, { doctor: d, assistant: this.s.provider, address: this.state().settings.url_used, has_key: this.s.provider !== "off" && !!this.keys[this.s.provider] });
   }
 }
