@@ -1,4 +1,4 @@
-"""A/B of a mended calibration: ab.py <recording> <out> <stored|mended>   (run from the repo's software folder or set PYTHONPATH)"""
+"""A/B of a mended calibration: selfcal_ab.py <recording> <out> <stored|mended> [stop]   (stop: use only the first so many frames, e.g. before a camera path known to be false; run from the repo's software folder or set PYTHONPATH)"""
 import csv, json, sys, time
 from dataclasses import replace
 from pathlib import Path
@@ -26,16 +26,16 @@ def thickness(P, la, names, n=20000, r=2.5):
 
 
 if __name__ == "__main__":
-    rec, out, which = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]; out.mkdir(parents=True, exist_ok=True); rd = RecordingReader(rec); cal = rd.calibration(); res = {"which": which}
+    rec, out, which = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]; stop = int(sys.argv[4]) if len(sys.argv) > 4 else None; out.mkdir(parents=True, exist_ok=True); rd = RecordingReader(rec); cal = rd.calibration(); res = {"which": which, "stop": stop}
     if which == "mended":
         from ohs.calib.selfcal import self_calibrate
         t = time.time(); cal, rep = self_calibrate(rd, cal); rep.pop("params"); res["self_calibration"] = rep; res["self_calibration_s"] = round(time.time() - t, 1); cal.save(out / "calibration_mended.json"); assert rep["used"], rep
-    t = time.time(); r = process_recording(rec, out / "track", calib=cal, params=ProcessParams(pipeline=PipelineParams(mode="markerless"), max_frame_rate=30.0, export=("ply",), clean_min_component=0.0))
+    t = time.time(); r = process_recording(rec, out / "track", calib=cal, params=ProcessParams(pipeline=PipelineParams(mode="markerless"), max_frame_rate=30.0, stop=stop, export=("ply",), clean_min_component=0.0))
     res["track_s"] = round(time.time() - t); res["frames"] = {k: r["frames"][k] for k in ("processed", "tracked", "tracked_fraction")}; res["failures"] = r["failures"]; res["mesh"] = {k: v for k, v in r["mesh"].items() if isinstance(v, (int, float))}
     z = np.load(out / "track" / "laser_lines.npz"); res["laser_points"] = len(z["points"]); res["thickness"] = thickness(z["points"], z["laser"], z["names"])
     rows = [(int(q["index"]), float(q["t"]), q["ok"] in ("1", "True", "true"), np.array([float(q[f"T{a}{b}"]) for a in range(4) for b in range(4)]).reshape(4, 4)) for q in csv.DictReader(open(out / "track" / "trajectory.csv"))]
     from ohs.server.processing import _read_stage_mesh
     V, F, _ = _read_stage_mesh(out / "track" / "mesh.ply"); poses, c = laser_curve_adjustment(rec, cal, rows, reference=(V, F)); res["crossings"] = {k: c.get(k) for k in ("frames", "crossings", "miss_mm", "holdout", "moved_mm", "changed", "reason")}
     if c.get("changed"):
-        r = process_recording(rec, out / "fuse", calib=cal, params=ProcessParams(pipeline=PipelineParams(mode="markerless"), max_frame_rate=30.0, export=("ply",), clean_min_component=0.0), poses=poses); z = np.load(out / "fuse" / "laser_lines.npz"); res["after_crossings"] = {"laser_points": len(z["points"]), "thickness": thickness(z["points"], z["laser"], z["names"])}
+        r = process_recording(rec, out / "fuse", calib=cal, params=ProcessParams(pipeline=PipelineParams(mode="markerless"), max_frame_rate=30.0, stop=stop, export=("ply",), clean_min_component=0.0), poses=poses); z = np.load(out / "fuse" / "laser_lines.npz"); res["after_crossings"] = {"laser_points": len(z["points"]), "thickness": thickness(z["points"], z["laser"], z["names"])}
     (out / "ab.json").write_text(json.dumps(res, indent=1, default=str)); print(json.dumps(res, default=str))
