@@ -12,7 +12,7 @@ Routes (:func:`add_routes`)::
 
 The doctor reads ``result/report.json`` only and writes ``result/doctor.json`` only; it changes nothing else. A saved
 answer is shown again while the report it was made from is the same file (same size and time) and the same provider
-and model are chosen. With the assistant off the doctor still answers, from the app's own findings
+and model are chosen. One request at a time goes to a provider (409 for the next). With the assistant off the doctor still answers, from the app's own findings
 (:func:`ohs.assist.doctor.fallback`), without any network request.
 """
 from __future__ import annotations
@@ -21,13 +21,14 @@ import json
 import logging
 import os
 import threading
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 from pydantic import BaseModel
 
 from ohs.assist import doctor
-from ohs.assist.client import AssistError, anthropic_available, chat
+from ohs.assist.client import AssistError, anthropic_available, chat, packaged
 from ohs.assist.keys import ENV, KeyStore
 from ohs.assist.settings import DEFAULTS, PROVIDER_LABELS, PROVIDERS, AssistSettings, load, save
 from ohs.server.protocol import ApiError, jsonable, now_iso
@@ -44,7 +45,7 @@ class AssistBody(BaseModel):
     provider: str
     base_url: str = ""
     model: str = ""
-    timeout_s: float = 120.0
+    timeout_s: float = 300.0
 
 
 class KeyBody(BaseModel):
@@ -60,6 +61,7 @@ class AssistManager:
         self.chat_fn = chat_fn or chat
         self._lock = threading.Lock()
         self._busy: set[tuple[str, str]] = set()
+        self._asking: set[str] = set()  # the providers with a request under way
 
     # ------------------------------------------------------------------ settings
     def settings(self) -> AssistSettings:
@@ -67,45 +69,72 @@ class AssistManager:
 
     def state(self) -> dict:
         s = self.settings()
+        have = anthropic_available()
+        # the packaged program cannot be given the part Claude needs: offered there only when it came with it
+        offered = [p for p in PROVIDERS if p != "claude" or have or not packaged() or s.provider == "claude"]
         return {"settings": s.public(), "providers": [{"id": p, "label": PROVIDER_LABELS[p], **DEFAULTS[p]}
-                                                       for p in PROVIDERS],
+                                                       for p in offered],
                 "keys": {p: self.keys.source(p) for p in ("claude", "openai", "local")},
                 "key_env": dict(ENV), "can_store_keys": self.keys.can_store,
-                "anthropic_installed": anthropic_available()}
+                "anthropic_installed": have, "packaged": packaged()}
 
     def set_settings(self, body: AssistBody) -> dict:
         try:
             save(self.dir, AssistSettings(body.provider, body.base_url, body.model, body.timeout_s))
-        except ValueError as e:
-            raise ApiError(422, str(e), "Nothing was changed.") from None
+        except AssistError as e:
+            raise ApiError(e.status, e.detail, e.hint) from None
+        except OSError as e:
+            log.warning("the assistant's settings could not be written: %s", e)
+            raise ApiError(500, "The assistant's settings could not be saved.", "Try again.") from None
         log.info("assistant set to %s", body.provider)
         return self.state()
 
     def set_key(self, body: KeyBody) -> dict:
         try:
             self.keys.set(body.provider, body.key)
-        except ValueError as e:
-            raise ApiError(422, str(e), "Nothing was changed.") from None
+        except AssistError as e:
+            raise ApiError(e.status, e.detail, e.hint) from None
         except OSError as e:
-            raise ApiError(500, f"The key could not be kept: {e}", "Try again.") from None
+            log.warning("the assistant's key could not be kept: %s", e)
+            raise ApiError(500, "The key could not be kept.", "Try again.") from None
         log.info("assistant key for %s stored", body.provider)
         return self.state()
 
     def clear_key(self, provider: str) -> dict:
         try:
             self.keys.clear(provider)
-        except ValueError as e:
-            raise ApiError(404, str(e)) from None
+        except AssistError as e:
+            raise ApiError(e.status, e.detail, e.hint) from None
+        except OSError as e:
+            log.warning("the assistant's key could not be removed: %s", e)
+            raise ApiError(500, "The key could not be removed.", "Try again.") from None
         return self.state()
 
     def _key(self, s: AssistSettings) -> str | None:
         return self.keys.get(s.provider) if s.provider in ("claude", "openai", "local") else None
 
+    @contextmanager
+    def _one_at_a_time(self, s: AssistSettings) -> Iterator[None]:
+        """A paid service is not asked twice by a second click, and a local model answers one question at a time."""
+        if not s.on:
+            yield
+            return
+        with self._lock:
+            if s.provider in self._asking:
+                raise ApiError(409, "The assistant is still answering another question.", "Wait for its answer.")
+            self._asking.add(s.provider)
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._asking.discard(s.provider)
+
     def test(self) -> dict:
         s = self.settings()
         try:
             # room for a thinking model's thinking before its one word
-            r = self.chat_fn(s, self._key(s), "Answer with one word.", "Say: ready", max_tokens=4000)
+            with self._one_at_a_time(s):
+                r = self.chat_fn(s, self._key(s), "Answer with one word.", "Say: ready", max_tokens=4000)
         except AssistError as e:
             raise ApiError(e.status if 400 <= e.status < 600 else 502, e.detail, e.hint) from None
         return {"ok": True, "provider": r.provider, "model": r.model, "ms": r.ms, "reply": r.text.strip()[:80]}
@@ -140,8 +169,13 @@ class AssistManager:
         except (OSError, ValueError):
             saved = None
         if isinstance(saved, dict) and self._same(saved, made_from, s):
-            return {"doctor": saved, "assistant": s.provider}
-        return {"doctor": None, "assistant": s.provider}
+            return self._answer(saved, s)
+        return self._answer(None, s)
+
+    @staticmethod
+    def _answer(found: dict | None, s: AssistSettings) -> dict:
+        """``address``: where a question goes, for the line beside the button ("" when off)."""
+        return {"doctor": found, "assistant": s.provider, "address": s.url() if s.on else ""}
 
     def doctor_run(self, pid: str, sid: str) -> dict:
         k = (pid, sid)
@@ -152,14 +186,15 @@ class AssistManager:
         try:
             res, report, made_from = self._report(pid, sid)
             s = self.settings()
-            out = doctor.run(report, s, self._key(s), scan=sid, chat_fn=self.chat_fn)
+            with self._one_at_a_time(s):
+                out = doctor.run(report, s, self._key(s), chat_fn=self.chat_fn)
             out.update(made_from=made_from, made=now_iso())
             tmp = res / (DOCTOR_FILE + ".tmp")
             tmp.write_text(json.dumps(jsonable(out), indent=1, ensure_ascii=False), encoding="utf-8")
             os.replace(tmp, res / DOCTOR_FILE)
             log.info("scan doctor %s/%s: %s, %d points, %d dropped", pid, sid, out["source"], len(out["points"]),
                      len(out["dropped"]))
-            return {"doctor": out, "assistant": s.provider}
+            return self._answer(out, s)
         finally:
             with self._lock:
                 self._busy.discard(k)

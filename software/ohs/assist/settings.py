@@ -8,16 +8,22 @@ Its own file, not the config file: a setting here never needs the config's other
   LM Studio and llama.cpp's server offer. No key needed (an optional one is sent if stored).
 * ``"claude"``: Anthropic's API, with the user's own key.
 * ``"openai"``: OpenAI's API (ChatGPT's models), with the user's own key.
+
+Only a local model has an address to choose. Claude's and OpenAI's are fixed (:data:`DEFAULTS`), so that a key cannot
+go anywhere else: an address left over from a local model, or written into the file, is not used for them.
 """
 from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
+
+from ohs.assist.errors import AssistError
 
 __all__ = ["PROVIDERS", "PROVIDER_LABELS", "DEFAULTS", "AssistSettings", "load", "save", "FILE_NAME"]
 
@@ -33,7 +39,7 @@ PROVIDER_LABELS = {"off": "Off", "local": "A local model (Ollama, LM Studio)", "
 DEFAULTS: dict[str, dict[str, str]] = {
     "off": {"base_url": "", "model": ""},
     "local": {"base_url": "http://127.0.0.1:11434/v1", "model": ""},  # Ollama's address; the model is the user's
-    "claude": {"base_url": "", "model": "claude-opus-5-5"},
+    "claude": {"base_url": "https://api.anthropic.com", "model": "claude-opus-5-5"},
     "openai": {"base_url": "https://api.openai.com/v1", "model": ""},
 }
 
@@ -48,7 +54,7 @@ class AssistSettings:
     provider: str = "off"
     base_url: str = ""
     model: str = ""
-    timeout_s: float = 120.0
+    timeout_s: float = 300.0
 
     @property
     def on(self) -> bool:
@@ -59,30 +65,41 @@ class AssistSettings:
         return self.provider in ("claude", "openai")
 
     def url(self) -> str:
-        return (self.base_url or DEFAULTS[self.provider]["base_url"]).rstrip("/")
+        own = self.base_url if self.provider == "local" else ""
+        return (own or DEFAULTS[self.provider]["base_url"]).rstrip("/")
 
     def model_name(self) -> str:
         return self.model or DEFAULTS[self.provider]["model"]
 
     def checked(self) -> "AssistSettings":
-        """A copy with every value checked; raises ``ValueError`` with a sentence for the user."""
+        """A copy with every value checked; raises :class:`AssistError` (422)."""
         p = str(self.provider or "off").strip().lower()
         if p not in PROVIDERS:
-            raise ValueError(f"The assistant can be {', '.join(PROVIDERS)}, not {p!r}.")
-        base = str(self.base_url or "").strip()
+            raise AssistError("There is no such assistant.", "Choose one from the list.", status=422)
+        base = str(self.base_url or "").strip() if p == "local" else ""
         model = str(self.model or "").strip()
         if len(base) > MAX_TEXT or len(model) > MAX_TEXT:
-            raise ValueError("The address or model name is too long.")
+            raise AssistError("The address or the model's name is too long.", "Shorten it.", status=422)
         if base:
-            u = urlparse(base)
-            if u.scheme not in ("http", "https") or not u.netloc:
-                raise ValueError("The address must start with http:// or https://, like http://127.0.0.1:11434/v1.")
+            try:
+                u = urlparse(base)
+                ok = u.scheme in ("http", "https") and bool(u.hostname) and (u.port is None or u.port > 0)
+            except ValueError:  # a port that is no number, a bracket left open
+                ok = False
+            if not ok or any(c.isspace() for c in base):
+                raise AssistError("That is not an address Studio can use.",
+                                  "It starts with http:// or https://, like http://127.0.0.1:11434/v1.", status=422)
+            if u.username is not None or u.query or u.fragment:
+                raise AssistError("The address has a name, a password or a question mark in it.",
+                                  "Give only the server's address, like http://127.0.0.1:11434/v1.", status=422)
         if any(c.isspace() for c in model):
-            raise ValueError("A model name has no spaces in it.")
+            raise AssistError("A model's name has no spaces in it.", "Check the name.", status=422)
         try:
             t = float(self.timeout_s)
         except (TypeError, ValueError):
-            raise ValueError("The time limit must be a number of seconds.") from None
+            raise AssistError("The longest wait is a number of seconds.", "Enter 300, for example.", status=422) from None
+        if not math.isfinite(t) or t <= 0:  # an emptied field
+            t = AssistSettings.timeout_s
         t = min(max(t, TIMEOUT_RANGE[0]), TIMEOUT_RANGE[1])
         return AssistSettings(provider=p, base_url=base, model=model, timeout_s=t)
 
@@ -105,7 +122,7 @@ def load(data_dir: str | Path) -> AssistSettings:
         return AssistSettings()
     try:
         return AssistSettings(**{k: raw[k] for k in ("provider", "base_url", "model", "timeout_s") if k in raw}).checked()
-    except (TypeError, ValueError) as e:
+    except (TypeError, AssistError) as e:
         log.warning("the assistant settings in %s are not valid (%s); the assistant is off", path, e)
         return AssistSettings()
 

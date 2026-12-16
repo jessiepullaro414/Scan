@@ -1,6 +1,6 @@
 /** Checks the scan doctor's words (docs/AI_PLAN.md 3.1, `npm test`). */
 import type { Doctor } from "../api/assist.ts";
-import { askLabel, factsOf, readiness, sourceLine } from "./doctor.ts";
+import { askLabel, factsOf, readiness, receiver, sendsLine, sourceLine } from "./doctor.ts";
 
 let checks = 0;
 function check(ok: boolean, what: string): void {
@@ -28,9 +28,16 @@ check(askLabel("off", false) === "Show the findings" && askLabel("local", false)
 check(askLabel("claude", true) === "Ask again", "ask again");
 
 check(readiness("off", null, "", false) === null, "off is ready");
-check(readiness("claude", "stored", "claude-opus-5-5", false)!.includes("pip install anthropic"), "Claude needs the package");
+check(readiness("claude", "stored", "claude-opus-5-5", false)!.includes("documentation says how"), "Claude needs the package");
+check(readiness("claude", "stored", "claude-opus-5-5", false, true)!.includes("Choose a local model"), "the packaged app: no dead end");
+check(sourceLine(base).includes("can be wrong"), "only the numbers were checked");
+check(receiver("local", "http://127.0.0.1:11434/v1") === null && receiver("local", "http://localhost:1234/v1") === null && receiver("local", "http://[::1]:1/v1") === null, "on this PC");
+check(receiver("local", "http://192.168.1.9:8080/v1") === "the model at 192.168.1.9:8080", "another machine is named");
+check(receiver("local", "http://127.0.0.1.example.com/v1") !== null && receiver("local", "nonsense") !== null, "never called local by mistake");
+check(sendsLine("off", "") === null, "off sends nothing");
+check(sendsLine("claude", "https://api.anthropic.com")!.includes("to Anthropic.") && sendsLine("openai", "")!.includes("to OpenAI."), "who receives it");
 check(readiness("claude", null, "claude-opus-5-5", true) === "Enter an API key below.", "Claude needs a key");
-check(readiness("local", null, " ", true)!.includes("ollama list"), "local needs a model");
+check(readiness("local", null, " ", true)!.includes("model's name"), "local needs a model");
 check(readiness("local", null, "qwen3:8b", true) === null, "local ready without a key");
 check(readiness("openai", "env", "some-model", true) === null, "openai ready with a key from the environment");
 

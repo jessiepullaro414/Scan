@@ -24,7 +24,29 @@ export function sourceLine(d: Doctor): string {
   const dropped = d.dropped.length
     ? ` ${d.dropped.length} ${d.dropped.length === 1 ? "sentence was" : "sentences were"} left out because ${d.dropped.length === 1 ? "its" : "their"} numbers did not match the scan.`
     : "";
-  return `Written by ${who}. Every number in it was checked against the scan's report.${dropped}`;
+  return `Written by ${who}. The numbers were checked against the scan's report; the explanation is the model's own and can be wrong.${dropped}`;
+}
+
+/** Who receives a question when the model is not on this PC; null when nothing leaves it. */
+export function receiver(provider: AssistProvider, address: string): string | null {
+  if (provider === "off") return null;
+  if (provider === "claude") return "Anthropic";
+  if (provider === "openai") return "OpenAI";
+  try {
+    const u = new URL(address);
+    const here = u.hostname === "localhost" || u.hostname === "[::1]" || /^127(\.\d{1,3}){3}$/.test(u.hostname);
+    return here ? null : `the model at ${u.host}`;
+  } catch {
+    return "the model at that address";
+  }
+}
+
+/** What leaves this PC when the button is pressed, and to whom: said in Settings and beside the button. */
+export function sendsLine(provider: AssistProvider, address: string): string | null {
+  if (provider === "off") return null;
+  const to = receiver(provider, address);
+  if (!to) return "The model runs on this PC: nothing is sent anywhere else.";
+  return `Sends the measurements and warnings in the scan's report to ${to}. A warning can contain a scan's name. No pictures, recordings or meshes.`;
 }
 
 /** What the "Ask" button says. */
@@ -39,11 +61,14 @@ export function readiness(
   key: "env" | "stored" | null,
   model: string,
   anthropicInstalled: boolean,
+  packaged = false,
 ): string | null {
   if (provider === "off") return null;
   if (provider === "claude" && !anthropicInstalled)
-    return "Claude needs the anthropic package in Studio's Python: run `pip install anthropic`, then restart Studio.";
+    return packaged
+      ? "This version of Studio comes without the part Claude needs. Choose a local model or ChatGPT."
+      : "Claude needs an extra part, the anthropic package, in Studio's Python. The AI plan in the documentation says how to add it.";
   if ((provider === "claude" || provider === "openai") && !key) return "Enter an API key below.";
-  if (!model.trim()) return provider === "local" ? "Enter the model's name (for Ollama, one from `ollama list`)." : "Enter a model name.";
+  if (!model.trim()) return provider === "local" ? "Enter the model's name, as your model program shows it." : "Enter a model name.";
   return null;
 }

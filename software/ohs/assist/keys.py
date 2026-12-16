@@ -14,6 +14,8 @@ import os
 import sys
 from pathlib import Path
 
+from ohs.assist.errors import AssistError
+
 __all__ = ["KeyStore", "ENV", "KEY_PROVIDERS"]
 
 KEY_PROVIDERS = ("claude", "openai", "local")
@@ -68,7 +70,7 @@ class KeyStore:
 
     def _path(self, provider: str) -> Path:
         if provider not in KEY_PROVIDERS:
-            raise ValueError(f"No key is kept for {provider!r}.")
+            raise AssistError("No key is kept for that assistant.", status=404)
         return self.dir / f"assist-key-{provider}.bin"
 
     def source(self, provider: str) -> str | None:
@@ -92,12 +94,13 @@ class KeyStore:
     def set(self, provider: str, key: str) -> None:
         key = (key or "").strip()
         if not key:
-            raise ValueError("The key is empty.")
+            raise AssistError("The key is empty.", "Paste the key.", status=422)
         if len(key) > MAX_KEY or any(c.isspace() for c in key):
-            raise ValueError("That does not look like an API key: it is too long or has spaces in it.")
+            raise AssistError("That does not look like an API key: it is too long or has spaces in it.",
+                              "Copy the key again.", status=422)
         if not self.can_store:
-            raise ValueError(f"This computer cannot keep the key safely; set the {ENV[provider]} environment "
-                             "variable instead.")
+            raise AssistError("This computer cannot keep the key safely.",
+                              f"Set the {ENV[provider]} environment variable instead.", status=422)
         path = self._path(provider)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".tmp")

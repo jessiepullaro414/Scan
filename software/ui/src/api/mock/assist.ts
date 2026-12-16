@@ -9,7 +9,7 @@ import { HttpError, json, nowIso } from "./host";
 const PROVIDERS: AssistState["providers"] = [
   { id: "off", label: "Off", base_url: "", model: "" },
   { id: "local", label: "A local model (Ollama, LM Studio)", base_url: "http://127.0.0.1:11434/v1", model: "" },
-  { id: "claude", label: "Claude (Anthropic)", base_url: "", model: "claude-opus-5-5" },
+  { id: "claude", label: "Claude (Anthropic)", base_url: "https://api.anthropic.com", model: "claude-opus-5-5" },
   { id: "openai", label: "ChatGPT (OpenAI)", base_url: "https://api.openai.com/v1", model: "" },
 ];
 
@@ -22,19 +22,21 @@ const FACTS: DoctorFact[] = [
 ];
 
 export class MockAssist {
-  private s = { provider: "off" as AssistProvider, base_url: "", model: "", timeout_s: 120 };
+  private s = { provider: "off" as AssistProvider, base_url: "", model: "", timeout_s: 300 };
   private keys: AssistState["keys"] = { claude: null, openai: null, local: null };
   private saved = new Map<string, Doctor>();
 
   state(): AssistState {
     const def = PROVIDERS.find((p) => p.id === this.s.provider)!;
+    const own = this.s.provider === "local" ? this.s.base_url : ""; // the others' addresses are fixed
     return {
-      settings: { ...this.s, url_used: this.s.provider === "off" ? "" : this.s.base_url || def.base_url, model_used: this.s.model || def.model },
+      settings: { ...this.s, url_used: this.s.provider === "off" ? "" : own || def.base_url, model_used: this.s.model || def.model },
       providers: PROVIDERS,
       keys: { ...this.keys },
       key_env: { claude: "OHS_CLAUDE_KEY", openai: "OHS_OPENAI_KEY", local: "OHS_LOCAL_KEY" },
       can_store_keys: true,
       anthropic_installed: true,
+      packaged: false,
     };
   }
 
@@ -44,8 +46,8 @@ export class MockAssist {
     if (method === "GET" && seg.length === 1) return json(200, this.state());
     if (method === "POST" && seg.length === 1) {
       const p = String(body.provider ?? "off");
-      if (!PROVIDERS.some((x) => x.id === p)) throw new HttpError(422, `The assistant can be off, local, claude, openai, not '${p}'`, "Nothing was changed");
-      this.s = { provider: p as AssistProvider, base_url: String(body.base_url ?? ""), model: String(body.model ?? ""), timeout_s: Number(body.timeout_s ?? 120) };
+      if (!PROVIDERS.some((x) => x.id === p)) throw new HttpError(422, "There is no such assistant.", "Choose one from the list.");
+      this.s = { provider: p as AssistProvider, base_url: String(body.base_url ?? ""), model: String(body.model ?? ""), timeout_s: Math.min(600, Math.max(5, Number(body.timeout_s ?? 300))) };
       return json(200, this.state());
     }
     if (seg[1] === "key") {
@@ -64,7 +66,7 @@ export class MockAssist {
   doctor(method: string, key: string): Response {
     if (method === "GET") {
       const d = this.saved.get(key);
-      return json(200, { doctor: d && d.provider === this.s.provider ? d : null, assistant: this.s.provider });
+      return json(200, { doctor: d && d.provider === this.s.provider ? d : null, assistant: this.s.provider, address: this.state().settings.url_used });
     }
     const on = this.s.provider !== "off";
     const d: Doctor = {
@@ -80,12 +82,13 @@ export class MockAssist {
           ]
         : [{ text: `${FACTS[1].label}: ${FACTS[1].value}`, facts: ["path_jump"] }],
       next_time: on ? { text: "Move more slowly where the part turns a corner, and keep it in view.", facts: ["path_jump"] } : null,
+      also: [],
       dropped: [],
       error: null,
       ms: on ? 2400 : null,
       made: nowIso(),
     };
     this.saved.set(key, d);
-    return json(200, { doctor: d, assistant: this.s.provider });
+    return json(200, { doctor: d, assistant: this.s.provider, address: this.state().settings.url_used });
   }
 }

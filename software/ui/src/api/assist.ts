@@ -23,7 +23,9 @@ export type AssistState = {
   keys: Record<"claude" | "openai" | "local", "env" | "stored" | null>;
   key_env: Record<"claude" | "openai" | "local", string>;
   can_store_keys: boolean;
+  /** whether the part Claude needs is there; in the packaged program it cannot be added */
   anthropic_installed: boolean;
+  packaged: boolean;
 };
 
 export type DoctorFact = { id: string; label: string; value: string; action?: DoctorAction };
@@ -39,13 +41,20 @@ export type Doctor = {
   facts: DoctorFact[];
   points: DoctorPoint[];
   next_time: DoctorPoint | null;
+  /** the app's own findings that the assistant did not mention (missing in an answer saved before 2026-12-15) */
+  also?: DoctorPoint[];
   dropped: Array<{ text: string; why: string | null }>;
   error: { detail: string; hint: string | null } | null;
   ms: number | null;
   made: string;
 };
 
-export type DoctorReply = { doctor: Doctor | null; assistant: AssistProvider };
+export type DoctorReply = {
+  doctor: Doctor | null;
+  assistant: AssistProvider;
+  /** where a question goes; "" when the assistant is off */
+  address: string;
+};
 
 export type AssistTest = { ok: true; provider: AssistProvider; model: string; ms: number; reply: string };
 

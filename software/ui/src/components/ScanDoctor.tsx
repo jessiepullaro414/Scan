@@ -5,11 +5,11 @@
  * are shown.
  */
 import { ChevronDown, MessageCircleQuestionMark, RefreshCw } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { assistApi, type Doctor, type DoctorPoint, type AssistProvider } from "../api/assist";
 import { describeError } from "../api/http";
 import { STEP_BUTTON } from "../lib/calibHealth";
-import { askLabel, factsOf, sourceLine } from "../lib/doctor";
+import { askLabel, factsOf, sendsLine, sourceLine } from "../lib/doctor";
 import { navigate, paths } from "../lib/router";
 import { cn } from "../lib/util";
 import { Panel } from "../pages/process/bits";
@@ -60,13 +60,19 @@ function Point({ p, doctor, n }: { p: DoctorPoint; doctor: Doctor; n: number | n
 export function ScanDoctorPanel({ pid, sid, ready }: { pid: string; sid: string; ready: boolean }) {
   const [doctor, setDoctor] = useState<Doctor | null>(null);
   const [provider, setProvider] = useState<AssistProvider>("off");
+  const [address, setAddress] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ detail: string; hint: string | null } | null>(null);
 
+  // an answer can take minutes: one that arrives after another scan was opened is not shown on that scan
+  const shown = useRef("");
+
   useEffect(() => {
     let live = true;
+    shown.current = `${pid}/${sid}`;
     setDoctor(null);
     setError(null);
+    setBusy(false);
     if (!ready) return;
     assistApi
       .doctor(pid, sid)
@@ -74,29 +80,35 @@ export function ScanDoctorPanel({ pid, sid, ready }: { pid: string; sid: string;
         if (!live) return;
         setDoctor(r.doctor);
         setProvider(r.assistant);
+        setAddress(r.address);
       })
       .catch(() => undefined); // nothing saved yet, or no mesh: the button below says what to do
     return () => {
       live = false;
+      shown.current = "";
     };
   }, [pid, sid, ready]);
 
   const ask = async () => {
+    const asked = `${pid}/${sid}`;
     setBusy(true);
     setError(null);
     try {
       const r = await assistApi.askDoctor(pid, sid);
+      if (shown.current !== asked) return;
       setDoctor(r.doctor);
       setProvider(r.assistant);
+      setAddress(r.address);
     } catch (e) {
-      setError(describeError(e));
+      if (shown.current === asked) setError(describeError(e));
     } finally {
-      setBusy(false);
+      if (shown.current === asked) setBusy(false);
     }
   };
 
   if (!ready) return null;
   const many = (doctor?.points.length ?? 0) > 1;
+  const sends = sendsLine(provider, address);
   return (
     <Panel
       title="What happened in this scan?"
@@ -114,7 +126,7 @@ export function ScanDoctorPanel({ pid, sid, ready }: { pid: string; sid: string;
           <p className="text-xs leading-5 text-muted">
             {provider === "off"
               ? "The app's own findings about this scan: tracking, the calibration, the lasers and the mesh."
-              : "The assistant explains this scan's report in plain words and says what to do next time. It only rewords the scan's own numbers."}
+              : "The assistant explains this scan's report in plain words and says what to do next time. Its numbers are checked against the report."}
           </p>
           <Button size="sm" icon={MessageCircleQuestionMark} loading={busy} onClick={() => void ask()}>
             {askLabel(provider, false)}
@@ -136,6 +148,16 @@ export function ScanDoctorPanel({ pid, sid, ready }: { pid: string; sid: string;
           ) : (
             <p className="text-sm text-fg">Nothing in this scan's report looks wrong.</p>
           )}
+          {doctor.also?.length ? (
+            <div>
+              <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">Also found by the app</div>
+              <ul className="mt-1 space-y-3">
+                {doctor.also.map((p, i) => (
+                  <Point key={i} p={p} doctor={doctor} n={null} />
+                ))}
+              </ul>
+            </div>
+          ) : null}
           {doctor.next_time ? (
             <div className="rounded-md border border-accent-line/60 bg-accent-soft px-3 py-2">
               <div className="text-[11px] font-semibold uppercase tracking-wider text-accent">Next time</div>
@@ -147,6 +169,14 @@ export function ScanDoctorPanel({ pid, sid, ready }: { pid: string; sid: string;
           <p className="text-[11px] leading-4 text-subtle">{sourceLine(doctor)}</p>
         </div>
       )}
+      {sends ? <p className="mt-2 text-[11px] leading-4 text-subtle">{sends}</p> : null}
+      {busy && provider !== "off" ? (
+        <p className="mt-2 text-xs leading-5 text-muted" role="status">
+          {provider === "local"
+            ? "Reading the report… a local model can take a minute or two."
+            : "Reading the report…"}
+        </p>
+      ) : null}
       {error ? (
         <Callout tone="danger" className="mt-3" title={error.detail}>
           {error.hint}
