@@ -201,5 +201,6 @@ H2-laser black ── C  Q5 PN2222A  E ── GND     B ── 1kΩ ── GP1 (
 - `stl/`: print-ready parts
 - `renders/`: previews
 - `docs/guide/`: the [user guide](docs/guide/README.md) of the desktop app, with pictures
+- `docs/codemap/`: a map of the code for finding and fixing a fault. Open `codemap.html` in a browser; `node docs/codemap/build.mjs` builds it again after the code changes
 
 License: MIT (see [LICENSE](LICENSE)). It covers the hardware design, firmware, software and docs.

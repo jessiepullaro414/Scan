@@ -1,0 +1,646 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OpenHandScan code map</title>
+<meta name="claude:search" content="An interactive map of the OpenHandScan scanner's source code. Every file is a tile; laser beams show which files use each other. A person types what went wrong, or the words the app showed, and gets the files, functions and tests to look at. It also walks five journeys through the code and has a practice game. Other names: codebase map, architecture diagram, treemap, troubleshooting guide.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Semi+Condensed:wght@500;600;700&family=Spline+Sans+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: one map that stays put; a panel beside it asks the map questions. Red belongs to the laser alone. */
+:root {
+  --bg: #e9eef0; --sheet: #f8fafa; --ink: #16212a; --soft: #50606c; --line: #c9d3d8;
+  --laser: #d3142b; --laser-soft: #d3142b24; --on-laser: #fff;
+  --a-scanner: #c2571a; --a-see: #14808f; --a-track: #3763b3; --a-part: #4d8530; --a-server: #8248a8; --a-ui: #a47c00; --a-bench: #71808c;
+  --tint: 30%; --care: #8a5200; --care-bg: #fbeed6; --ok: #2c7a3f; --heat: #14808f;
+  --display: "Barlow Semi Condensed", "Arial Narrow", sans-serif;
+  --body: "Barlow", "Segoe UI", system-ui, sans-serif;
+  --mono: "Spline Sans Mono", Consolas, ui-monospace, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0e1418; --sheet: #172027; --ink: #e4ebee; --soft: #9babb5; --line: #2d3a43;
+    --laser: #ff4a57; --laser-soft: #ff4a5730; --on-laser: #1a0508;
+    --a-scanner: #e8844a; --a-see: #3fb3c2; --a-track: #6f9bea; --a-part: #86bf62; --a-server: #b985dc; --a-ui: #d3ab35; --a-bench: #8c9ba6;
+    --tint: 26%; --care: #f0bd6c; --care-bg: #3a2c14; --ok: #7fcb90; --heat: #3fb3c2;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #0e1418; --sheet: #172027; --ink: #e4ebee; --soft: #9babb5; --line: #2d3a43;
+  --laser: #ff4a57; --laser-soft: #ff4a5730; --on-laser: #1a0508;
+  --a-scanner: #e8844a; --a-see: #3fb3c2; --a-track: #6f9bea; --a-part: #86bf62; --a-server: #b985dc; --a-ui: #d3ab35; --a-bench: #8c9ba6;
+  --tint: 26%; --care: #f0bd6c; --care-bg: #3a2c14; --ok: #7fcb90; --heat: #3fb3c2;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { background: var(--bg); color: var(--ink); font: 400 15px/1.5 var(--body); display: grid; grid-template-columns: minmax(380px, 460px) minmax(0, 1fr); }
+button, input, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+a { color: inherit; }
+:focus-visible { outline: 2px solid var(--laser); outline-offset: 2px; }
+
+#panel { display: flex; flex-direction: column; min-height: 0; height: 100%; background: var(--sheet); border-right: 1px solid var(--line); }
+#head { padding: 18px 20px 0; border-bottom: 1px solid var(--line); }
+h1 { font: 700 25px/1.1 var(--display); margin: 0; }
+h1 button { all: unset; cursor: pointer; }
+h1 button:focus-visible { outline: 2px solid var(--laser); }
+#stamp { color: var(--soft); font-size: 13px; margin: 3px 0 12px; }
+#q { width: 100%; height: 44px; padding: 0 12px; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; font-size: 16px; }
+#q::placeholder { color: var(--soft); opacity: 1; }
+#q:focus { border-color: var(--laser); outline: none; box-shadow: 0 1px 0 var(--laser), 0 0 0 3px var(--laser-soft); }
+nav { display: flex; gap: 18px; margin-top: 8px; overflow-x: auto; scrollbar-width: none; }
+nav button { background: none; border: 0; border-bottom: 3px solid transparent; padding: 8px 0 7px; font: 600 16px/1.2 var(--display); color: var(--soft); white-space: nowrap; }
+nav button[aria-current="true"] { color: var(--ink); border-color: var(--laser); }
+#view { flex: 1; min-height: 0; overflow-y: auto; padding: 18px 20px 40px; }
+#view > * { max-width: 66ch; }
+h2 { font: 700 23px/1.15 var(--display); margin: 0 0 8px; text-wrap: balance; }
+h3 { font: 600 16px/1.3 var(--display); margin: 22px 0 6px; }
+p { margin: 0 0 10px; }
+.soft { color: var(--soft); }
+.small { font-size: 13px; }
+code, .mono { font-family: var(--mono); font-size: .86em; }
+ul, ol { list-style: none; margin: 0; padding: 0; }
+
+.rows > li { border-top: 1px solid var(--line); }
+.rows > li:last-child { border-bottom: 1px solid var(--line); }
+.row { display: block; width: 100%; text-align: left; background: none; border: 0; padding: 8px 6px; }
+.row:hover { background: var(--bg); }
+.row b { font-weight: 600; }
+.row .mono { display: block; color: var(--soft); overflow-wrap: anywhere; }
+mark { background: var(--laser-soft); color: inherit; border-radius: 2px; }
+
+.first { border-left: 3px solid var(--ok); padding: 2px 0 2px 12px; margin: 12px 0; }
+.care { background: var(--care-bg); border-radius: 4px; padding: 10px 12px; margin: 12px 0; }
+.care b, .first b { display: block; font: 600 15px/1.3 var(--display); }
+.care b { color: var(--care); }
+.first b { color: var(--ok); }
+
+.stops > li { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 10px; padding: 9px 0; border-top: 1px solid var(--line); }
+.stops > li.on { background: var(--laser-soft); margin: 0 -8px; padding-inline: 8px; }
+.num { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; background: var(--laser); color: var(--on-laser); font: 700 14px/1 var(--display); border: 0; padding: 0; }
+.place { display: inline; background: none; border: 0; padding: 0; text-align: left; font: 500 13px/1.45 var(--mono); text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; overflow-wrap: anywhere; }
+.place:hover { text-decoration-color: var(--laser); }
+.out { font-size: 13px; color: var(--soft); white-space: nowrap; }
+.why { margin: 2px 0 0; }
+
+.cmd { display: grid; grid-template-columns: minmax(0, 1fr) auto; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); margin: 6px 0; }
+.cmd code { padding: 9px 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cmd button { border: 0; border-left: 1px solid var(--line); background: none; padding: 0 12px; font-size: 13px; }
+.cmd button:hover { background: var(--laser-soft); }
+.facts { display: flex; flex-wrap: wrap; gap: 4px 18px; color: var(--soft); font-size: 14px; margin: 6px 0 10px; }
+.facts b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; }
+.btns { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.btn { background: var(--sheet); border: 1px solid var(--soft); border-radius: 4px; padding: 6px 12px; font: 600 15px/1.3 var(--display); text-decoration: none; }
+.btn:hover { border-color: var(--laser); }
+.btn.go { background: var(--laser); border-color: var(--laser); color: var(--on-laser); }
+.btn[aria-pressed="true"] { background: var(--ink); color: var(--sheet); border-color: var(--ink); }
+.btn:disabled { opacity: .45; cursor: default; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { border: 1px solid var(--line); border-left: 4px solid var(--c, var(--soft)); border-radius: 3px; background: none; padding: 2px 8px 2px 6px; font: 400 13px/1.5 var(--mono); }
+.chip:hover { border-color: var(--laser); border-left-color: var(--c); }
+.syms li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; padding: 3px 0; font: 400 13px/1.5 var(--mono); border-top: 1px solid var(--line); }
+.syms li.method { padding-left: 16px; }
+.syms a { overflow-wrap: anywhere; text-decoration: none; }
+.syms a:hover { text-decoration: underline; text-decoration-color: var(--laser); }
+.syms span { color: var(--soft); font-variant-numeric: tabular-nums; }
+.field { width: 100%; height: 36px; padding: 0 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; margin: 4px 0 8px; }
+.verb { display: inline-block; min-width: 54px; font: 600 13px/1.4 var(--display); color: var(--soft); }
+details summary { cursor: pointer; padding: 6px 0; font-weight: 500; }
+
+#stage { display: flex; flex-direction: column; min-width: 0; min-height: 0; height: 100%; padding: 14px 16px 12px; gap: 8px; }
+#bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; min-height: 34px; }
+#caption { flex: 1 1 260px; font: 600 17px/1.25 var(--display); margin: 0; }
+#bar label { font-size: 13px; color: var(--soft); }
+#bar select { height: 32px; background: var(--sheet); border: 1px solid var(--line); border-radius: 4px; padding: 0 6px; }
+#map { position: relative; flex: 1; min-height: 0; overflow: hidden; border-radius: 4px; cursor: crosshair; }
+#map svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+#legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 13px; color: var(--soft); min-height: 20px; }
+#legend i { display: inline-block; width: 11px; height: 11px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+#legend i.beam { height: 0; width: 20px; border-radius: 0; border-top: 2px solid var(--laser); vertical-align: 4px; }
+#legend i.back { border-top: 2px dashed var(--ink); }
+.ground { fill: var(--sheet); stroke: var(--c); stroke-opacity: .55; }
+.aname { font: 700 15px var(--display); fill: var(--ink); cursor: zoom-in; }
+.aname:hover { fill: var(--laser); }
+.gname { font: 600 11px var(--display); fill: var(--soft); pointer-events: none; }
+.tile { fill: color-mix(in srgb, var(--c) var(--k, var(--tint)), var(--sheet)); stroke: var(--sheet); stroke-width: 1; transition: opacity .18s; }
+.tname { font: 500 10.5px var(--body); fill: var(--ink); pointer-events: none; transition: opacity .18s; }
+.lit-some .tile { opacity: .3; }
+.lit-some .tname { opacity: .25; }
+.lit-some .tile.lit { opacity: 1; stroke: var(--ink); stroke-width: 1.3; }
+.lit-some .tname.lit { opacity: 1; }
+.tile.self { fill: var(--laser); stroke: var(--laser); }
+.lit-some .tile.self { opacity: 1; stroke: var(--laser); }
+.tname.self { fill: var(--on-laser); }
+.tile.far { opacity: .62 !important; stroke: none !important; }
+.beam { fill: none; stroke: var(--laser); stroke-width: 1.4; pointer-events: none; }
+.beam.many { stroke-width: .7; opacity: .6; }
+.beam.back { stroke: var(--ink); stroke-dasharray: 4 4; opacity: .65; }
+.beam.path { stroke-width: 2.4; }
+.pin { pointer-events: none; }
+.pin circle { fill: var(--laser); stroke: var(--sheet); stroke-width: 2; }
+.pin text { fill: var(--on-laser); font: 700 13px var(--display); text-anchor: middle; dominant-baseline: central; }
+.pin.on circle { stroke: var(--ink); stroke-width: 3; }
+.spark { fill: var(--laser); stroke: var(--sheet); stroke-width: 1.5; }
+.cross { position: absolute; background: var(--laser); pointer-events: none; opacity: 0; box-shadow: 0 0 9px 1px var(--laser-soft); }
+#cv { top: 0; bottom: 0; width: 1px; }
+#ch { left: 0; right: 0; height: 1px; }
+#map:hover .cross.live { opacity: .6; }
+#tip { position: absolute; max-width: 290px; background: var(--ink); color: var(--sheet); padding: 7px 10px; border-radius: 4px; font-size: 13px; line-height: 1.4; pointer-events: none; visibility: hidden; z-index: 3; }
+#tip b { font: 600 15px/1.3 var(--display); display: block; overflow-wrap: anywhere; }
+#said { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--sheet); border-radius: 4px; padding: 8px 14px; visibility: hidden; z-index: 5; }
+
+@media (max-width: 900px) {
+  html, body { height: auto; }
+  body { display: flex; flex-direction: column; }
+  #panel, #stage { height: auto; border: 0; }
+  #panel { display: contents; }
+  #head { background: var(--sheet); order: 0; padding-inline: 16px; }
+  #stage { order: 1; padding-inline: 16px; }
+  #map { flex: none; height: 62vh; min-height: 400px; }
+  #view { order: 2; background: var(--sheet); overflow: visible; padding-inline: 16px; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<section id="panel" aria-label="Questions">
+  <header id="head">
+    <h1><button type="button" id="home">OpenHandScan code map</button></h1>
+    <p id="stamp"></p>
+    <input id="q" type="search" autocomplete="off" spellcheck="false" placeholder="What went wrong? Or paste the app's words" aria-label="Search problems, messages, files, functions and requests">
+    <nav id="tabs" aria-label="Views"></nav>
+  </header>
+  <main id="view" tabindex="-1"></main>
+</section>
+<section id="stage" aria-label="Map of every file">
+  <div id="bar">
+    <p id="caption"></p>
+    <button type="button" class="btn" id="whole" hidden>Whole map</button>
+    <label for="paint">Colour by</label>
+    <select id="paint"><option value="area">What it does</option><option value="churn">How often it changes</option><option value="tests">How well it is tested</option></select>
+  </div>
+  <div id="map"><svg id="svg" role="img" aria-label="Every source file as a tile, grouped by what it does"></svg>
+    <div class="cross" id="cv"></div><div class="cross" id="ch"></div><div id="tip"></div></div>
+  <div id="legend"></div>
+</section>
+<div id="said" role="status"></div>
+<script>
+"use strict";
+const D = /*DATA*/null;
+
+// ---------------------------------------------------------------- the data, by name
+const F = D.files.map(([p, n, c, area, group, d, uses, sym, tests], i) => ({ i, p, n, c, area, group, d, uses, sym, tests, name: p.split("/").pop(), by: [], wires: [] }));
+for (const f of F) for (const u of f.uses) F[u].by.push(f.i);
+for (const [a, b, how] of D.wires) { F[a].wires.push([b, how]); F[b].wires.push([a, "is the other end of"]); }
+const short = (f) => f.p.replace("software/ui/src/", "ui/").replace("software/ohs/", "ohs/").replace("software/", "");
+const slug = (f) => "file-" + f.p.replace(/[^A-Za-z0-9]+/g, "-");
+const bySlug = new Map(F.map((f) => [slug(f), f]));
+const areaName = new Map(D.areas.map((a) => [a.id, a.name]));
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const rich = (s) => esc(s).replace(/`([^`]+)`/g, "<code>$1</code>");
+const href = (p, l) => `${D.repo}/blob/${D.commit}/${p}${l > 1 ? "#L" + l : ""}`;
+const plural = (n, one, many = one + "s") => `${n.toLocaleString("en")} ${n === 1 ? one : many}`;
+const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+/** Every file that could feel a change to this one, and how many steps away it is. */
+function reach(i) {
+  const at = new Map([[i, 0]]);
+  for (let edge = [i], step = 1; edge.length; step++) {
+    const next = [];
+    for (const x of edge) for (const y of F[x].by) if (!at.has(y)) at.set(y, step), next.push(y);
+    edge = next;
+  }
+  at.delete(i);
+  return at;
+}
+
+// ---------------------------------------------------------------- the map
+let zoom = null, boxes = new Map(), show = { lit: new Map(), beams: [], pins: [], path: false, caption: "" };
+const weight = (f) => Math.pow(f.n + 12, 0.72);
+
+/** Squarified treemap: rectangles for `items` ({w}) in a box, as near to squares as they go. */
+function treemap(items, x, y, w, h) {
+  const out = [], list = [...items].sort((a, b) => b.w - a.w);
+  let total = list.reduce((s, a) => s + a.w, 0), i = 0;
+  while (i < list.length && w > 0 && h > 0) {
+    const side = Math.min(w, h), scale = (w * h) / total;
+    let sum = 0, worst = Infinity, j = i;
+    while (j < list.length) {
+      const s = sum + list[j].w, thick = (s * scale) / side;
+      let bad = 0;
+      for (const k of [i, j]) { const len = (list[k].w * scale) / thick; bad = Math.max(bad, len / thick, thick / len); }
+      if (bad > worst) break;
+      worst = bad; sum = s; j++;
+    }
+    const thick = (sum * scale) / side;
+    let at = 0;
+    for (; i < j; i++) {
+      const len = (list[i].w * scale) / thick;
+      out.push(w >= h ? { ...list[i], x, y: y + at, bw: thick, bh: len } : { ...list[i], x: x + at, y, bw: len, bh: thick });
+      at += len;
+    }
+    if (w >= h) (x += thick), (w -= thick); else (y += thick), (h -= thick);
+    total -= sum;
+  }
+  return out;
+}
+
+const fitText = (s, w, per) => { const n = Math.floor(w / per); return n >= s.length ? s : n >= 5 ? s.slice(0, n - 1) + "…" : ""; };
+
+function drawMap() {
+  const W = $("map").clientWidth, H = $("map").clientHeight;
+  if (!W || !H) return;
+  boxes = new Map();
+  const areas = D.areas.filter((a) => !zoom || a.id === zoom).map((a) => {
+    const groups = new Map();
+    for (const f of F) if (f.area === a.id) (groups.get(f.group) ?? groups.set(f.group, []).get(f.group)).push(f);
+    const gs = [...groups].map(([name, fs]) => ({ name, fs, w: fs.reduce((s, f) => s + weight(f), 0) }));
+    return { ...a, gs, w: gs.reduce((s, g) => s + g.w, 0) };
+  });
+  let g = "", names = "";
+  for (const a of treemap(areas, 0, 0, W, H)) {
+    const x = a.x + 3, y = a.y + 3, w = a.bw - 6, h = a.bh - 6;
+    g += `<g style="--c:var(--a-${a.id})"><rect class="ground" x="${x}" y="${y}" width="${w}" height="${h}" rx="3"/>`;
+    names += `<text class="aname" data-area="${a.id}" x="${x + 8}" y="${y + 17}">${esc(fitText(a.name, w - 12, 7.4))}<title>${esc(a.say)}</title></text>`;
+    for (const q of treemap(a.gs, x + 5, y + 24, w - 10, h - 29)) {
+      const named = q.bh > 34 && q.bw > 44, top = named ? 14 : 2;
+      if (named) names += `<text class="gname" x="${q.x + 3}" y="${q.y + 11}">${esc(fitText(q.name, q.bw - 4, 5.6))}</text>`;
+      for (const t of treemap(q.fs.map((f) => ({ f, w: weight(f) })), q.x + 1, q.y + top, q.bw - 2, q.bh - top - 1)) {
+        const f = t.f;
+        boxes.set(f.i, { x: t.x, y: t.y, w: t.bw, h: t.bh, cx: t.x + t.bw / 2, cy: t.y + t.bh / 2 });
+        g += `<rect class="tile" data-f="${f.i}" x="${t.x.toFixed(1)}" y="${t.y.toFixed(1)}" width="${Math.max(1, t.bw).toFixed(1)}" height="${Math.max(1, t.bh).toFixed(1)}" rx="2"/>`;
+        const label = t.bh > 14 ? fitText(f.name.replace(/\.\w+$/, ""), t.bw - 6, 5.5) : "";
+        if (label) names += `<text class="tname" data-n="${f.i}" x="${(t.x + 4).toFixed(1)}" y="${(t.y + Math.min(t.bh / 2 + 4, 13)).toFixed(1)}">${esc(label)}</text>`;
+      }
+    }
+    g += "</g>";
+  }
+  $("svg").setAttribute("viewBox", `0 0 ${W} ${H}`);
+  $("svg").innerHTML = `${g}${names}<g id="over"></g>`;
+  $("whole").hidden = !zoom;
+  paint();
+  light();
+}
+
+const testLevel = (f) => Math.max(-1, ...f.tests.map((t) => t[1]));
+function paint() {
+  const by = $("paint").value, most = Math.max(...F.map((f) => f.c));
+  for (const r of $("svg").querySelectorAll(".tile")) {
+    const f = F[r.dataset.f];
+    r.style.cssText = by === "churn" ? `--c:var(--heat);--k:${Math.round(6 + 84 * Math.sqrt(f.c / most))}%`
+      : by === "tests" ? `--c:var(--heat);--k:${[6, 24, 44, 80][testLevel(f) + 1]}%` : "";
+  }
+  const k = (p, s) => `<span><i style="background:color-mix(in srgb, var(--heat) ${p}%, var(--sheet));outline:1px solid var(--line)"></i>${s}</span>`;
+  const beams = show.beams.length ? (show.path ? "" : `<span><i class="beam"></i>it uses</span><span><i class="beam back"></i>uses it</span>`) : "";
+  $("legend").innerHTML = (by === "churn" ? k(6, "changed once or twice") + k(45, "now and then") + k(90, `most often (${most} commits)`)
+    : by === "tests" ? k(6, "no test uses it") + k(24, "only through other code") + k(44, "a test uses it") + k(80, "has tests of its own")
+    : `<span>A bigger tile is a longer file. Select an area's name to zoom in.</span>`) + beams;
+}
+
+const curve = (a, b) => {
+  const dx = b.cx - a.cx, dy = b.cy - a.cy, bend = 0.16;
+  return `M${a.cx.toFixed(1)} ${a.cy.toFixed(1)}Q${(a.cx + dx / 2 - dy * bend).toFixed(1)} ${(a.cy + dy / 2 + dx * bend).toFixed(1)} ${b.cx.toFixed(1)} ${b.cy.toFixed(1)}`;
+};
+/** Puts `show` on the map: which tiles are lit, the beams between them, the numbered pins. */
+function light() {
+  const svg = $("svg"), over = $("over");
+  if (!over) return;
+  svg.classList.toggle("lit-some", show.lit.size > 0);
+  for (const el of svg.querySelectorAll("[data-f],[data-n]")) {
+    const how = show.lit.get(+(el.dataset.f ?? el.dataset.n));
+    el.classList.toggle("lit", how !== undefined);
+    el.classList.toggle("self", how === "self");
+    el.classList.toggle("far", how === "far");
+  }
+  const many = show.beams.length > 40 ? " many" : "";
+  let s = "";
+  for (const [a, b, kind] of show.beams) {
+    const p = boxes.get(a), q = boxes.get(b);
+    if (p && q && a !== b) s += `<path class="beam ${kind}${many}" d="${curve(p, q)}"/>`;
+  }
+  if (show.path && !calm) {
+    const d = show.beams.map(([a, b]) => boxes.get(a) && boxes.get(b) && a !== b ? curve(boxes.get(a), boxes.get(b)) : "").join("");
+    if (d) s += `<circle class="spark" r="5"><animateMotion dur="${Math.max(6, show.beams.length * 1.3)}s" repeatCount="indefinite" path="${d}"/></circle>`;
+  }
+  const stack = new Map();
+  for (const { f, n, on } of show.pins) {
+    const b = boxes.get(f);
+    if (!b) continue;
+    const k = stack.get(f) ?? 0;
+    stack.set(f, k + 1);
+    s += `<g class="pin${on ? " on" : ""}" transform="translate(${(b.cx + k * 20).toFixed(1)} ${b.cy.toFixed(1)})"><circle r="12"/><text>${n}</text></g>`;
+  }
+  over.innerHTML = s;
+  $("caption").textContent = show.caption || (zoom ? areaName.get(zoom) : "Every file of the scanner, the engine and the app");
+  paint();
+}
+function setShow(next) {
+  show = { lit: new Map(), beams: [], pins: [], path: false, caption: "", ...next };
+  if (zoom && [...show.lit.keys()].some((i) => F[i].area !== zoom)) { zoom = null; drawMap(); } else light();
+}
+
+// the pointer is where the scanner's two laser lines cross
+const map = $("map"), tip = $("tip");
+map.addEventListener("pointermove", (e) => {
+  if (e.pointerType === "touch") return;
+  const r = map.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  $("cv").style.left = x + "px"; $("ch").style.top = y + "px";
+  $("cv").classList.add("live"); $("ch").classList.add("live");
+  const f = F[e.target.dataset?.f];
+  if (!f) return void (tip.style.visibility = "hidden");
+  tip.innerHTML = `<b>${esc(short(f))}</b>${esc(f.d.length > 170 ? f.d.slice(0, 170).replace(/\s\S*$/, "") + " …" : f.d || f.group)}`;
+  tip.style.visibility = "visible";
+  tip.style.left = Math.max(4, x + 18 + tip.offsetWidth > r.width ? x - tip.offsetWidth - 14 : x + 18) + "px";
+  tip.style.top = Math.max(4, y + 16 + tip.offsetHeight > r.height ? y - tip.offsetHeight - 12 : y + 16) + "px";
+});
+map.addEventListener("pointerleave", () => (tip.style.visibility = "hidden"));
+map.addEventListener("click", (e) => {
+  const a = e.target.closest("[data-area]");
+  if (a) { zoom = zoom ? null : a.dataset.area; return drawMap(); }
+  const i = e.target.dataset?.f;
+  if (i === undefined) return;
+  if (hunt && location.hash === "#hunt") return guess(+i);
+  go(slug(F[i]));
+  if (matchMedia("(max-width: 900px)").matches) view.scrollIntoView({ behavior: calm ? "auto" : "smooth" });
+});
+$("whole").onclick = () => { zoom = null; drawMap(); };
+$("paint").onchange = paint;
+new ResizeObserver(drawMap).observe(map);
+
+// ---------------------------------------------------------------- pieces of the panel
+const place = (i, name, l) => `<button type="button" class="place" data-go="${slug(F[i])}">${esc(short(F[i]))}</button>`
+  + (name ? ` <span class="mono">${esc(name)}</span>` : "") + ` <a class="out" href="${href(F[i].p, l)}" target="_blank" rel="noopener">${l > 1 ? "line " + l : "open"} ↗</a>`;
+const chip = (i, more = "") => `<button type="button" class="chip" style="--c:var(--a-${F[i].area})" data-go="${slug(F[i])}" title="${esc(F[i].d)}">${esc(short(F[i]).replace(/^(ohs|ui)\//, ""))}${more}</button>`;
+const chips = (list, cap = 24) => {
+  const all = list.map((i) => chip(i));
+  return `<div class="chips">${all.slice(0, cap).join("")}</div>` + (all.length > cap ? `<details><summary>${all.length - cap} more</summary><div class="chips">${all.slice(cap).join("")}</div></details>` : "");
+};
+const cmd = (s) => `<div class="cmd"><code>${esc(s)}</code><button type="button" data-copy="${esc(s)}">Copy</button></div>`;
+function testBox(ids) {
+  const py = ids.filter((t) => D.tests[t][0].endsWith(".py") && /\/test_/.test(D.tests[t][0])), ts = ids.filter((t) => D.tests[t][0].endsWith(".ts"));
+  let s = "";
+  if (py.length) s += `<p class="small soft">In the <code>software</code> folder, with the project's Python environment on:</p>${cmd("python -m pytest " + py.map((t) => D.tests[t][0].replace("software/", "")).join(" ") + " -q")}`;
+  if (ts.length) s += `<p class="small soft">In the <code>software/ui</code> folder:</p>${cmd("node --test " + ts.map((t) => D.tests[t][0].replace("software/ui/", "")).join(" "))}`;
+  if (ids.some((t) => D.tests[t][1])) s += `<p class="small soft">Some of these have slow parts. Add <code>-m "not slow and not hardware"</code> for a quick first run.</p>`;
+  return s;
+}
+
+// ---------------------------------------------------------------- the views
+const TABS = [["fix", "Fix a problem"], ["trips", "Journeys"], ["requests", "Requests"], ["care", "Take care"], ["hunt", "Fault hunt"]];
+const view = $("view");
+const put = (html, keep) => { view.innerHTML = html; if (!keep) view.scrollTop = 0; };
+
+function fixView() {
+  const gs = [...new Set(D.problems.map((p) => p.g))];
+  put(`<h2>What is wrong?</h2><p>Pick what you see, or type it above. You get what to check first, the files to look at in order, and the tests to run.</p>`
+    + gs.map((g) => `<h3>${esc(g)}</h3><ul class="rows">${D.problems.filter((p) => p.g === g).map((p) => `<li><button type="button" class="row" data-go="fix-${p.id}">${esc(p.t)}</button></li>`).join("")}</ul>`).join(""));
+  setShow({});
+}
+function problemView(p) {
+  put(`<h2>${esc(p.t)}</h2><div class="first"><b>Before you open any code</b>${rich(p.first)}</div>
+    <h3>Look here, in this order</h3><ol class="stops">${p.look.map(([i, n, l, why], k) => `<li><span class="num">${k + 1}</span><div>${place(i, n, l)}<p class="why">${rich(why)}</p></div></li>`).join("")}</ol>
+    <h3>Then run these tests</h3>${testBox(p.tests)}
+    ${p.docs.length ? `<h3>In the guide</h3><p>${p.docs.map(([d, n]) => `<a href="${href(d)}" target="_blank" rel="noopener">${esc(n)} ↗</a>`).join("<br>")}</p>` : ""}
+    <div class="btns"><button type="button" class="btn" data-go="fix">All problems</button></div>`);
+  setShow({ lit: new Map(p.look.map(([i]) => [i, "lit"])), pins: p.look.map(([i], k) => ({ f: i, n: k + 1 })), caption: p.t });
+}
+
+const tripsView = () => {
+  put(`<h2>Follow the data</h2><p>Five journeys through the code, from what you do to what you get. Each stop is the function that does the work.</p>
+    <ul class="rows">${D.journeys.map((j) => `<li><button type="button" class="row" data-go="trip-${j.id}"><b>${esc(j.name)}</b><br><span class="soft">${esc(j.from)} → ${esc(j.to)}. ${plural(j.stops.length, "stop")}.</span></button></li>`).join("")}</ul>`);
+  setShow({});
+};
+let stop = -1;
+function tripView(j, keep) {
+  put(`<h2>${esc(j.name)}</h2><p>${esc(j.from)} → ${esc(j.to)}</p>
+    <div class="btns"><button type="button" class="btn" data-step="-1" ${stop <= 0 ? "disabled" : ""}>Back</button><button type="button" class="btn go" data-step="1" ${stop >= j.stops.length - 1 ? "disabled" : ""}>${stop < 0 ? "Start" : "Next stop"}</button></div>
+    <ol class="stops">${j.stops.map(([t, i, n, l, why], k) => `<li class="${k === stop ? "on" : ""}"><button type="button" class="num" data-stop="${k}" aria-label="Show stop ${k + 1}">${k + 1}</button><div><b>${esc(t)}</b><br>${place(i, n, l)}<p class="why">${rich(why)}</p></div></li>`).join("")}</ol>
+    <div class="btns"><button type="button" class="btn" data-go="trips">All journeys</button></div>`, keep);
+  if (stop >= 0) view.querySelector("li.on").scrollIntoView({ block: "nearest" });
+  const fs = j.stops.map((s) => s[1]);
+  setShow({ lit: new Map(fs.map((i) => [i, "lit"])), beams: fs.slice(1).map((b, k) => [fs[k], b, "path"]), path: true,
+    pins: fs.map((f, k) => ({ f, n: k + 1, on: k === stop })), caption: stop >= 0 ? `${stop + 1}. ${j.stops[stop][0]}` : `${j.name}: ${j.from} → ${j.to}` });
+}
+
+const reqRow = (r, k) => `<li><button type="button" class="row" data-go="request-${k}"><span class="verb">${r[0]}</span> <span class="mono" style="display:inline;color:inherit">${esc(r[1].replace("/api/projects/{pid}/scans/{sid}", "…/scan").replace("/api/projects/{pid}", "…/project"))}</span></button></li>`;
+function requestsView() {
+  put(`<h2>From a button to the engine</h2><p>Each thing the app asks the engine for is a request with an address. Pick one to see which page sends it and which code answers. <code>…/scan</code> is short for one scan of a project.</p>
+    <input class="field" id="rq" placeholder="Filter, for example rewind" aria-label="Filter the requests"><ul class="rows" id="rl">${D.routes.map(reqRow).join("")}</ul>`);
+  $("rq").oninput = (e) => { const w = e.target.value.toLowerCase(); $("rl").innerHTML = D.routes.map((r, k) => (r[0] + " " + r[1] + " " + r[4].map((u) => u[0]).join(" ")).toLowerCase().includes(w) ? reqRow(r, k) : "").join(""); };
+  setShow({});
+}
+function requestView(k) {
+  const [m, p, l, goes, ui, t] = D.routes[k], lit = new Map(), beams = [];
+  for (const [, , from] of ui) for (const [f] of from) { lit.set(f, "lit"); beams.push([f, D.http, "path"]); lit.set(D.http, "lit"); }
+  if (ui.length) beams.push([D.http, D.app, "path"]);
+  lit.set(D.app, "lit");
+  for (const [f] of goes) { lit.set(f, "lit"); beams.push([D.app, f, "path"]); }
+  const callers = ui.flatMap(([n, hl, from]) => from.map(([f, fl]) => [n, f, fl]));
+  let n = 0;
+  const li = (body) => `<li><span class="num">${++n}</span><div>${body}</div></li>`;
+  put(`<h2 class="mono" style="font-size:17px;overflow-wrap:anywhere">${m} ${esc(p)}</h2><ol class="stops">
+    ${callers.length ? li(`<b>The app sends it from</b><br>${callers.map(([c, f, fl]) => place(f, `api.${c}`, fl)).join("<br>")}`) : li(m === "LIVE" ? `<b>The window keeps this open</b><p class="why">Live pictures, the mesh and all news come through it.</p>` : `<b>No page sends it directly</b><p class="why">A link or a download may use the address, or it is there for scripts.</p>`)}
+    ${ui.length ? li(`<b>It is written as a request in</b><br>${ui.map(([c, hl]) => place(D.http, c, hl)).join("<br>")}`) : ""}
+    ${li(`<b>The engine receives it at</b><br>${place(D.app, "", l)}`)}
+    ${goes.length ? li(`<b>The work is done by</b><br>${goes.map(([f, s, gl]) => place(f, s, gl)).join("<br>")}`) : ""}</ol>
+    ${t.length ? `<h3>Tests that send it</h3>${testBox(t.slice(0, 5))}` : `<p class="soft">No test sends this one by its address.</p>`}
+    <div class="btns"><button type="button" class="btn" data-go="requests">All requests</button></div>`);
+  setShow({ lit, beams, path: true, caption: `${m} ${p}` });
+}
+
+function careView() {
+  const list = Object.keys(D.care).map(Number), hub = F.map((f) => [f.i, reach(f.i).size]).sort((a, b) => b[1] - a[1]).slice(0, 12), hot = [...F].sort((a, b) => b.c - a.c).slice(0, 12);
+  put(`<h2>Where to take care</h2><p>Files where a small change can do harm far away. Read the note before you edit.</p>
+    <ul class="rows">${list.map((i) => `<li><button type="button" class="row" data-go="${slug(F[i])}"><span class="mono">${esc(short(F[i]))}</span>${rich(D.care[i])}</button></li>`).join("")}</ul>
+    <h3>Most other files depend on these</h3><div class="chips">${hub.map(([i, n]) => chip(i, ` ${n}`)).join("")}</div><p class="small soft">The number is how many files a change can reach.</p>
+    <h3>Changed most often</h3><div class="chips">${hot.map((f) => chip(f.i, ` ${f.c}`)).join("")}</div><p class="small soft">The number is how many of the project's ${D.commits} commits touched it.</p>`);
+  setShow({ lit: new Map(list.map((i) => [i, "lit"])), caption: "Take care in these files" });
+}
+
+let wide = false;
+function fileView(f, keep) {
+  const r = reach(f.i), near = f.tests.filter((t) => t[1] > 0 && /\/test_|\.test\./.test(D.tests[t[0]][0])).slice(0, 5).map((t) => t[0]);
+  const say = D.words.filter((w) => w[0] === f.i), req = D.routes.map((x, k) => [x, k]).filter(([x]) => x[3].some((g) => g[0] === f.i) || x[4].some((u) => u[2].some((c) => c[0] === f.i)));
+  const prob = D.problems.filter((p) => p.look.some((x) => x[0] === f.i));
+  put(`<h2 style="overflow-wrap:anywhere">${esc(f.name)}</h2><p class="mono soft" style="overflow-wrap:anywhere">${esc(f.p)}</p>
+    <p>${esc(f.d) || "This file has no description of its own."}</p>
+    <div class="facts"><span>${esc(areaName.get(f.area))}, ${esc(f.group)}</span><span><b>${f.n.toLocaleString("en")}</b> lines</span><span>changed in <b>${f.c}</b> of ${D.commits} commits</span></div>
+    <div class="btns"><a class="btn go" href="${href(f.p)}" target="_blank" rel="noopener">Open on GitHub ↗</a><button type="button" class="btn" data-copy="${esc(f.p)}">Copy path</button></div>
+    ${D.care[f.i] ? `<div class="care"><b>Take care</b>${rich(D.care[f.i])}</div>` : ""}
+    <h3>If you change it</h3>
+    ${r.size ? `<p>${plural(f.by.length, "file uses", "files use")} it directly. ${r.size > f.by.length ? `A change can reach ${plural(r.size, "file")} in all.` : ""}</p>
+      <div class="btns"><button type="button" class="btn" id="wide" aria-pressed="${wide}">Show all it can reach</button></div>` : `<p>No other file imports it.</p>`}
+    ${near.length ? testBox(near) : `<p class="soft">${f.p.includes("software/ui/") ? "No automatic test covers this file. Try your change in the demo: <code>npm run dev:mock</code> in <code>software/ui</code>." : "No automatic test uses this file directly."}</p>`}
+    ${prob.length ? `<h3>Look here when</h3><ul class="rows">${prob.map((p) => `<li><button type="button" class="row" data-go="fix-${p.id}">${esc(p.t)}</button></li>`).join("")}</ul>` : ""}
+    ${f.wires.length ? `<h3>Talks to</h3>${f.wires.map(([i, how]) => `<p>It ${esc(how)} ${chip(i)}</p>`).join("")}` : ""}
+    ${f.uses.length ? `<h3>It uses (${f.uses.length})</h3>${chips(f.uses)}` : ""}
+    ${f.by.length ? `<h3>Used by (${f.by.length})</h3>${chips(f.by)}` : ""}
+    ${req.length ? `<h3>Requests that pass here (${req.length})</h3><details ${req.length < 7 ? "open" : ""}><summary>Show them</summary><ul class="rows">${req.map(([x, k]) => reqRow(x, k)).join("")}</ul></details>` : ""}
+    ${say.length ? `<h3>Its messages (${say.length})</h3><details><summary>Show them</summary><ul class="syms">${say.map(([, l, t]) => `<li><a style="font-family:var(--body);font-size:14px" href="${href(f.p, l)}" target="_blank" rel="noopener">${esc(t)}</a><span>${l}</span></li>`).join("")}</ul></details>` : ""}
+    ${f.sym.length ? `<h3>What is inside (${f.sym.length})</h3>${f.sym.length > 14 ? `<input class="field" id="sq" placeholder="Filter by name" aria-label="Filter the functions">` : ""}<ul class="syms" id="sl">${symList(f, "")}</ul>` : ""}`, keep);
+  if ($("sq")) $("sq").oninput = (e) => ($("sl").innerHTML = symList(f, e.target.value.toLowerCase()));
+  if ($("wide")) $("wide").onclick = () => { wide = !wide; $("wide").setAttribute("aria-pressed", wide); lightFile(f, r); };
+  lightFile(f, r);
+}
+const symList = (f, w) => f.sym.filter((s) => s[0].toLowerCase().includes(w)).map(([n, l, k]) => `<li class="${k}"><a href="${href(f.p, l)}" target="_blank" rel="noopener">${esc(k === "method" ? n.split(".").slice(1).join(".") : n)}</a><span>${k === "method" ? "" : k + " "}${l}</span></li>`).join("");
+function lightFile(f, r) {
+  const lit = new Map(), beams = [];
+  if (wide) for (const [i, s] of r) lit.set(i, s === 1 ? "lit" : "far");
+  else for (const i of [...f.uses, ...f.by, ...f.wires.map((x) => x[0])]) lit.set(i, "lit");
+  if (!wide) { for (const i of f.uses) beams.push([f.i, i, ""]); for (const [i] of f.wires) beams.push([f.i, i, ""]); }
+  for (const i of f.by) beams.push([i, f.i, "back"]);
+  lit.set(f.i, "self");
+  setShow({ lit, beams, caption: wide ? `A change in ${f.name} can reach ${plural(r.size, "file")}` : short(f) });
+}
+
+// ---------------------------------------------------------------- the fault hunt
+let hunt = null;
+function newHunt() {
+  const pool = [...D.problems];
+  for (let i = pool.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [pool[i], pool[j]] = [pool[j], pool[i]]; }
+  hunt = { list: pool.slice(0, 8), at: 0, score: 0, tries: 0, done: false, said: "" };
+}
+function huntView() {
+  if (!hunt) {
+    put(`<h2>Fault hunt</h2><p>Learn your way round by finding faults. You get a complaint; select the file on the map where you would look first. Point at a tile to read what it does.</p>
+      <p>Eight complaints, two tries each. The best place to look gives 3 points, another good one 2, and a second try costs 1.</p><div class="btns"><button type="button" class="btn go" id="start">Start the hunt</button></div>`);
+    $("start").onclick = () => { newHunt(); huntView(); };
+    return setShow({});
+  }
+  const p = hunt.list[hunt.at];
+  if (!p) {
+    const s = hunt.score;
+    put(`<h2>${s} of 24 points</h2><p>${s >= 18 ? "You know where things live. Go and fix something." : s >= 10 ? "Good ground covered. The journeys fill in the rest." : "Walk the first two journeys, then try again."}</p>
+      <div class="btns"><button type="button" class="btn go" id="start">Hunt again</button><button type="button" class="btn" data-go="trips">See the journeys</button></div>`);
+    $("start").onclick = () => { newHunt(); huntView(); };
+    return setShow({});
+  }
+  put(`<p class="soft">Complaint ${hunt.at + 1} of 8. ${plural(hunt.score, "point")}.</p><h2>“${esc(p.t)}”</h2>
+    ${hunt.said ? `<p>${hunt.said}</p>` : `<p>Where would you look first? Select a tile on the map.</p>`}
+    ${hunt.done ? `<ol class="stops">${p.look.map(([i, n, l, why], k) => `<li><span class="num">${k + 1}</span><div>${place(i, n, l)}<p class="why">${rich(why)}</p></div></li>`).join("")}</ol><div class="btns"><button type="button" class="btn go" id="next">${hunt.at === 7 ? "See the score" : "Next complaint"}</button></div>`
+      : `<div class="btns"><button type="button" class="btn" id="giveup">Show me</button></div>`}`);
+  if ($("next")) $("next").onclick = () => { hunt.at++; hunt.tries = 0; hunt.done = false; hunt.said = ""; huntView(); };
+  if ($("giveup")) $("giveup").onclick = () => { hunt.done = true; hunt.said = "Here is where to look:"; huntView(); };
+  setShow(hunt.done ? { lit: new Map(p.look.map(([i]) => [i, "lit"])), pins: p.look.map(([i], k) => ({ f: i, n: k + 1 })), caption: p.t } : { caption: "Where would you look first?" });
+}
+function guess(i) {
+  const p = hunt.list[hunt.at];
+  if (!p || hunt.done) return go(slug(F[i]));
+  const k = p.look.findIndex((x) => x[0] === i), name = `<code>${esc(short(F[i]))}</code>`;
+  hunt.tries++;
+  if (k >= 0) {
+    const pts = (k === 0 ? 3 : 2) - (hunt.tries - 1);
+    hunt.score += pts; hunt.done = true;
+    hunt.said = `${k === 0 ? "Right on it" : "A good place to look"}: ${name}. ${plural(pts, "point")}.`;
+  } else {
+    const warm = p.look.some((x) => F[x[0]].group === F[i].group) ? "Very warm: the right group, another file." : p.look.some((x) => F[x[0]].area === F[i].area) ? "Warm: the right area." : `Cold. Try ${esc(areaName.get(F[p.look[0][0]].area))}.`;
+    hunt.done = hunt.tries > 1;
+    hunt.said = `Not ${name}. ${hunt.done ? "Here is where to look:" : warm + " One more try."}`;
+  }
+  huntView();
+}
+
+// ---------------------------------------------------------------- search
+const norm = (s) => s.toLowerCase().replace(/[’‘]/g, "'").replace(/[^a-z0-9'_…]+/g, " ").trim();
+const SKIP = new Set("a an the is are was to of in on at it its and or for my i be not no with that this does do has have wont won't cant can't dont don't doesnt doesn't isnt isn't turn when get gets why too".split(" "));
+const W = D.words.map((w) => " " + norm(w[2]) + " ");
+const freq = new Map();
+for (const w of W) for (const t of new Set(w.split(" "))) freq.set(t, (freq.get(t) ?? 0) + 1);
+const P = D.problems.map((p) => [" " + norm(p.t + " " + p.also) + " ", " " + norm(p.first + " " + p.look.map((x) => x[3]).join(" ")) + " "]);
+const stem = (t) => (t.length > 4 ? t.replace(/(ing|ed|es|s)$/, "") : t);
+function search(text) {
+  const q = norm(text), toks = [...new Set(q.split(" ").filter((t) => t && !/^\d+$/.test(t)))], main = toks.filter((t) => !SKIP.has(t));
+  const use = main.length ? main : toks;
+  if (!use.length) return null;
+  const probs = P.map(([a, b], i) => [i, use.reduce((s, t) => s + (a.includes(" " + stem(t)) ? 2 : b.includes(" " + stem(t)) ? 0.6 : 0), 0) / use.length]).filter((x, k, l) => x[1] >= 0.65 && x[1] >= 0.6 * Math.max(...l.map((y) => y[1]))).sort((a, b) => b[1] - a[1]).slice(0, 5);
+  const worth = use.map((t) => Math.log(1 + D.words.length / (1 + (freq.get(t) ?? 0)))), all = worth.reduce((a, b) => a + b, 0);
+  const said = use.join("").length < 4 ? [] : W.map((w, i) => {
+    let s = 0;
+    use.forEach((t, k) => { if (w.includes(" " + t + " ")) s += worth[k]; else if (w.includes(" " + stem(t))) s += worth[k] * 0.8; });
+    return [i, s / all + (w.includes(" " + q) ? 0.6 : 0) - Math.min(0.15, w.length / 2500)];
+  }).filter((x) => x[1] > 0.55).sort((a, b) => b[1] - a[1]).slice(0, 12);
+  const raw = text.trim().toLowerCase().replace(/\\/g, "/");
+  const files = F.map((f) => { const n = f.name.toLowerCase(), s = short(f).toLowerCase(); return [f.i, n === raw || n.replace(/\.\w+$/, "") === raw ? 4 : n.startsWith(raw) ? 3 : s.includes(raw) || f.p.toLowerCase().includes(raw) ? 2 : use.every((t) => (s + " " + f.d).toLowerCase().includes(stem(t))) ? 1 : 0]; }).filter((x) => x[1]).sort((a, b) => b[1] - a[1] || F[b[0]].n - F[a[0]].n).slice(0, 8);
+  const syms = [];
+  const bare = raw.replace(/\(\)?$/, "");
+  if (bare.length > 2 && !/\s/.test(bare)) for (const f of F) for (const s of f.sym) { const n = s[0].toLowerCase(); if (n.includes(bare)) syms.push([f.i, s, n === bare || n.endsWith("." + bare) ? 2 : n.startsWith(bare) ? 1 : 0]); }
+  syms.sort((a, b) => b[2] - a[2] || a[1][0].length - b[1][0].length);
+  const reqs = D.routes.map((r, k) => [r, k]).filter(([r]) => raw.length > 2 && (r[1].toLowerCase().includes(raw) || (use.length < 4 && use.every((t) => r[1].toLowerCase().includes(stem(t)))))).slice(0, 6);
+  return { use, probs, said, files, syms: syms.slice(0, 10), reqs };
+}
+function searchView(text) {
+  const r = search(text);
+  if (!r) return route();
+  const hi = (s) => esc(s).replace(new RegExp(`(^|[^A-Za-z])(${r.use.map((t) => stem(t).replace(/[^a-z0-9]/g, ".")).join("|")})`, "gi"), "$1<mark>$2</mark>");
+  const sec = (t, list) => (list.length ? `<h3>${t}</h3><ul class="rows">${list.join("")}</ul>` : "");
+  const none = !r.probs.length && !r.said.length && !r.files.length && !r.syms.length && !r.reqs.length;
+  put(none ? `<h2>Nothing found</h2><p>Try fewer words, or only the part of the message without numbers and names.</p>` :
+    sec("Problems like this", r.probs.map(([i]) => `<li><button type="button" class="row" data-go="fix-${D.problems[i].id}"><b>${hi(D.problems[i].t)}</b></button></li>`))
+    + sec("The app says this in", r.said.map(([i]) => { const [f, l, t] = D.words[i]; return `<li><div class="row">${hi(t)}<br>${place(f, "", l)}</div></li>`; }))
+    + sec("Files", r.files.map(([i]) => `<li><button type="button" class="row" data-go="${slug(F[i])}"><b>${esc(F[i].name)}</b><span class="mono">${esc(F[i].p)}</span></button></li>`))
+    + sec("Functions", r.syms.map(([i, s]) => `<li><div class="row"><b class="mono" style="color:inherit">${esc(s[0])}</b>${place(i, "", s[1])}</div></li>`))
+    + sec("Requests", r.reqs.map(([x, k]) => reqRow(x, k))));
+  const hits = new Map();
+  for (const [i] of r.probs.slice(0, 1)) for (const x of D.problems[i].look) hits.set(x[0], "lit");
+  for (const [i] of r.said) hits.set(D.words[i][0], "lit");
+  for (const [i] of r.files) hits.set(i, "lit");
+  for (const [i] of r.syms) hits.set(i, "lit");
+  setShow({ lit: hits, caption: none ? "No file matches" : `${plural(hits.size, "file")} for “${text.trim().slice(0, 60)}”` });
+}
+let waiting = 0;
+$("q").addEventListener("input", () => { clearTimeout(waiting); waiting = setTimeout(() => ($("q").value.trim().length > 1 ? (markTab(""), searchView($("q").value)) : route()), 90); });
+
+// ---------------------------------------------------------------- moving around
+function go(to) {
+  $("q").value = "";
+  if (location.hash === "#" + to) route(); else location.hash = to;
+}
+function markTab(id) {
+  $("tabs").innerHTML = TABS.map(([t, n]) => `<button type="button" data-go="${t}" aria-current="${t === id}">${n}</button>`).join("");
+}
+function route() {
+  const h = location.hash.slice(1) || "fix", [kind, ...rest] = h.split("-"), id = rest.join("-");
+  stop = -1; wide = false;
+  const p = kind === "fix" && D.problems.find((x) => x.id === id), j = kind === "trip" && D.journeys.find((x) => x.id === id);
+  markTab(kind === "trip" ? "trips" : kind === "request" ? "requests" : kind);
+  if (p) problemView(p);
+  else if (j) tripView(j);
+  else if (kind === "file" && bySlug.has(h)) fileView(bySlug.get(h));
+  else if (kind === "request" && D.routes[id]) requestView(+id);
+  else if (h === "trips") tripsView();
+  else if (h === "requests") requestsView();
+  else if (h === "care") careView();
+  else if (h === "hunt") huntView();
+  else markTab("fix"), fixView();
+}
+let quiet = 0;
+const tell = (s) => { $("said").textContent = s; $("said").style.visibility = "visible"; clearTimeout(quiet); quiet = setTimeout(() => ($("said").style.visibility = "hidden"), 1800); };
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-go],[data-copy],[data-step],[data-stop]");
+  if (!b) return;
+  if (b.dataset.go) go(b.dataset.go);
+  else if (b.dataset.copy) navigator.clipboard.writeText(b.dataset.copy).then(() => tell("Copied"), () => tell("Copying is blocked here: select the text instead"));
+  else {
+    const j = D.journeys.find((x) => "#trip-" + x.id === location.hash);
+    stop = b.dataset.stop ? +b.dataset.stop : stop + +b.dataset.step;
+    tripView(j, true);
+  }
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "/" && !/INPUT|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); $("q").focus(); }
+  if (e.key === "Escape" && $("q").value) { $("q").value = ""; route(); }
+});
+$("home").onclick = () => { zoom = null; go("fix"); drawMap(); };
+addEventListener("hashchange", route);
+
+$("stamp").textContent = `${plural(F.length, "file")}, ${plural(F.reduce((s, f) => s + f.n, 0), "line")}, as of ${new Date(D.date + "T12:00").toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" })} (commit ${D.commit.slice(0, 7)})`;
+drawMap();
+route();
+</script>
+</body>
+</html>
