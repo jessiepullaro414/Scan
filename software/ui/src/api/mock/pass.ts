@@ -59,7 +59,9 @@ export class MockPasses {
     if (bad !== undefined) throw new HttpError(422, `Area ${bad + 1} is not in the Scan check of "${first.name}" at ± ${tol} mm (${r.areas.length} areas).`, "Run the Scan check again, then press Scan these areas again.");
     const picked = (areas as number[]).map((i) => ({ i, a: r.areas[i] }));
     const poses = (Array.isArray(c.poses) ? (c.poses as PassLink["poses"]) : []).slice(0, 12);
-    const noRec = first.merged_from?.length ? null : first.has_recording === false ? `the recording of "${first.name}" was removed to free space, and a merge fuses its frames again` : null;
+    const noRec = first.imported
+      ? `"${first.name}" cannot be merged: this scan was imported from a file, it has no recording, and a merge fuses the frames again`
+      : first.merged_from?.length ? null : first.has_recording === false ? `the recording of "${first.name}" was removed to free space, and a merge fuses its frames again` : null;
     const link: PassLink = {
       scan_id: first.id,
       scan_name: first.name,

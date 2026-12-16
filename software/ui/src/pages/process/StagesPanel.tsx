@@ -27,7 +27,7 @@ import { Help, Panel, StageBadge } from "./bits";
 import { PresetPanel } from "./PresetPanel";
 
 /** What the stages read of the scan: what it keeps on disk (R2) and whether it was merged. */
-type KeepFields = Pick<Scan, "keep" | "freed" | "has_recording" | "merged_from">;
+type KeepFields = Pick<Scan, "keep" | "freed" | "has_recording" | "merged_from" | "imported">;
 
 // U49: the names from lib/stages.ts; a trial build carries a "Trial" badge in its title
 const STAGES: Record<StageId, { label: string; icon: LucideIcon; what: string; trial: boolean }> = {

@@ -245,8 +245,19 @@ def _preset_text(pr: dict) -> str:
     return text
 
 
-def _made(p: dict, merge: dict | None = None) -> str | None:
+def _made(p: dict, merge: dict | None = None, imported: dict | None = None) -> str | None:
     rows: list[tuple[str, str]] = []
+    if isinstance(imported, dict):  # made by another scanner: what this document can and cannot vouch for
+        rows.append(("Imported from", esc(f"{imported.get('file') or 'a file'}: made by another scanner's software, not "
+                                          "recorded with this app")))
+        if imported.get("size_text"):
+            rows.append(("Size and unit", esc(str(imported["size_text"]))))
+        if imported.get("points_only") and _num(imported.get("cell_mm")):
+            rows.append(("Surface", esc(f"Made from the file's {N.whole(imported.get('n_points') or 0)} points at a detail of "
+                                        f"about {imported['cell_mm']:.2g} mm: walls thinner than about "
+                                        f"{2 * imported['cell_mm']:.2g} mm may be closed")))
+        if _num(imported.get("n_faces")):
+            rows.append(("Mesh as imported", esc(f"{N.whole(imported['n_faces'])} triangles")))
     if isinstance(merge, dict):  # a merged scan (UX_PLAN R8): what it was made from, and what the merge left out
         names = [str(n) for n in merge.get("from") or [] if n]
         if names:
@@ -880,8 +891,9 @@ def build_html(data: dict) -> str:
         if html_text:
             parts.append((pid, html_text))
 
-    if isinstance(data.get("process"), dict) or isinstance(data.get("merge"), dict):
-        add("made", _made(data.get("process") if isinstance(data.get("process"), dict) else {}, data.get("merge")))
+    if any(isinstance(data.get(k), dict) for k in ("process", "merge", "imported")):
+        add("made", _made(data.get("process") if isinstance(data.get("process"), dict) else {}, data.get("merge"),
+                          data.get("imported")))
     if isinstance(data.get("calibration"), dict):
         add("calibration", _calibration(data["calibration"]))
     if isinstance(data.get("check"), dict):

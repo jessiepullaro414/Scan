@@ -32,6 +32,7 @@ __all__ = ["PresetManager", "BEFORE_PRESETS_NOTE"]
 log = logging.getLogger(__name__)
 
 BEFORE_PRESETS_NOTE = "This scan was made before presets, so it is made as General."
+IMPORTED_NOTE = "This scan was imported from a file: no preset was used to make it."
 
 
 #: what a refused preset says when the engine's words read like a program's (a route, a key name)
@@ -112,7 +113,7 @@ class PresetManager:
         kept = entry.get("preset")
         if not isinstance(kept, dict) or not kept.get("id"):
             rec = scan_record(None, None, None, mode=mode)
-            rec["note"] = BEFORE_PRESETS_NOTE
+            rec["note"] = IMPORTED_NOTE if entry.get("imported") else BEFORE_PRESETS_NOTE
             rec["before_presets"] = True
             return rec
         try:

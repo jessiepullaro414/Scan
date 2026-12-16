@@ -155,7 +155,9 @@ export class MockPresets {
       hand: { ...hand },
       changed: changedKeys(named, hand),
       values,
-      note: !kept
+      note: !kept && s.imported
+        ? "This scan was imported from a file: no preset was used to make it."
+        : !kept
         ? "This scan was made before presets, so it is made as General."
         : missing
           ? "This scan's preset is no longer in the app, so the scan is made as General."

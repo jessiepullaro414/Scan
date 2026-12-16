@@ -23,20 +23,21 @@ export const PAIRS_WARN_MM = 5;
 /** The scan has a mesh: it can be aligned. */
 export const hasMesh = (s: Pick<Scan, "status" | "result">): boolean => s.status === "processed" && !!s.result;
 
-/** A merged scan has no recording of its own: no new mesh from the frames, and no merging again. */
-export const hasRecording = (s: Pick<Scan, "merged_from">): boolean => !s.merged_from?.length;
+/** A merged scan has no recording of its own, nor has an imported one: no new mesh from the frames, and no merging. */
+export const hasRecording = (s: Pick<Scan, "merged_from" | "imported">): boolean => !s.merged_from?.length && !s.imported;
 
-type RecordingFields = Pick<Scan, "merged_from" | "keep" | "has_recording">;
+type RecordingFields = Pick<Scan, "merged_from" | "keep" | "has_recording" | "imported">;
 
 /** Why the scan has no frames to merge, in the engine's order (`ohs/server/aligning.py`), or null when it has them. */
-function noRecordingKind(s: RecordingFields): "result_only" | "merged" | "missing" | null {
+function noRecordingKind(s: RecordingFields): "imported" | "result_only" | "merged" | "missing" | null {
+  if (s.imported) return "imported"; // made by another scanner: only its mesh is here
   if (s.keep === "standard") return "result_only"; // R2: removed to free space
   if (s.merged_from?.length) return "merged";
   if (s.has_recording === false) return "missing";
   return null;
 }
 
-const MARK = { result_only: " (result only)", merged: " (merged)", missing: " (no recording)" } as const;
+const MARK = { imported: " (imported)", result_only: " (result only)", merged: " (merged)", missing: " (no recording)" } as const;
 
 /** The mark after a scan's name in the Align page's lists: "" for a scan that can be merged. */
 export function recordingMark(s: RecordingFields): string {
@@ -57,8 +58,17 @@ export function cannotMerge(s: RecordingFields & { name?: string }, several: boo
     : "You can align to it and compare the two here; to merge, choose two scans that";
   if (k === "merged")
     return { title: `“${name}” cannot be merged again`, text: `It is a merged scan and has no recording of its own. ${tail} were recorded.` };
+  if (k === "imported") return { title: `“${name}” cannot be merged`, text: `${IMPORTED_NO_RECORDING}. ${tail} were recorded here.` };
   const why = k === "result_only" ? "Its recording was removed to free space (the scan keeps its result only)." : "Its recording is not on disk.";
   return { title: `“${name}” cannot be merged`, text: `${why} ${tail} still have their recordings.` };
+}
+
+/** Why an imported scan cannot do what needs a recording (the engine's words, `ohs/server/projects.py`). */
+export const IMPORTED_NO_RECORDING = "This scan was imported from a file, it has no recording";
+
+/** "Imported from bracket.stl", or null for a scan made here. */
+export function importedText(s: Pick<Scan, "imported">): string | null {
+  return s.imported ? `Imported from ${s.imported.file}` : null;
 }
 
 /** "Merged from Bracket top + Bracket underside", or null for an ordinary scan. */

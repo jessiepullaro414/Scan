@@ -435,6 +435,10 @@ def prepare(data: dict) -> Prepared:
     if isinstance(merge, dict):  # a merged scan's warnings (each names its scan), UX_PLAN R8
         for w in _text_list(merge.get("warnings")):
             prep.warn("made", "Merge", w)
+    imported = data.get("imported")
+    if isinstance(imported, dict):  # made by another scanner: its unit when assumed, what was left out, thin walls
+        for w in _text_list(imported.get("warnings")):
+            prep.warn("made", "Import", w)
     cal = data.get("calibration")
     if isinstance(cal, dict):
         _calibration_warnings(cal, prep)

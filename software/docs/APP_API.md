@@ -2459,6 +2459,34 @@ Rules:
   Stop, nothing places it in the first scan's frame, so the app shows the first scan beside the live view as a
   reference picture (faint, the asked areas lit, the places to scan from drawn), never laid over it.
 
+## Import a scan
+
+A mesh or point cloud made by another scanner becomes a scan of the project (`ohs/server/importing.py`).
+
+| Route | Request | Answer |
+| --- | --- | --- |
+| `POST /api/projects/{pid}/scans/import` | `?name=<file name>&unit=auto\|mm\|cm\|m\|in`, the file's bytes as the body (PLY, OBJ, STL; at most 100 MB) | the new `Scan` (`status: "processed"`, `has_recording: false`, `imported`) |
+
+```ts
+type ImportedFrom = {
+  file: string; format: "ply" | "obj" | "stl";
+  unit: "mm" | "cm" | "m" | "in"; unit_assumed: boolean;   // assumed: unit=auto took mm
+  points_only: boolean;                                     // no faces in the file: a surface was made from its points
+  size_mm: [number, number, number]; size_text: string;     // the part's size, and the sentence the app shows
+  n_vertices: number; n_faces: number;
+  n_points?: number; cell_mm?: number;                      // points only: walls under about 2 * cell_mm may be closed
+};
+```
+
+- `unit=auto` reads mm when the longest side is then 10 to 2000 mm; else 422 with `choose_unit: true` and the size in
+  each unit in `detail`. A chosen unit is used whatever size it gives, unless that is no part's (under 0.001 mm, over 10 km).
+- Only exactly equal points are joined and only faces of exactly no area are dropped. What was left out (faces by
+  reason, unused points, colours) is counted in the report's `warnings`, whose first entry is `size_text`.
+- 422: another format, an empty or damaged file, no geometry, fewer than 30 points, more than 400,000 points without
+  normals or 1,000,000 with. 413: over 100 MB. 507 / 500: the disk is full / the files could not be written. The scan
+  is added in one step, so no refusal or failure leaves a scan behind.
+- What needs a recording (Make mesh, the stages, a merge) answers 409 on an imported scan.
+
 ## M4 first slice: align two scans and merge them
 
 Two processed scans of one part, in one project, are aligned to each other and merged into a new scan (`ohs/server/aligning.py`; the engine: `ohs.align`, measured in `VALIDATION.md`, "Aligning and merging two scans"). The *target* scan keeps its place; the *source* scan is moved onto it. A scan's mesh is in the scan's own world (see Coordinates), so points picked on a mesh are in that scan's frame, in mm.

@@ -121,7 +121,7 @@ from typing import Any, Callable
 import numpy as np
 
 from ohs.server.jobs import JobCancelled, failure_notice, failure_text
-from ohs.server.projects import report_summary, user_warnings
+from ohs.server.projects import IMPORTED_NO_RECORDING, report_summary, user_warnings
 from ohs.server.protocol import (QUALITY_NAMES, ApiError, jsonable, normalize_quality, now_iso, plain_reason,
                                  quality_or_none, sentence)
 from ohs.server.util import safe_call
@@ -1524,7 +1524,8 @@ class ProcessManager:
         info.update(state="done", when=entry.get("created") or now_iso(),
                     quality=quality,
                     tracked_pct=round(100 * float(frac), 1) if isinstance(frac, (int, float)) else None,
-                    summary=self._track_summary(report, quality), warnings=user_warnings(report))
+                    summary=("Imported from a file" if entry.get("imported") else self._track_summary(report, quality)),
+                    warnings=user_warnings(report))
         stats = _stats(V, F, S)
         st["base"] = {"triangles": int(len(F)), "vertices": int(len(V)), "stage": "track", "stats": stats}
         st["edits"], st["cursor"], st["version"] = [], 0, 1
@@ -1661,6 +1662,9 @@ class ProcessManager:
         rec = self.st.projects.recording_dir(pid, sid)
         if not (rec / "frames.csv").is_file():
             entry = self.st.projects.scan_entry(pid, sid)
+            if entry.get("imported"):  # made by another scanner (ohs.server.importing)
+                raise ApiError(409, f"{IMPORTED_NO_RECORDING.capitalize()}, so its mesh cannot be made again here.",
+                               "It can still be aligned, edited, measured, compared and exported.")
             if entry.get("keep") == "standard":  # FEATURE_PLAN R2: removed on purpose, by the user
                 raise ApiError(409, "This scan's recording was removed to free space (it keeps its result only), so its "
                                     "mesh cannot be made again from the frames.",
@@ -3111,8 +3115,8 @@ class ProcessManager:
                    *, need_track: bool, message: str, meta: dict | None = None, need_recording: bool = True,
                    check: Callable[[ScanProcess], None] | None = None, staged: bool = False) -> Any:
         with self.st._lock:
-            self._check_free(pid, sid)
-            if need_recording:
+            entry = self._check_free(pid, sid)
+            if need_recording or entry.get("imported"):  # an imported scan has no stages either (Refine with lasers)
                 self._need_recording(pid, sid)
             sp = self.scan(pid, sid)
             if need_track:
@@ -3509,6 +3513,8 @@ class ProcessManager:
         rep = _read_json(sp.result_dir / "report.json") or {}
         if entry.get("merged_from") or rep.get("merged"):
             return None, "Not offered for a merged scan: read the wall on one of the scans it was made from."
+        if entry.get("imported"):
+            return None, f"Not offered: {IMPORTED_NO_RECORDING}."
         return self._frames_inputs(sp, rep)
 
     def _frames_inputs(self, sp: ScanProcess, rep: dict) -> tuple[dict | None, str | None]:
@@ -3629,6 +3635,8 @@ class ProcessManager:
         rep = _read_json(sp.result_dir / "report.json") or {}
         if entry.get("merged_from") or rep.get("merged"):
             return None, "Not offered for a merged scan: read the hole on one of the scans it was made from."
+        if entry.get("imported"):
+            return None, f"Not offered: {IMPORTED_NO_RECORDING}."
         if entry.get("mode") == "markers":
             return None, ("Not offered for a scan tracked by its markers: the reading has not been checked on such "
                           "scans yet.")
@@ -3922,6 +3930,8 @@ class ProcessManager:
         def frames(rows: list) -> int:
             return sum(1 for r in rows if r[2] and np.all(np.isfinite(np.asarray(r[3], dtype=np.float64))))
 
+        if entry.get("imported"):
+            return none(IMPORTED_NO_RECORDING)
         merged = entry.get("merged_from") or ([] if not rep.get("merged") else None)
         if merged is not None and (merged or rep.get("merged")):
             inputs = rep.get("scans") or []

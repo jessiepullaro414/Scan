@@ -81,7 +81,7 @@ from typing import Any
 from ohs.io.recording import effective_frame_step
 from ohs.server.disk import UNDO_DIRS, _is_link, folder_bytes, folder_use
 from ohs.server.processing import json_file_size
-from ohs.server.projects import KEEP_MODES
+from ohs.server.projects import IMPORTED_NO_RECORDING, KEEP_MODES
 from ohs.server.protocol import ApiError, jsonable, now_iso, sentence
 from ohs.server.util import safe_call
 
@@ -437,12 +437,18 @@ class KeepManager:
             if cur == "full":
                 return ("This scan keeps everything already",
                         f"Choose what to remove: {_ENGINEERING} or {_STANDARD}.")
+            if entry.get("imported"):
+                return ("What was removed to free space cannot be brought back from here",
+                        "Import the file again to have a scan with its own undo history.")
             hint = ("The stage files come back when you make the mesh again." if cur == "engineering" else
                     "The recording is gone for good: scan the part again to have one.")
             return "What was removed to free space cannot be brought back from here", hint
-        if _RANK[mode] < _RANK[cur]:
+        if _RANK[mode] < _RANK[cur] and not entry.get("imported"):
             return ("This scan cannot keep its recording again: it was removed to free space",
                     "It keeps its result only, and can still be edited, measured and exported.")
+        if mode == "engineering" and not has_rec and entry.get("imported"):
+            return (f"{IMPORTED_NO_RECORDING.capitalize()}, so it cannot keep one",
+                    f"Pick {_STANDARD} to free its processing files.")
         if mode == "engineering" and not has_rec:
             why = "of its own (it was merged from other scans)" if entry.get("merged_from") else "on disk"
             return (f"This scan has no recording {why}, so it cannot keep one",

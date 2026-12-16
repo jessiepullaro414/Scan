@@ -12,13 +12,14 @@ import { api, ApiError } from "../api/http";
 import type { Project, ProjectKeepPlan, Scan, ScanKeepPlan } from "../api/types";
 import { fmtBytes } from "../lib/format";
 import {
-  KEEP_CHOICE,
   KEEP_CHOICES,
   choiceArgs,
   confirmStandard,
   confirmThin,
   doneLine,
   hintLine,
+  keepChoice,
+  keepChoices,
   keptLine,
   lossLines,
   planLine,
@@ -39,6 +40,7 @@ type Plans = Partial<Record<Choice, ScanKeepPlan | ProjectKeepPlan | ApiError>>;
 
 /** The choice the dialog opens on: the next lighter one than what the scan keeps now. */
 function firstChoice(scan: Scan | null): Choice {
+  if (scan?.imported) return "standard"; // the others keep a recording, which it never had
   if (scan?.keep !== "engineering") return "engineering";
   return scan.thinned ? "standard" : "thinned";
 }
@@ -80,6 +82,7 @@ export function FreeSpaceDialog({
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
   const sid = scan?.id ?? null;
+  const choices = keepChoices(scan);
   // R4, R11: once every plan is known, start on a choice that can apply (unless the user picked one already) and put
   // the focus on it, or on Cancel when none can
   const touched = useRef(false);
@@ -88,7 +91,7 @@ export function FreeSpaceDialog({
   const cancelBtn = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    if (!open || settled.current || !KEEP_CHOICES.every((c) => plans[c])) return;
+    if (!open || settled.current || !choices.every((c) => plans[c])) return;
     settled.current = true;
     if (touched.current) return; // the user picked a choice already: theirs stays, and so does the focus
     const pick = usableChoice(mode, plans);
@@ -110,7 +113,7 @@ export function FreeSpaceDialog({
     settled.current = false;
     setPlans({});
     setMode(firstChoice(scan));
-    for (const m of KEEP_CHOICES) {
+    for (const m of keepChoices(scan)) {
       const a = choiceArgs(m);
       const ask = sid ? api.keepPlan(project.id, sid, a.mode, a.thin) : api.projectKeepPlan(project.id, a.mode, a.thin);
       ask.then(
@@ -180,7 +183,7 @@ export function FreeSpaceDialog({
         }
       >
         <div ref={group} role="radiogroup" aria-label="What to keep" className="space-y-2">
-          {KEEP_CHOICES.map((m) => {
+          {choices.map((m) => {
             const p = plans[m];
             const line = !p ? "Working out what this frees…" : p instanceof ApiError ? p.detail : isProjectPlan(p) ? projectPlanLines(p).text : planLine(p);
             const st = planState(p);
@@ -205,9 +208,9 @@ export function FreeSpaceDialog({
                   <span aria-hidden className={cn("grid h-3.5 w-3.5 place-items-center rounded-full border", mode === m ? "border-accent" : "border-line-strong")}>
                     {mode === m ? <span className="h-1.5 w-1.5 rounded-full bg-accent" /> : null}
                   </span>
-                  {KEEP_CHOICE[m].title}
+                  {keepChoice(m, scan).title}
                 </div>
-                <div className="mt-1 text-xs text-muted">{KEEP_CHOICE[m].text}</div>
+                <div className="mt-1 text-xs text-muted">{keepChoice(m, scan).text}</div>
                 <div className={cn("mt-1 text-xs font-medium tnum", st.ok ? "text-fg" : "text-subtle")}>{line}</div>
               </button>
             );

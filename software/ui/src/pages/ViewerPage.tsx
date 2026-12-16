@@ -160,7 +160,7 @@ type Rec = Record<string, unknown>;
 const obj = (v: unknown): Rec | null => (v && typeof v === "object" && !Array.isArray(v) ? (v as Rec) : null);
 const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
 
-function ReportSummary({ report, merged, made, said }: { report: Rec; merged: boolean; made?: MadeInfo | null; said?: string[] }) {
+function ReportSummary({ report, merged, imported, made, said }: { report: Rec; merged: boolean; imported: boolean; made?: MadeInfo | null; said?: string[] }) {
   // UX_PLAN R17: the time the whole Make mesh took (`ProcessState.made`), else the last stage's, named as such
   const took = processingTime(made, num(report.wall_time_s));
   const frames = obj(report.frames);
@@ -211,10 +211,10 @@ function ReportSummary({ report, merged, made, said }: { report: Rec; merged: bo
         </div>
       ) : null}
       {notes.length ? (
-        <div className="flex gap-2.5 rounded-lg border border-line bg-surface-2/50 px-3 py-2.5 text-xs" role="note" aria-label={notesTitle(merged)}>
+        <div className="flex gap-2.5 rounded-lg border border-line bg-surface-2/50 px-3 py-2.5 text-xs" role="note" aria-label={notesTitle(merged, imported)}>
           <Info size={14} className="mt-px shrink-0 text-muted" aria-hidden />
           <div className="min-w-0 flex-1 space-y-0.5">
-            <div className="font-semibold text-fg">{notesTitle(merged)}</div>
+            <div className="font-semibold text-fg">{notesTitle(merged, imported)}</div>
             {notes.map((w) => (
               <div key={w} className="text-muted">
                 {w}
@@ -1627,7 +1627,7 @@ export default function ViewerPage({ pid, sid }: { pid: string; sid: string }) {
               </div>
             ) : null}
             {report ? (
-              <ReportSummary report={report} merged={!!scan?.merged_from?.length} made={made} said={fineNote?.warnings} />
+              <ReportSummary report={report} merged={!!scan?.merged_from?.length} imported={!!scan?.imported} made={made} said={fineNote?.warnings} />
             ) : hasResult ? (
               <div className="text-sm text-muted">No processing report for this result.</div>
             ) : (

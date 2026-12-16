@@ -74,6 +74,7 @@ import { keepModeArg, keepThinArg, MockKeep } from "./keep";
 import { mockPathCheck, mockScanStatus, SEEDED_SCAN_HEALTH } from "./health";
 import { scanHealthOf } from "../../lib/calibHealth";
 import { MockReferences } from "./reference";
+import { importScanFile } from "./importing";
 import { MockTrash, nextScanName } from "./trash";
 import { MockProcess, mockStep } from "./process";
 import { MockPresets } from "./presets";
@@ -552,6 +553,15 @@ class MockBackend {
           return null;
         });
         if (r) return r;
+      }
+      if (p && c === "scans" && d === "import" && is("POST", 4)) {
+        // a scan made by another scanner, from a file sent as the raw body (importing.ts, ohs/server/importing.py)
+        const { scan, mesh } = importScanFile(p, raw, body.name, body.unit, { uid, now: nowIso });
+        p.scans.push(scan);
+        p.n_scans = p.scans.length;
+        p.modified = nowIso();
+        this.studio.adoptImported(p, scan, mesh);
+        return json(200, scan);
       }
       if (p && c === "scans" && d) {
         const s = p.scans.find((x) => x.id === d);
@@ -1115,6 +1125,11 @@ class MockBackend {
     const quality: ProcessQuality = normalizeQuality((s as Scan & { quality?: ProcessQuality }).quality) ?? "standard";
     const key = `${s.id}:${quality}:${name}`;
     let buf = this.files.get(key);
+    if (s.imported) {
+      // made by another scanner: its own small report, and no laser points
+      if (name !== "report.json") throw new HttpError(404, `${name} isn't there`, "This scan was imported from a file, it has no recording.");
+      return new Response(head ? null : JSON.stringify(s.result.report), { status: 200, headers: { "content-type": "application/json" } });
+    }
     if (head) return new Response(null, { status: name === "laser_points.ply" || name === "report.json" ? 200 : 404 });
     if (name === "laser_points.ply") {
       if (!buf) {

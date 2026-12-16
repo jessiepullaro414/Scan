@@ -7,6 +7,7 @@ import {
   Download,
   Ellipsis,
   Eye,
+  FileBox,
   FolderOpen,
   HardDrive,
   Info,
@@ -17,6 +18,7 @@ import {
   Tag,
   Trash,
   TriangleExclamationPoint,
+  Upload,
   Wand,
   Waypoints,
 } from "lucide-react";
@@ -30,7 +32,8 @@ import { EmptyState, Skeleton } from "../components/ui/Feedback";
 import { Page, PageHeader } from "../components/ui/Layout";
 import { Menu, type MenuItem } from "../components/ui/Popover";
 import { HEALTH_ICON, HEALTH_TEXT } from "../components/CalibHealth";
-import { hasMesh, hasRecording, mergedFromText } from "../lib/align";
+import { hasMesh, hasRecording, importedText, mergedFromText } from "../lib/align";
+import { importedDone, importedMark, importedTitle } from "../lib/importScan";
 import { passOfText } from "../lib/pass";
 import { scanHealthLine, scanHealthOf } from "../lib/calibHealth";
 import { incompleteChip, notesChip, pathWarningChip } from "../lib/pathWarning";
@@ -39,6 +42,7 @@ import { dependentsSentence, scanBusyReason, scanDependents } from "../lib/scanT
 import { projectDiskText, scanDiskTitle, trashText } from "../lib/diskUse";
 import { canRemake, keepLabel, keepTitle } from "../lib/keepMode";
 import { FreeSpaceDialog } from "../components/FreeSpaceDialog";
+import { ImportScanDialog } from "../components/ImportScanDialog";
 import { OpenFolderButton } from "../components/FolderButtons";
 import { failedLine } from "../lib/scanStatus";
 import { makeMeshEnded } from "../lib/making";
@@ -50,7 +54,7 @@ import { useConnection } from "../store/connection";
 import { isActive, useJobs, useScanJob } from "../store/jobs";
 import { useProjects } from "../store/projects";
 import { isLive, useSession } from "../store/session";
-import { toast } from "../store/toasts";
+import { toast, useToasts } from "../store/toasts";
 import { useUi } from "../store/ui";
 
 /** The scan table's columns (the header and every row): scan, status, details, actions (index.css `.scan-row`, U16). */
@@ -143,12 +147,14 @@ function ScanRow({
   const stem = fileStem(project.name, scan.name);
   const downloads = meshDownloadItems(urls, stem); // U42: the one list, OBJ included
   const makeMesh = useJobs((s) => s.process);
-  // A merged scan (M4) has no recording of its own: nothing that makes its mesh from the frames again.
+  // A merged scan (M4) has no recording of its own, nor has one imported from another scanner's file: nothing that makes
+  // its mesh from the frames again.
   const recorded = hasRecording(scan);
+  const imported = importedMark(scan);
   // R2: a scan that keeps its result only has no frames to make its mesh from again
   const remakable = canRemake(scan);
   const kept = keepLabel(scan.keep, scan.thinned); // R3: and at what rate its recording is kept
-  const mergedFrom = mergedFromText(scan) ?? passOfText(scan); // N2: or the scan a second pass belongs to
+  const mergedFrom = mergedFromText(scan) ?? importedText(scan) ?? passOfText(scan); // N2: or the scan a second pass belongs to
   const own = hasResult ? scanHealthOf(scan.result?.report) : null;
   const health = scanHealthLine(own);
   const HealthIcon = health && own ? HEALTH_ICON[own.state] : null;
@@ -156,7 +162,7 @@ function ScanRow({
   const incomplete = hasResult ? incompleteChip(scan.result?.report) : null;
   const lost = lostFramesChip(scan);
   // UX_PLAN R1: the report's other notes (a merge's: what it left out) under their own title, not the path's
-  const notes = hasResult ? notesChip(scan.result?.report, !recorded) : null;
+  const notes = hasResult ? notesChip(scan.result?.report, !recorded, !!scan.imported) : null;
   // the secondary actions the menu holds under about 1100 px (U16), beside Rename… and Move to trash… (U7)
   const editMesh = { label: "Edit mesh…", icon: SlidersHorizontal, onSelect: () => navigate(paths.process(project.id, scan.id)) };
   const remake: MenuItem | null =
@@ -199,11 +205,20 @@ function ScanRow({
         <ScanStatusBadge scan={scan} job={job} />
       </div>
       <div className="sr-details flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">
-        <span className="inline-flex items-center gap-1" title="Tracking mode">
-          <Tag size={12} aria-hidden /> {scan.mode === "markers" ? "Markers" : "Markerless"}
-        </span>
-        <span className="tnum">{fmtInt(scan.n_frames)} frames</span>
-        {recorded ? (
+        {imported ? (
+          // made by another scanner: no tracking mode, frames or time of its own
+          <span className="inline-flex cursor-help items-center gap-1" title={importedTitle(scan) ?? undefined}>
+            <FileBox size={12} aria-hidden /> {imported}
+          </span>
+        ) : (
+          <>
+            <span className="inline-flex items-center gap-1" title="Tracking mode">
+              <Tag size={12} aria-hidden /> {scan.mode === "markers" ? "Markers" : "Markerless"}
+            </span>
+            <span className="tnum">{fmtInt(scan.n_frames)} frames</span>
+          </>
+        )}
+        {imported ? null : recorded ? (
           <span className="tnum">{fmtDuration(scan.duration_s)}</span>
         ) : (
           <span className="inline-flex items-center gap-1" title="Made by merging two scans: it has no recording of its own">
@@ -361,6 +376,7 @@ export function ProjectPage({ pid }: { pid: string }) {
   const [renamingScan, setRenamingScan] = useState<Scan | null>(null);
   const [trashingScan, setTrashingScan] = useState<Scan | null>(null);
   const trashDeps = trashingScan && project ? scanDependents(project.scans, trashingScan.id) : [];
+  const [importing, setImporting] = useState(false);
   /** R2: the scan whose space is being freed, or null for the whole project; undefined while closed. */
   const [freeing, setFreeing] = useState<Scan | null | undefined>(undefined);
   useTicker(30_000);
@@ -445,6 +461,9 @@ export function ProjectPage({ pid }: { pid: string }) {
                 Align and merge scans
               </Button>
             ) : null}
+            <Button icon={Upload} onClick={() => setImporting(true)} disabled={!project} title="Bring in a PLY, OBJ or STL made by another 3D scanner">
+              Import scan
+            </Button>
             <Button
               variant="primary"
               icon={ScanLine}
@@ -484,20 +503,25 @@ export function ProjectPage({ pid }: { pid: string }) {
             icon={ScanLine}
             title="No scans in this project yet"
             actions={
-              <Button
-                variant="primary"
-                icon={ScanLine}
-                onClick={() => {
-                  setCurrent(pid);
-                  navigate(paths.scan(pid));
-                }}
-              >
-                Start a scan
-              </Button>
+              <>
+                <Button
+                  variant="primary"
+                  icon={ScanLine}
+                  onClick={() => {
+                    setCurrent(pid);
+                    navigate(paths.scan(pid));
+                  }}
+                >
+                  Start a scan
+                </Button>
+                <Button icon={Upload} onClick={() => setImporting(true)}>
+                  Import scan
+                </Button>
+              </>
             }
           >
             Connect the scanner (or the simulator), then start a scan. Every scan records the raw camera stream, so you can
-            make its mesh again later with other settings.
+            make its mesh again later with other settings. Or import a scan made by another 3D scanner (PLY, OBJ or STL).
           </EmptyState>
         ) : (
           <ul className="divide-y divide-line">
@@ -529,6 +553,18 @@ export function ProjectPage({ pid }: { pid: string }) {
           ) : null}
         </p>
       ) : null}
+      <ImportScanDialog
+        open={importing}
+        onClose={() => setImporting(false)}
+        projectId={pid}
+        onDone={(scan) => {
+          setImporting(false);
+          // the size in mm, always: a wrong unit shows at once (kept longer than an ordinary toast, to be read)
+          const said = scan.imported ? importedDone(scan.imported) : null;
+          useToasts.getState().push({ kind: said?.kind ?? "success", title: `Imported “${scan.name}”`, detail: said?.detail, timeout: 15000 });
+          void fetchProject(pid);
+        }}
+      />
       {project && freeing !== undefined ? (
         <FreeSpaceDialog open onClose={() => setFreeing(undefined)} project={project} scan={freeing} onDone={() => void fetchProject(pid)} />
       ) : null}

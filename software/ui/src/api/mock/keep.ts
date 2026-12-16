@@ -42,15 +42,15 @@ export class MockKeep {
     const k = this.key(p, s);
     let d = this.disk.get(k);
     if (!d) {
-      const recorded = s.status !== "recording" && !s.merged_from?.length;
+      const recorded = s.status !== "recording" && !s.merged_from?.length && !s.imported;
       const frames = recorded ? Math.round(s.n_frames * 1.2 * MB) : 0;
       const made = s.status === "processed";
       d = {
         recording: frames ? frames + 3 * MB + KEPT_REC : 0,
         frames,
         n_frame_files: recorded ? s.n_frames : 0,
-        stages: made ? { track: 21 * MB + 7, straighten: 23 * MB + 11 } : {},
-        undo: made ? 34 * MB + 5 : 0,
+        stages: made && !s.imported ? { track: 21 * MB + 7, straighten: 23 * MB + 11 } : {},
+        undo: made && !s.imported ? 34 * MB + 5 : 0,
         result: made ? 63 * MB + 3 : 0,
         other: made ? Math.round(0.6 * MB) : 0,
       };
@@ -70,6 +70,8 @@ export class MockKeep {
   /** Why an action that needs what was removed cannot run (null when it can). */
   refusal(p: Project, s: Scan, what: "remake" | "stage"): HttpError | null {
     const d = this.partsOf(p, s);
+    if (s.imported) // made by another scanner (importing.ts): no recording and no stages, as the engine says it
+      return new HttpError(409, "This scan was imported from a file, it has no recording, so its mesh cannot be made again here.", "It can still be aligned, edited, measured, compared and exported.");
     if (s.keep === "standard" && what === "remake")
       return new HttpError(
         409,
@@ -175,7 +177,9 @@ export class MockKeep {
       refusal = { detail: "this scan cannot keep its recording again: it was removed to free space", hint: "it keeps its result only; it can still be edited, measured and exported" };
     else if (mode === "engineering" && !hasRec)
       refusal = {
-        detail: `this scan has no recording ${s.merged_from?.length ? "of its own (it was merged from other scans)" : "on disk"}, so it cannot keep one`,
+        detail: s.imported
+          ? "this scan was imported from a file, it has no recording, so it cannot keep one"
+          : `this scan has no recording ${s.merged_from?.length ? "of its own (it was merged from other scans)" : "on disk"}, so it cannot keep one`,
         hint: "choose the result only to free its processing files",
       };
     else if (mode === "standard" && !hasMesh)
@@ -193,7 +197,7 @@ export class MockKeep {
     }
     const keeps: KeepKept[] = [];
     if (hasRec && mode !== "standard") keeps.push("recording");
-    if (hasMesh) keeps.push("result", "laser_points", "trajectory", "report");
+    if (hasMesh) keeps.push("result", ...(s.imported ? [] : (["laser_points", "trajectory"] as const)), "report");
     if (d.recording > 0) keeps.push("calibration");
     return {
       scan_id: s.id,

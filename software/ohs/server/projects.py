@@ -18,7 +18,9 @@ the scan's own calibration status in short, ``health_status: {state, part, reaso
 (``engineering`` or ``standard`` once the user freed the scan's space; absent means ``full``) and ``freed``
 (``[{when, keep, bytes}]``, each time it was freed; ``thin: true`` when the recording was thinned); since R3
 ``thinned`` (``{when, fps, fps_before, step, frames, frames_before}``: the recording holds only the frames
-Standard quality uses, ``fps`` of them a second). It is written
+Standard quality uses, ``fps`` of them a second); ``imported`` (``{file, format, unit, unit_assumed, points_only,
+n_vertices, n_faces}``) on a scan made by another scanner and imported from a file (:mod:`ohs.server.importing`): like
+a merged scan it is a ``result/`` folder only, without a recording. It is written
 atomically (temporary file + rename), so a crash never leaves half a file.
 
 Ids are filesystem-safe: projects ``<slug of the name>-<4 hex>``, scans ``scan-<local time>``.
@@ -48,7 +50,7 @@ from ohs import __version__
 from ohs.io.recording import trim_torn_tail
 from ohs.server.protocol import ApiError, jsonable, now_iso, quality_or_none, sentence
 
-__all__ = ["KEEP_MODES", "ProjectStore", "RESULT_FILES", "SCAN_STATUSES", "free_name", "path_check_short", "report_summary",
+__all__ = ["IMPORTED_NO_RECORDING", "KEEP_MODES", "ProjectStore", "RESULT_FILES", "SCAN_STATUSES", "free_name", "path_check_short", "report_summary",
            "user_warnings", "user_words"]
 
 log = logging.getLogger(__name__)
@@ -69,6 +71,8 @@ RESULT_FILES: dict[str, tuple[str, str]] = {
     "thumbnail.jpg": ("", "image/jpeg"),
 }
 NAME_MAX = 120
+#: why an imported scan (``imported``, :mod:`ohs.server.importing`) cannot do what needs a recording, in the owner's words
+IMPORTED_NO_RECORDING = "this scan was imported from a file, it has no recording"
 
 
 def _slug(name: str) -> str:
@@ -301,6 +305,8 @@ class ProjectStore:
             out["preset"] = entry["preset"]
         if entry.get("merged_from"):  # a scan merged from others (it has no recording of its own)
             out["merged_from"] = entry["merged_from"]
+        if isinstance(entry.get("imported"), dict):  # a scan made by another scanner, from a file (no recording)
+            out["imported"] = entry["imported"]
         if isinstance(entry.get("continues"), dict):  # FEATURE_PLAN N2: a second pass of another scan, and its steps
             out["continues"] = entry["continues"]
         # what the scan keeps on disk (FEATURE_PLAN R2): the mode says what the user removed; has_recording is the
@@ -436,6 +442,33 @@ class ProjectStore:
             (self.scan_dir(pid, sid)).mkdir(parents=True, exist_ok=False)
             self._save(pid, data)
             return self._scan_view(pid, entry), self.recording_dir(pid, sid)
+
+    def add_result_scan(self, pid: str, wanted: str, result: Path, **fields: Any) -> dict:
+        """Add a finished scan that is a result only (an import, :mod:`ohs.server.importing`): the folder ``result``
+        is moved in as its ``result/``, then its whole entry (status ``processed``, ``fields``) is written at once.
+        ``project.json`` never names a half-made scan: when anything fails, the moved folder is removed and nothing was
+        added. The name is ``wanted``, or the next free one like it."""
+        with self._lock:
+            data = self._load(pid)
+            n = _clean_name(free_name(wanted, [str(e.get("name") or "") for e in data["scans"]]), "scan")
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+            sid, k = f"scan-{stamp}", 2
+            ids = {e.get("id") for e in data["scans"]}
+            while sid in ids or (self.project_dir(pid) / "scans" / sid).exists():
+                sid, k = f"scan-{stamp}-{k}", k + 1
+            folder = self.scan_dir(pid, sid)
+            try:
+                folder.mkdir(parents=True, exist_ok=False)
+                shutil.move(str(result), str(self.result_dir(pid, sid)))
+                entry = {"id": sid, "name": n, "created": now_iso(), "mode": "markerless", "status": "processed",
+                         "n_frames": 0, "duration_s": 0.0, **fields}
+                data["scans"].append(entry)
+                self._touch(data)
+                self._save(pid, data)
+            except BaseException:
+                shutil.rmtree(folder, ignore_errors=True)
+                raise
+            return self._scan_view(pid, entry)
 
     def update_scan(self, pid: str, sid: str, **fields: Any) -> dict:
         with self._lock:
