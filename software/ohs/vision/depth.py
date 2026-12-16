@@ -742,6 +742,12 @@ class DepthEstimator:
             self._gpu_failed(job.error)
         return self._now(job)
 
+    def forget_device_depth(self) -> None:
+        """The depth map the caller uses now did not come from this estimator's last call (a depth kept by an earlier
+        pass, ohs.app.pipeline "Depth kept between passes"): :meth:`device_depth` gives None until the next call."""
+        if self._gpu is not None:
+            self._gpu._depth_fresh = False
+
     def device_depth(self) -> tuple | None:
         """``(device, buffer)``: where on the GPU the depth map lies that :meth:`compute` or
         :meth:`compute_with_sigma` last returned (``float32``, the same values, unchanged until the

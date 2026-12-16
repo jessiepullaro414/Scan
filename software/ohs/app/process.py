@@ -149,7 +149,7 @@ from ohs.types import ScannerCalibration
 from ohs.vision.targets import TargetParams
 
 __all__ = ["ProcessParams", "process_recording", "trajectory_errors", "cut_intervals", "pick_frames_by_motion",
-           "effective_frame_step", "recorded_frame_rate", "EXPORT_FORMATS"]
+           "effective_frame_step", "recorded_frame_rate", "EXPORT_FORMATS", "DepthCache"]
 
 log = logging.getLogger(__name__)
 
@@ -192,6 +192,236 @@ class ProcessParams:
     # targets"): the target tracker's and the detector's settings (None: their defaults)
     dot_params: DotParams | None = None
     dot_detector: TargetParams | None = None
+    # depth kept between passes (module docstring, "Depth kept between passes"; FEATURE_PLAN X4q-6, off by default): a
+    # folder of the run's own (Make mesh: one per job, removed at its end) where each tracked frame's depth is kept for
+    # the later passes of the same run, which read it instead of matching again. None: off
+    depth_cache_dir: str | None = None
+
+
+# --------------------------------------------------------------------------- depth kept between passes
+
+#: what a kept frame starts with: the format and its version
+_DC_MAGIC = b"OHSD"
+_DC_VERSION = 1
+_DC_PROFILES = {None: 0, "cpu": 1, "gpu": 2}
+#: free space left on the drive below which nothing more is kept (the pass then matches again)
+DEPTH_CACHE_RESERVE_BYTES = 2 << 30
+#: frames waiting for the writer thread at most; a frame that finds it full is not kept (it is matched again later)
+DEPTH_CACHE_QUEUE = 8
+#: how long the end of a pass waits for the writer (flush, close): a write stuck longer (a network drive, a file held
+#: by a virus scanner) is left to its daemon thread; what it did not write is simply matched again
+DEPTH_CACHE_WAIT_S = 15.0
+
+
+class DepthCache:
+    """Each tracked frame's depth (and sigma, and the matcher's sigma profile) kept in ``folder`` by the pass that made
+    it, for the later passes of the same run (module docstring, "Depth kept between passes"). One file a frame,
+    ``<index>-<key>.depth``: a header (format, version, the key itself, shape, sigma, profile) and the arrays
+    compressed losslessly (zlib, level 1). ``put`` hands the arrays to one writer thread (``ohs-depth-cache``) and never
+    waits; ``get`` reads a frame's file (or one still waiting for the writer). Whatever goes wrong (no room: less than
+    ``reserve_bytes`` free; a write or read that fails; a damaged file) only means the depth is matched again: a pass
+    never fails for it. :meth:`flush` waits for the writer, :meth:`close` ends it (the files stay for the next pass),
+    :meth:`remove` ends it and deletes the folder; the waits are bounded (``DEPTH_CACHE_WAIT_S``). The constructor
+    raises OSError when the folder cannot be made (process_recording then runs without the cache)."""
+
+    def __init__(self, folder: str | Path, reserve_bytes: int = DEPTH_CACHE_RESERVE_BYTES) -> None:
+        import os  # noqa: PLC0415
+        import queue  # noqa: PLC0415
+        import threading  # noqa: PLC0415
+
+        self.folder = Path(folder)
+        self.folder.mkdir(parents=True, exist_ok=True)
+        # a write's temporary file, unique to this process and this cache (two caches may share a folder)
+        self._tmp_tag = f"{os.getpid()}-{id(self):x}"
+        self.reserve_bytes = int(reserve_bytes)
+        self._q: Any = queue.Queue(maxsize=DEPTH_CACHE_QUEUE)
+        self._lock = threading.Lock()
+        self._waiting: dict[str, tuple] = {}  # key -> (index, depth, sigma, profile) not written yet
+        self._thread: Any = None
+        self._closing = False
+        self._threading = threading
+        self._n = Counter()
+        self._bytes = 0
+        self._write_s = self._read_s = 0.0
+
+    def _path(self, key: str, index: int) -> Path:
+        return self.folder / f"{int(index):08d}-{key}.depth"
+
+    # ------------------------------------------------------------------ the pass's side
+    def get(self, key: str, index: int) -> tuple[np.ndarray, np.ndarray | None, str | None] | None:
+        """``(depth, sigma or None, profile)`` kept under ``key`` for frame ``index``, or None."""
+        with self._lock:
+            w = self._waiting.get(key)
+        if w is not None and w[0] == int(index):
+            self._n["hits"] += 1
+            return w[1].copy(), None if w[2] is None else w[2].copy(), w[3]
+        p = self._path(key, index)
+        t0 = time.perf_counter()
+        try:
+            raw = p.read_bytes()
+        except OSError:
+            self._n["misses"] += 1
+            return None
+        try:
+            got = self._decode(raw, key)
+        except Exception as e:  # noqa: BLE001 - a damaged file: matched again
+            log.warning("a kept depth could not be read (%s): the frame's depth is made again", e)
+            self._n["damaged"] += 1
+            self._n["misses"] += 1
+            try:
+                p.unlink()
+            except OSError:
+                pass
+            return None
+        self._read_s += time.perf_counter() - t0
+        self._n["hits"] += 1
+        return got
+
+    def put(self, key: str, index: int, depth: np.ndarray, sigma: np.ndarray | None, profile: str | None) -> None:
+        """Keep a frame's depth (never waits: with the writer's queue full it is not kept)."""
+        import queue  # noqa: PLC0415
+
+        # copies: the caller's arrays may be changed or reused (a matcher's host buffer) before the writer gets to them
+        item = (int(index), np.array(depth, dtype=np.float32, copy=True),
+                None if sigma is None else np.array(sigma, dtype=np.float32, copy=True), profile)
+        with self._lock:
+            if key in self._waiting:
+                return
+            self._waiting[key] = item
+        if self._thread is None:
+            self._closing = False
+            self._thread = self._threading.Thread(target=self._run, name="ohs-depth-cache", daemon=True)
+            self._thread.start()
+        try:
+            self._q.put_nowait((key, item))
+        except queue.Full:
+            with self._lock:
+                self._waiting.pop(key, None)
+            self._n["skipped_busy"] += 1
+
+    def flush(self, timeout: float = DEPTH_CACHE_WAIT_S) -> bool:
+        """Wait until every frame handed over is written (or given up), at most ``timeout`` s; False: not all were."""
+        if self._thread is None:
+            return True
+        done = self._q.all_tasks_done
+        with done:
+            ok = done.wait_for(lambda: self._q.unfinished_tasks == 0, timeout=timeout)
+        if not ok:
+            log.warning("the depth kept between passes is still being written after %.0f s: what is not written is "
+                        "made again", timeout)
+        return bool(ok)
+
+    def close(self, timeout: float = DEPTH_CACHE_WAIT_S) -> bool:
+        """End the writer thread after what it has, waiting at most ``timeout`` s (a stuck write is left to its daemon
+        thread, logged); the files stay. False: the writer did not end in time."""
+        import queue  # noqa: PLC0415
+
+        th, self._thread = self._thread, None
+        if th is None:
+            return True
+        self._closing = True
+        t_end = time.monotonic() + timeout
+        try:
+            self._q.put(None, timeout=max(timeout, 0.0))
+        except queue.Full:
+            pass
+        th.join(max(t_end - time.monotonic(), 0.0))
+        if th.is_alive():
+            log.warning("the depth cache's writer did not end within %.0f s (a write is stuck): it is left to finish "
+                        "on its own", timeout)
+            return False
+        return True
+
+    def remove(self, timeout: float = DEPTH_CACHE_WAIT_S) -> None:
+        """End the writer and delete the folder."""
+        self.close(timeout)
+        import shutil  # noqa: PLC0415
+
+        shutil.rmtree(self.folder, ignore_errors=True)
+
+    def stats(self) -> dict:
+        """What the cache did in this object's life: frames kept, hits, misses, and what was given up."""
+        return {"on": True, "kept": int(self._n["kept"]), "hits": int(self._n["hits"]), "misses": int(self._n["misses"]),
+                "skipped_space": int(self._n["skipped_space"]), "skipped_busy": int(self._n["skipped_busy"]),
+                "write_errors": int(self._n["write_errors"]), "damaged": int(self._n["damaged"]),
+                "mb_written": round(self._bytes / 2 ** 20, 1), "write_s": round(self._write_s, 2),
+                "read_s": round(self._read_s, 2)}
+
+    # ------------------------------------------------------------------ the writer thread
+    def _run(self) -> None:
+        while True:
+            if self._closing and self._q.empty():  # close() could not hand over its end mark (a stuck write)
+                return
+            job = self._q.get()
+            try:
+                if job is None:
+                    return
+                key, (index, depth, sigma, profile) = job
+                try:
+                    self._write(key, index, depth, sigma, profile)
+                except Exception as e:  # noqa: BLE001 - not kept: matched again later
+                    log.warning("a frame's depth could not be kept (%s): a later pass makes it again", e)
+                    self._n["write_errors"] += 1
+                finally:
+                    with self._lock:
+                        self._waiting.pop(key, None)
+            finally:
+                self._q.task_done()
+
+    def _write(self, key: str, index: int, depth: np.ndarray, sigma: np.ndarray | None, profile: str | None) -> None:
+        import shutil  # noqa: PLC0415
+        import struct  # noqa: PLC0415
+        import zlib  # noqa: PLC0415
+
+        t0 = time.perf_counter()
+        d = np.ascontiguousarray(depth, dtype=np.float32)
+        body = d.tobytes() if sigma is None else d.tobytes() + np.ascontiguousarray(sigma, dtype=np.float32).tobytes()
+        data = zlib.compress(body, 1)
+        kb = key.encode()
+        head = _DC_MAGIC + struct.pack("<HH", _DC_VERSION, len(kb)) + kb + struct.pack(
+            "<IIBBQ", d.shape[0], d.shape[1], int(sigma is not None), _DC_PROFILES[profile], len(body))
+        if shutil.disk_usage(self.folder).free - len(head) - len(data) < self.reserve_bytes:
+            self._n["skipped_space"] += 1
+            return
+        p = self._path(key, index)
+        tmp = p.with_name(f"{p.name}.{self._tmp_tag}.tmp")
+        try:
+            tmp.write_bytes(head + data)
+            tmp.replace(p)
+        except BaseException:
+            try:  # a failed write leaves nothing behind
+                tmp.unlink()
+            except OSError:
+                pass
+            raise
+        self._n["kept"] += 1
+        self._bytes += len(head) + len(data)
+        self._write_s += time.perf_counter() - t0
+
+    @staticmethod
+    def _decode(raw: bytes, key: str) -> tuple[np.ndarray, np.ndarray | None, str | None]:
+        import struct  # noqa: PLC0415
+        import zlib  # noqa: PLC0415
+
+        if raw[:4] != _DC_MAGIC:
+            raise ValueError("not a kept depth")
+        ver, nk = struct.unpack_from("<HH", raw, 4)
+        if ver != _DC_VERSION:
+            raise ValueError(f"format {ver}")
+        o = 8
+        if raw[o:o + nk] != key.encode():
+            raise ValueError("kept under another key")
+        o += nk
+        h, w, has_sigma, prof, n = struct.unpack_from("<IIBBQ", raw, o)
+        o += struct.calcsize("<IIBBQ")
+        body = zlib.decompress(raw[o:])
+        if len(body) != n or n != 4 * h * w * (2 if has_sigma else 1):
+            raise ValueError("wrong length")
+        a = np.frombuffer(body, dtype=np.float32)
+        depth = a[:h * w].reshape(h, w).copy()
+        sigma = a[h * w:].reshape(h, w).copy() if has_sigma else None
+        profile = {v: k for k, v in _DC_PROFILES.items()}[prof]
+        return depth, sigma, profile
 
 
 # --------------------------------------------------------------------------- frame selection
@@ -600,6 +830,18 @@ def process_recording(
     out.mkdir(parents=True, exist_ok=True)
 
     pipe = FramePipeline(calib, p.pipeline)
+    dcache = None
+    dcache_off: dict[str, Any] | None = None
+    if p.depth_cache_dir and poses is None and not pipe.depth_same_at_given_poses():
+        # the passes after this one make another depth (the processor's tracked pass averages with the flip): what this
+        # one would keep is never used, so nothing is kept and it costs nothing
+        dcache_off = {"on": False, "why": "later passes make another depth"}
+    elif p.depth_cache_dir:  # depth kept between passes (module docstring): read and filled by this pass
+        try:
+            dcache = pipe.depth_cache = DepthCache(p.depth_cache_dir)
+        except Exception as e:  # noqa: BLE001 - a cache that cannot start turns itself off: every depth is matched
+            log.warning("the depth kept between passes cannot be used (%s): every frame's depth is made", e)
+            dcache_off = {"on": False, "why": f"{type(e).__name__}: {e}"}
     spool = None
     keep_depth: dict[str, Any] | None = None
     if p.fine_walls:
@@ -898,6 +1140,11 @@ def process_recording(
             keep_depth = spool.close([int(r[0]) for r in traj_rows])
         if keep_depth is not None:
             report["fine_walls_depth"] = keep_depth
+        if dcache is not None:  # every frame handed to the writer is kept before the next pass reads
+            dcache.flush()
+            report["depth_cache"] = dcache.stats()
+        elif dcache_off is not None:
+            report["depth_cache"] = dcache_off
 
         # marker map refinement (offline only; nothing was tracked when the poses were given)
         if pipe.markers is not None and poses is None:
@@ -1115,6 +1362,8 @@ def process_recording(
         if health is not None:
             health.close()
         pipe.close()
+        if dcache is not None:  # the writer ends (a bounded wait); its files stay for the run's next pass
+            dcache.close()
     fr = report["frames"]
     log.info("processed %d frames (%d tracked, %.0f %%) in %.1f s -> %s", fr["processed"], fr["tracked"],
              100.0 * fr["tracked_fraction"], report["wall_time_s"], out)

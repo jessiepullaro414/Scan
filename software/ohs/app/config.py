@@ -219,6 +219,8 @@ class ProcessConfig:
     hole_from_images: bool = True
     # FEATURE_PLAN X5: the viewer's stress check and lighter parts for 3D printing (ohs.fea); off: not shown
     stress_check: bool = False
+    # FEATURE_PLAN X4q-6: a Make mesh keeps each frame's depth on disk for its later passes (ohs.app.process.DepthCache)
+    keep_depth: bool = True
 
 
 @dataclass
@@ -729,6 +731,12 @@ _KEY_DOCS = {
         "as a colour map with a safety factor; then \"Make it lighter\" writes a new STL with a solid\n"
         "skin and a gyroid lattice inside, solid where the stress needs it. Estimates, said as such.\n"
         "Needs a closed mesh. Nothing in the scan changes. Off: not shown."
+    ),
+    "process.keep_depth": (
+        "While a mesh is made, each frame's depth is kept on disk (about 1.5 MB a frame, in the projects\n"
+        "folder's .depth_cache.* folder) so that the later steps read it instead of measuring it again:\n"
+        "the same mesh, sooner with a graphics card. It is removed when the mesh is done, cancelled or\n"
+        "failed. false: every step measures the depth again, as before, and no disk space is used."
     ),
     "process.align_hold_tags": (
         "Aligning two scans that share little of the part (under 70 %) from the AprilTags both saw keeps\n"

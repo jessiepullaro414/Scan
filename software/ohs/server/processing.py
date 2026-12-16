@@ -1106,6 +1106,42 @@ def _move_dir(src: Path, dst: Path) -> None:
 
 #: a Make mesh (or a recipe on everything) builds in ``<scan>/.remake-<job id>/`` beside the scan's result
 REMAKE_PREFIX = ".remake-"
+#: the depth a Make mesh keeps for its later passes (FEATURE_PLAN X4q-6, ``[process] keep_depth``): one folder per job in
+#: the projects folder, ``<projects>/.depth_cache.<job id>/`` (a dot folder: in no project, so no disk use, free space,
+#: trash, compaction or download sees it), removed when the job ends however it ends; left-over ones (an app that
+#: stopped) are swept at the start of the app and of each such job, never one of a job that is running
+DEPTH_CACHE_PREFIX = ".depth_cache."
+#: in each such folder: the process that made it (``{"pid": ..., "job": ...}``), so that another app on the same projects
+#: folder spares it while that process is alive
+DEPTH_CACHE_OWNER = "owner.json"
+
+
+def _pid_alive(pid: int) -> bool:
+    """Whether a process with this id runs now (no new dependency: the system's own call)."""
+    pid = int(pid)
+    if pid <= 0:
+        return False
+    if pid == os.getpid():
+        return True
+    if os.name == "nt":
+        import ctypes  # noqa: PLC0415
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        h = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return ctypes.get_last_error() == 5  # access denied: it exists
+        try:
+            code = ctypes.c_ulong()
+            return bool(k32.GetExitCodeProcess(h, ctypes.byref(code))) and code.value == 259  # STILL_ACTIVE
+        finally:
+            k32.CloseHandle(h)
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
 _SWAP_FILE = "swap.json"  # in the folder of a run whose result is whole: it is about to take the old one's place
 _SWAPPED = ("process", "result")
 SWAP_PATIENCE_S = 30.0  # a file held open (a download, Windows) is waited for this long before the swap gives up
@@ -1453,6 +1489,10 @@ class ProcessManager:
         # recording's matcher kept (ohs.measure.frame_depth.FrameDepth)
         self._wall_lock = threading.Lock()
         self._frame_depth: tuple[tuple, object] | None = None
+        # the depth kept between the passes of a running job (DEPTH_CACHE_PREFIX): job id -> {"dir": its folder,
+        # "usable": whether its tracked pass kept depth the later passes can use}
+        self._depth_caches: dict[str, dict] = {}
+        self._sweep_said: set[str] = set()  # entries named like a kept-depth folder that are not one: said once
 
     # ------------------------------------------------------------------ access
     def scan(self, pid: str, sid: str) -> ScanProcess:
@@ -2415,6 +2455,12 @@ class ProcessManager:
                                     thin_walls=self._preset_acting(sp).get("thin_walls"))  # P2: None for General
         if keep_depth:
             params = dataclasses.replace(params, fine_walls=True)
+        dc = self._depth_caches.get(ctx.job.id)
+        # the depth kept between passes (DEPTH_CACHE_PREFIX): the tracked pass decides by its own key whether the later
+        # passes can use what it would keep (not on the processor's path: process_recording keeps nothing there);
+        # the passes at given poses use the folder only if it did
+        if dc is not None and (poses is None or dc["usable"]):
+            params = dataclasses.replace(params, depth_cache_dir=str(dc["dir"]))
         tmp = sp.dir / f"{name}.tmp-{ctx.job.id}"
         _rmtree(tmp)
         # no device name in what the user reads (UX_PLAN R12): Settings' About names the graphics card
@@ -2440,6 +2486,10 @@ class ProcessManager:
 
         try:
             report = process_recording(rec, tmp, params=params, progress=progress, poses=poses)
+            if dc is not None and poses is None:
+                dc["usable"] = (report.get("depth_cache") or {}).get("on") is True
+                if not dc["usable"]:  # nothing for a later pass: no folder left beside the job
+                    _rmtree(dc["dir"])
             ctx.check()
             report["quality"] = quality
             sp._own_warnings[name] = _own_warnings(report)  # R2-5: this fuse's own, before the track's are carried in
@@ -3020,6 +3070,7 @@ class ProcessManager:
         staging = scan_dir / f"{REMAKE_PREFIX}{ctx.job.id}"
         _rmtree(staging)
         staging.mkdir(parents=True)
+        cache_dir: Path | None = None
         new = ScanProcess(sp.pid, sp.sid, staging)
         new.recording_dir = sp.recording_dir
         new.live = sp
@@ -3028,6 +3079,7 @@ class ProcessManager:
             new.state["version"] = int(sp.state["version"])  # the new mesh's versions follow the old one's
             sp.making = new
         try:
+            cache_dir = self._start_depth_cache(ctx)
             msg = fn(new)
             # how long the whole run took, every stage and edit (UX_PLAN R17: the report's time is the whole Make mesh)
             new.state["made"] = {"job_id": ctx.job.id, "kind": ctx.job.kind, "when": now_iso(),
@@ -3051,6 +3103,8 @@ class ProcessManager:
             with sp.lock:
                 sp.making = None
             safe_call("removing the kept depth", lambda: remove_kept_depth(new))  # never kept past the run
+            if cache_dir is not None:  # the depth kept between passes: done, cancelled or failed alike
+                self._end_depth_cache(ctx, cache_dir)
             if _old_waiting(staging):  # a swap that could not be undone: once more now, else at the next start
                 safe_call("putting the earlier result back", lambda: recover_remake(scan_dir, staging))
             if _old_waiting(staging):
@@ -3085,10 +3139,69 @@ class ProcessManager:
             safe_call("recording the calibration health",
                       lambda: self.st.setup.record_scan_health(sp.pid, sp.sid, rep, sp.recording_dir))
 
+    def _start_depth_cache(self, ctx: Any) -> Path | None:
+        """The folder of the depth this job keeps between its passes (DEPTH_CACHE_PREFIX), made known as running;
+        None with ``[process] keep_depth = false``. Left-over folders of jobs no longer running go first."""
+        if not bool(getattr(self.st.cfg.process, "keep_depth", True)):
+            return None
+        d = Path(self.st.projects.root) / f"{DEPTH_CACHE_PREFIX}{ctx.job.id}"
+        with self._lock:
+            self._depth_caches[ctx.job.id] = {"dir": d, "usable": False}
+        try:  # the folder names this process: another app on the same projects folder spares it while it runs
+            d.mkdir(parents=True, exist_ok=True)
+            (d / DEPTH_CACHE_OWNER).write_text(json.dumps({"pid": os.getpid(), "job": ctx.job.id}), encoding="utf-8")
+        except OSError as e:
+            log.warning("no depth is kept between the passes of this mesh (%s): each pass makes it again", e)
+            self._end_depth_cache(ctx, d)
+            return None
+        safe_call("removing left-over kept depth", self.sweep_depth_caches)
+        return d
+
+    def _end_depth_cache(self, ctx: Any, d: Path) -> None:
+        with self._lock:
+            self._depth_caches.pop(ctx.job.id, None)
+        _rmtree(d)
+
+    def sweep_depth_caches(self) -> list[Path]:
+        """Remove every ``.depth_cache.*`` folder in the projects folder that no running job uses (an app that stopped
+        on the way leaves it; it is never used again). Spared: this app's running jobs' folders, and a folder whose
+        owner file (DEPTH_CACHE_OWNER) names another process that is alive (a second app on the same projects
+        folder). Only real folders: a file, link or junction of that name is left as it is (said once). Returns what
+        was removed."""
+        root = Path(self.st.projects.root)
+        with self._lock:
+            running = {f"{DEPTH_CACHE_PREFIX}{j}" for j in self._depth_caches}
+        gone: list[Path] = []
+        for d in (sorted(root.glob(DEPTH_CACHE_PREFIX + "*")) if root.is_dir() else []):
+            if d.name in running:
+                continue
+            try:
+                odd = d.is_symlink() or bool(getattr(d, "is_junction", lambda: False)()) or not d.is_dir()
+            except OSError:
+                odd = True
+            if odd:
+                if d.name not in self._sweep_said:
+                    self._sweep_said.add(d.name)
+                    log.warning("%s is not a folder of kept depth (a file or a link): it is left as it is", d)
+                continue
+            try:
+                pid = int(json.loads((d / DEPTH_CACHE_OWNER).read_text(encoding="utf-8"))["pid"])
+            except (OSError, ValueError, KeyError, TypeError):
+                pid = None
+            if pid is not None and pid != os.getpid() and _pid_alive(pid):
+                continue  # another app's running job
+            _rmtree(d)
+            gone.append(d)
+        if gone:
+            log.info("removed left-over kept depth: %s", ", ".join(d.name for d in gone))
+        return gone
+
     def recover_remakes(self) -> int:
         """At start: put right every run's folder (``.remake-*``) an app that stopped left in a scan
-        (:func:`recover_remake`); returns how many there were."""
+        (:func:`recover_remake`); returns how many there were. The left-over depth of the runs (``.depth_cache.*``)
+        goes too."""
         root = Path(self.st.projects.root)
+        safe_call("removing left-over kept depth", self.sweep_depth_caches)
         n = 0
         if not root.is_dir():
             return 0

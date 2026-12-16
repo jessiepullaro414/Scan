@@ -10439,6 +10439,26 @@ The study below read one sheet (horizontal_2) as 1.44 degrees off its calibratio
 - Next: X4r-3 (horizontal_2's labelling) first; then the per-frame, per-line offset. What only the real scanner can show: with the scanner on a stand facing a flat plate, a still recording and one with light taps on the head (do the lines move in the picture: lasers loose in their holders?), and a slow pass over a flat plate.
 - Nothing in the code changed. Scripts and outputs: `D:\OpenHandScan-work\scratch\x4r\t2`.
 
+## Make mesh keeps each frame's depth for its later steps (FEATURE_PLAN X4q-6, 2026-12-16)
+
+Follow the camera and Straighten's fuse both measured the depth of every frame. Make mesh now keeps it on disk and
+the later steps read it (`[process] keep_depth`, on). Measured on a 20 s slice of the owner's scan on this PC (Radeon
+680M, graphics card path), before and after:
+
+| | before | after |
+|---|---|---|
+| the whole Make mesh | 185.9 s | 166.9 s (10 % less) |
+| Straighten's frames | 35.3 s | 11.7 s |
+| Follow the camera (writes the depth) | 109.4 s | 114.9 s |
+
+- **The result is the same:** meshes, paths and laser files are byte for byte those of a run without it (256 frames
+  read, none measured again).
+- **Disk:** 381 MB for 256 frames, about 1.5 MB a frame, in `.depth_cache.<job>` in the projects folder. It is removed
+  when the mesh is done, cancelled or failed, and after a crash the next start of the app removes it. It is not
+  written when less than 2 GB would stay free; the steps then measure the depth again, as before.
+- On the processor path nothing is kept and nothing changes.
+- One slice of one real scan on one PC. Not measured: a whole scan of several minutes, and a separate graphics card.
+
 ## Why the mesh of the owner's scan is lumpy and its bosses are not round (study, 2026-12-15)
 
 The owner's mesh of the same scan (no dot projector, four line lasers, calibrated ten minutes before) is lumpy, and bosses that are round on the part are not round on it; thinner (1 mm) lasers changed nothing. A study on the finished result and on single frames run again on the processor path (`D:\OpenHandScan-work\scratch\x4q\mesh`; nothing changed in the engine; the scan itself used the graphics-card matcher, which was not measured). Measured unless marked.
@@ -10599,6 +10619,22 @@ build on one case). A first version with the 12 % bar at every loss length was m
 the right re-lock at 147 s in every run and two of four then took the twin.
 
 Checks: two independent reads; 41 test files, 687 passed and 5 skipped on the graphics-card path, 659 passed and 33 skipped on the processor path; no driver timeout in any run.
+
+### A check after a long loss, by the space the model has seen empty: measured, not built (2026-12-16)
+
+The idea: after a loss of a second or more, hold the model still and drop the re-lock when the frames see much that
+the model does not know and much where it has seen empty space. 25 probes on the owner's recording (graphics card path,
+each following its run's frames exactly):
+
+- The only pair of limits that drops the one wrong re-lock after a long loss (a twin 90 mm along the intake runners)
+  and no right one decides after 3.5 to 4 s, with a margin of 0.02 to 0.04 to the nearest event on every side, each
+  side set by a single event. Decided within 3 s, every pair also drops a right re-lock.
+- Fitted with one event left out and tried on it, 16 of 18 come out right.
+- All events are from one recording, so no other scan can judge the limits. Not built.
+
+**Open weakness:** after a loss of about 5 s over repeated geometry the tracker can take a place one intake runner
+(90 mm) along, in about half of the replays of this scan. The motion sensor cannot tell the two places apart (a pure
+shift); the laser lines against the model could.
 
 ## Where the time goes by core, and depth one frame ahead (FEATURE_PLAN X4q-5, 2026-12-15)
 

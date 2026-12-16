@@ -269,13 +269,24 @@ next ``process`` of that same frame object collects it instead of matching again
 the pair and the matcher only, nothing tracking changes, so the frames give the same depth, poses
 and model as without it. The tracking filter is collected before the next depth is begun: on the
 GPU it may read the matcher's depth buffer (``DepthEstimator.device_depth``), which that overwrites.
+
+Depth kept between passes (FEATURE_PLAN X4q-6, 2026-12-15; ``ProcessParams.depth_cache_dir``, off by
+default): with :attr:`FramePipeline.depth_cache` set (``ohs.app.process.DepthCache``), a frame whose
+depth an earlier pass kept under the same key (:func:`depth_cache_key`: its index and raw pictures, the
+matcher's settings, backend and device, sigma or not, the rectification and the stereo calibration)
+is not matched again: the kept depth, sigma and sigma profile are used as the matcher's own (the
+matcher's device buffer is then not offered to the tracking filter). A tracked frame's depth that was
+matched is handed to the cache (its writer thread keeps it), unless the matcher's settings changed
+while it ran (a fallback to the processor).
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from functools import partial
 from typing import Any, Callable
 
@@ -503,6 +514,35 @@ def with_raw_depth(filtered: np.ndarray, raw: np.ndarray) -> np.ndarray:
     out = f.copy()
     out[m] = r[m]
     return out
+
+
+#: the version of what a kept depth's key covers (module docstring, "Depth kept between passes"): a change to what makes
+#: a depth that the key does not see raises it, so nothing kept before is used again
+DEPTH_KEY_VERSION = 1
+
+
+def _frame_digest(frame: Any) -> bytes:
+    """The frame's raw pictures, digested: a kept depth is never used for other pictures under the same index."""
+    h = hashlib.blake2b(digest_size=16)
+    for img in (frame.left, frame.right):
+        a = np.ascontiguousarray(img)
+        h.update(repr((a.shape, a.dtype.str)).encode())
+        h.update(memoryview(a).cast("B"))
+    return h.digest()
+
+
+def _cache_key(index: int, frame_digest: bytes, settings: bytes) -> str:
+    h = hashlib.blake2b(digest_size=20)
+    h.update(f"v{DEPTH_KEY_VERSION}:{int(index)}:".encode())
+    h.update(frame_digest)
+    h.update(settings)
+    return h.hexdigest()
+
+
+def depth_cache_key(pipe: "FramePipeline", frame: Any) -> str:
+    """The key a frame's depth is kept under by ``pipe`` now: the frame's index and pictures, the matcher's settings, its
+    backend and device, whether it makes a sigma, the rectification (maps) and the stereo calibration."""
+    return _cache_key(int(frame.index), _frame_digest(frame), pipe._depth_settings_digest())
 
 
 def without_hole_borders(depth: np.ndarray, radius_px: int) -> np.ndarray:
@@ -893,6 +933,9 @@ class FramePipeline:
         self._hole_now: tuple[float, float] | None = None  # the hole factor of the frame's matcher (None: the model's)
         self._filter_pending: tuple | None = None  # (depth, the filter started for it), see _start_tracking_input
         self._ahead: _Ahead | None = None  # the next frame, its depth begun (process(ahead=...))
+        # the depth kept between passes (module docstring; ohs.app.process.DepthCache), set by its pass; None: off
+        self.depth_cache: Any = None
+        self._calib_digest: bytes | None = None  # the rectification and calibration's part of the key, made once
         # the start of a scan tracks a second time on with_raw_depth (module docstring, "Detailed parts")
         self._probe: MarkerlessTracker | None = None
         self._probe_left = DETAIL_PROBE_FRAMES
@@ -1029,6 +1072,42 @@ class FramePipeline:
             self._filter_pending = (depth, f.start(src))
         except Exception as exc:  # noqa: BLE001
             log.debug("the tracking filter could not be started ahead (%s)", exc)
+
+    def depth_same_at_given_poses(self) -> bool:
+        """Whether a pass with these settings at given poses (tracking off: ``ohs.app.process`` with ``poses``, the
+        fuses of Straighten and Build the surface) makes the same depth of a frame as this pipeline, so that it can use
+        the depth this one keeps (module docstring, "Depth kept between passes"). They differ in one setting today:
+        ``DepthParams.flip_average`` left None is resolved on for a tracked pass on the processor's path only
+        (:meth:`_resolve_tracking_defaults`: a pass at given poses has no tracking model, so it resolves it off)."""
+        if self.depth_estimator is None:
+            return False
+        given = self.params.depth.flip_average if self.params.depth is not None else None
+        later = bool(given) if given is not None else False
+        return bool(self.depth_estimator.params.flip_average) == later
+
+    def _depth_settings_digest(self) -> bytes:
+        """What makes a frame's depth besides its pictures (module docstring, "Depth kept between passes"), digested:
+        the matcher's settings, backend and device now, sigma or not; the rectification's maps and the stereo
+        calibration (made once)."""
+        # taken once, at the first frame: the rectifier and the calibration do not change in a pass. Code that changed
+        # them in place would have to set self._calib_digest = None, or a kept depth could be used for the old ones
+        if self._calib_digest is None:
+            h = hashlib.blake2b(digest_size=16)
+            r = self.rectifier
+            for a in (*r._map_l, *r._map_r):
+                a = np.ascontiguousarray(a)
+                h.update(repr((a.shape, a.dtype.str)).encode())
+                h.update(memoryview(a).cast("B"))
+            h.update(repr((int(r._interp), tuple(self.image_size), float(self.baseline))).encode())
+            h.update(np.asarray(self.K, dtype=np.float64).tobytes())
+            st = self.calib.stereo
+            for name in ("K1", "D1", "K2", "D2", "R", "T", "R1", "R2", "P1", "P2", "Q"):
+                h.update(np.asarray(getattr(st, name), dtype=np.float64).tobytes())
+            self._calib_digest = h.digest()
+        est = self.depth_estimator
+        what = json.dumps({"params": asdict(est.params), "backend": est.backend, "device": est.device,
+                           "sigma": bool(self.has_confidence), "type": type(est).__name__}, sort_keys=True, default=str)
+        return self._calib_digest + hashlib.blake2b(what.encode(), digest_size=16).digest()
 
     def _settle_filter(self) -> None:
         """Wait for a started tracking filter now (:meth:`tracking_input` then takes its map as it is): before the
@@ -1189,21 +1268,37 @@ class FramePipeline:
                     if self.laser_params.stereo_check else None)
 
         depth = sigma = seen = None
+        cache_key = kept = kept_put = None
         if self.depth_estimator is not None:
             t0 = time.perf_counter()
-            if mine is not None:  # tim["depth"] is then what is left to wait for
+            cache = self.depth_cache
+            if cache is not None and mine is None:  # the depth kept by an earlier pass (module docstring)
+                frame_digest, settings = _frame_digest(frame), self._depth_settings_digest()
+                cache_key = _cache_key(int(frame.index), frame_digest, settings)
+                kept = cache.get(cache_key, int(frame.index))
+            if kept is not None:
+                depth, sigma = kept[0], kept[1]
+                self.depth_estimator.forget_device_depth()  # the matcher's buffer holds another frame's depth
+            elif mine is not None:  # tim["depth"] is then what is left to wait for
                 depth, sigma = self.depth_estimator.collect(mine.job)
             if self.has_confidence:
-                if mine is None:
+                if mine is None and kept is None:
                     depth, sigma = self.depth_estimator.compute_with_sigma(left_r, right_r)
                 # the frame is fused with the hole factor of the matcher that made its sigma (REVIEW F7)
-                prof = self.depth_estimator.sigma_profile or "cpu"
+                prof = (kept[2] if kept is not None else self.depth_estimator.sigma_profile) or "cpu"
                 extra["depth_profile"] = prof
                 sm = SIGMA_MODELS[prof]
                 self._hole_now = (sm.hole_amp, sm.hole_r_px)
-            elif mine is None:
+            elif mine is None and kept is None:
                 depth = self.depth_estimator.compute(left_r, right_r)
             tim["depth"] = _ms(t0)
+            if cache_key is not None and kept is None:
+                # kept below if the frame is tracked (the later passes fuse tracked frames only); not if the matcher's
+                # settings changed while it ran (a fallback to the processor): the key then names other settings
+                if self._depth_settings_digest() != settings:
+                    cache_key = None
+                else:
+                    kept_put = (depth, sigma, self.depth_estimator.sigma_profile if self.has_confidence else None)
             if self.depth_estimator.gpu_failure is not None and "depth" not in self.gpu_fallbacks:
                 self.gpu_fallbacks["depth"] = self.depth_estimator.gpu_failure
                 self._matcher_fell_back()
@@ -1259,6 +1354,8 @@ class FramePipeline:
                 self._fuse(depth, track.T_wc, t, tim, sigma, seen=seen)
         tim["track"] = _ms(t0)
         self._t_prev = t
+        if kept_put is not None and cache_key is not None and track.ok:  # handed to the cache's writer thread
+            self.depth_cache.put(cache_key, int(frame.index), *kept_put)
 
         pts: dict[str, np.ndarray] = {}
         lines = lines_r = None

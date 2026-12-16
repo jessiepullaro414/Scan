@@ -273,6 +273,8 @@ On the scanner (2560 × 800 pictures at 60 frames a second) a scan is recorded w
 
 If the disk cannot keep up during a scan, the Scan page says **Saving is behind** (see [scanning.md](scanning.md#messages-on-this-page)).
 
+**While a mesh is made** with a graphics card, the app also keeps each frame's depth on the projects drive, about 1.5 MB a frame (up to about 2.7 GB for a minute of scanning at Standard quality). This makes the mesh sooner. The space is free again when the mesh is done. On a nearly full drive the app does without it, and the mesh takes longer.
+
 **Memory.** No minimum is stated. The one figure the app gives is in its thin-parts hint: scans made at a mesh detail of 0.5 mm, with 3.34 to 6.4 million triangles, took 7 to 11.9 GB of memory and 2.2 to 3 GB of the graphics card's shared memory. That was measured on simulated scans, on a mini PC with built-in graphics and 20 GB of memory. The memory a scan at the standard mesh detail (1 mm) needs is not stated. Making only the thin walls finer needs no more memory than the scan's mesh took, but about 7.8 MB of free disk for each frame while the mesh is made. See [make-mesh.md](make-mesh.md).
 
 ## Messages on this page
