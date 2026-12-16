@@ -68,7 +68,7 @@
 //  variants and layouts; only the head changes.
 // =====================================================================
 
-part = "assembly"; // [assembly, head, faceplate, back_cover, grip_left, grip_right, led_cartridge]
+part = "assembly"; // [assembly, head, faceplate, back_cover, grip_left, grip_right, led_cartridge, laser_cartridge]
 show_fans = true;
 lasers = 2; // [2, 4]  2 = one vertical + one horizontal line laser (the default build);  4 = adds a left vertical and a low horizontal one
 layout4 = "wide"; // [wide, compact]  lasers = 4 only.  wide = as first built (the default);  compact = a smaller head, see "4-laser variant"
@@ -559,6 +559,36 @@ module led_cartridge() {
     }
 }
 
+// Laser speckle cartridge (an experiment, 2026-12-15): goes in the LED cartridge's place, same four M2 x 8
+// screws into the ledge. It carries the 12 mm dot laser behind a diffuser (Scotch Magic tape, or the white
+// diffusion film) that sits on the front face, over the window. A laser spot on a diffuser makes a random
+// speckle pattern; its grain is set by the spot's size on the diffuser, so the laser slides in its bore
+// (front 2.7 to about 14 mm behind the film) and an M2 screw pinches it where the grain looks right.
+// Take the lens out of the M12 holder; the empty holder can stay and clamp the film.
+lc_plate_t  = 3.0;
+lc_window   = 8;      // round window behind the film (smaller than the laser, so it is also the laser's stop)
+lc_boss_d   = 15.6;   // clears the holder screws' heads (inline holes at +-10 mm)
+lc_boss_h   = 22;
+lc_screw_z  = 11;     // pinch screw height above the plate's back face
+module laser_cartridge() {
+    s = led_bay - 0.6;
+    difference() {
+        union() {
+            translate([-s/2, -s/2, 0]) cube([s, s, lc_plate_t]);
+            translate([0, 0, lc_plate_t - eps]) cylinder(d=lc_boss_d, h=lc_boss_h + eps);
+            translate([-3.5, 0, lc_plate_t - eps]) cube([7, lc_boss_d/2 + 3, lc_screw_z + 4]);  // pad for the pinch screw
+        }
+        translate([-5.2, -5.2, -eps]) cube([10.4, 10.4, 0.3 + eps]);                               // film locating recess
+        translate([0, 0, -eps]) cylinder(d=lc_window, h=lc_plate_t + 2*eps);                         // window
+        translate([0, 0, lc_plate_t]) cylinder(d=laser_d + laser_clear, h=lc_boss_h + 1);           // laser bore
+        translate([0, 0, lc_plate_t + lc_screw_z]) rotate([-90, 0, 0]) cylinder(d=setscrew_pilot, h=lc_boss_d/2 + 4); // M2 pinch
+        for (p = holder_hole_pos) translate([p[0], p[1], -eps])                                     // M2 x 6 into the (empty) lens holder
+            cylinder(d=holder_screw, h=lc_plate_t + 2*eps);
+        for (p = cart_screw_pos) translate([p[0], p[1], -eps])                                      // M2 x 8 into the ledge (5 mm of it)
+            cylinder(d=2.4, h=lc_plate_t + 2*eps);
+    }
+}
+
 // ============================= FACEPLATE ===============================
 // Modelled flat: z = 0 is the front (bed side), local XY = world XZ.
 module faceplate() {
@@ -786,5 +816,6 @@ if (part == "head")       rotate([-90,0,0]) head();                             
 if (part == "faceplate")  faceplate();
 if (part == "back_cover") back_cover();
 if (part == "led_cartridge") led_cartridge();                                         // front face on bed
+if (part == "laser_cartridge") laser_cartridge();                                     // front face on bed
 if (part == "grip_left")  translate([0,0,grip_x/2]) rotate([0,-90,0]) grip_left();   // outer face on bed
 if (part == "grip_right") translate([0,0,grip_x/2]) rotate([0, 90,0]) grip_right();  // outer face on bed
