@@ -2036,6 +2036,33 @@ class MarkerlessTracker:
         self._weak_mm = abs(f * d)
         return R_last.T @ (s_w - f * d * a)
 
+    def mark_lost(self, reason: str) -> None:
+        """Put the tracker into its lost state without a frame: the caller knows the camera may have moved unobserved
+        (live processing was off for a while). The next frame then registers as a relocalisation (the widened gate, the
+        relocalisation rules when they are on), never as an ordinary next frame.
+
+        As a lost frame does: the lost count (at least 1), the sparse memory off. Beyond that, because time passed that
+        nothing observed: the velocity forgotten (no constant-velocity prediction, no velocity start, no guard or weak
+        step carries a stale step), the gyro rotation gathered so far marked as not covering the gap (the next frame
+        relocalises around the last good pose without it, ``rot_sigma_deg``; it is dropped at the next accepted frame)
+        and the previous call's time cleared. Nothing is fused; the model, the trajectory, the frames held for fusion
+        (``fuse_lag``) and the frame count stay. The usable-lost count (``reseed_after_lost``) does not move: no frame
+        with depth was seen. The weak-view gate and the free-space rule keep no state of a step. Before the first frame
+        there is nothing to lose: a no-op. Already lost: the gap is marked all the same. One log line per call."""
+        if not self._initialized:
+            return
+        was = self._n_lost
+        self._n_lost = max(self._n_lost, 1)
+        self._sparse_mode = self._sparse_exit = False
+        self._last_step = None
+        self._v_w = None
+        self._guard_mm = 0.0
+        self._weak_mm = 0.0
+        self._uncovered += 1
+        self._t_call = None
+        log.info("markerless: marked lost after frame %d (%s)%s: the next frame relocalises around the last good pose",
+                 self._frame, reason, f", already lost {was} frames" if was else "")
+
     def _fail(self, reason: str, t: float | None, info: dict, t0: float, timings: dict) -> TrackResult:
         self._sparse_mode = self._sparse_exit = False  # a lost frame ends the memory: the next one starts afresh
         if self._initialized:

@@ -243,6 +243,52 @@ def test_the_worker_runs_below_the_normal_priority(worker):
         assert p.nice() > 0
 
 
+def test_the_wait_for_an_answer_is_capped(worker, monkeypatch):
+    """Second review: one slow answer (19 s) must not let the next wait 8 x 19 = 152 s while no snapshot, in place
+    neither, is taken: the limit is at most MAX_ANSWER_WAIT_S (60 s; 2 s here)."""
+    import ohs.server.mesh_worker as mw
+
+    default = getattr(mw, "MAX_ANSWER_WAIT_S", None)
+    monkeypatch.setattr(mw, "MAX_ANSWER_WAIT_S", 2.0, raising=False)
+    c = mw.copy_grid(_model(2))
+    worker.last_s = 19.0
+    worker.send_sleep(8.0)
+    t0 = time.perf_counter()
+    out = worker.extract(c, timeout=1.0)
+    took = time.perf_counter() - t0
+    assert out is None and took < 5.0, f"waited {took:.1f} s for an answer"
+    assert worker.failed and "2 s" in worker.failed
+    assert default == 60.0
+
+
+def test_the_free_memory_read_is_plausible():
+    """Second review: a wrong structure would read nonsense and switch the memory guard off without a word. The free
+    memory must lie between 0 and the total, the total read here on its own."""
+    from ohs.server.mesh_worker import available_bytes
+
+    free = available_bytes()
+    if sys.platform != "win32":
+        assert free is None
+        return
+    import ctypes
+
+    class MemStatus(ctypes.Structure):  # MEMORYSTATUSEX, written out again here
+        _fields_ = [("dwLength", ctypes.c_uint32), ("dwMemoryLoad", ctypes.c_uint32),
+                    ("ullTotalPhys", ctypes.c_uint64), ("ullAvailPhys", ctypes.c_uint64),
+                    ("ullTotalPageFile", ctypes.c_uint64), ("ullAvailPageFile", ctypes.c_uint64),
+                    ("ullTotalVirtual", ctypes.c_uint64), ("ullAvailVirtual", ctypes.c_uint64),
+                    ("ullAvailExtendedVirtual", ctypes.c_uint64)]
+
+    st = MemStatus()
+    st.dwLength = ctypes.sizeof(MemStatus)
+    assert ctypes.sizeof(MemStatus) == 64
+    assert ctypes.WinDLL("kernel32").GlobalMemoryStatusEx(ctypes.byref(st))
+    total = int(st.ullTotalPhys)
+    assert total > 1 << 30
+    assert free is not None and 0 < free <= total, (free, total)
+    assert abs(free - int(st.ullAvailPhys)) < total // 4  # the same reading, give or take what moved meanwhile
+
+
 def test_a_worker_slower_than_the_timeout_but_like_its_last_round_trip_is_waited_for(worker):
     """The limit is the timeout or 8 x the last round trip, whichever is longer."""
     from ohs.server.mesh_worker import copy_grid

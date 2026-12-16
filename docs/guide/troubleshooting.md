@@ -76,6 +76,9 @@ The app warns, it does not block: a warning tells you what may be wrong and lets
 | The distance gauge is not green | The scanner is too close to the part or too far from it. | [The distance gauge](scanning.md#the-distance-gauge) |
 | The model grows in the wrong place | Tracking slid before you noticed. | [Pause, rewind and stop](scanning.md#pause-rewind-and-stop): rewind to before it went wrong. |
 | Glossy paint, dark plastic, chrome or glass stays empty | These surfaces reflect or swallow the dots and the laser lines. | [Before you start](scanning.md#before-you-start): a matte scanning spray helps. |
+| **The live preview stopped after … frames in a row it could not use.** | The live view could not use the camera's frames for a moment. The recording continues and keeps every frame. | Go on scanning: the preview tries again by itself after 10 s (then at longer waits) and says **The live preview is back.** When it is back, hold the scanner over a part you already scanned so it finds its place. |
+| **The rewind did not start in time, so nothing was rewound.** | The app was busy and did not get to the rewind. Nothing changed. | Press rewind again. |
+| **The rewind is taking long. It goes on…** | A large model takes a while to rebuild. The rewind is under way. | Wait: the scan goes back when it ends. |
 | **The live preview is slow on this computer.** | The computer cannot keep up with the live view. The recording still keeps every frame. | Move more slowly. See [The live 3D view](scanning.md#the-live-3d-view) and [What this computer can do](getting-started.md#what-this-computer-can-do). |
 
 ## Making the mesh

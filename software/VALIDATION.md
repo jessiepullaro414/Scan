@@ -10511,6 +10511,18 @@ A scan made in the app is now written as `.pgm` frame files (the same pixels, no
 - The stored report digests of `tests/test_app_process_unchanged.py` were out of date since X4l (2026-12-14), which added an empty `steps` entry to the report's temperature part: the reports of the two code states differ in that key only, every result file is identical. The digests follow it. The test runs on the processor path only, which is how it was missed.
 - Not checked on the real scanner: the camera writing 123 MB a second to the drive for a whole scan without "Saving is behind".
 
+## A rewind that timed out is answered truthfully; the live preview comes back after errors (FEATURE_PLAN D2, 2026-12-15)
+
+Second batch from the technical-debt review of the live path, with the two follow-ups of X4q-4b's second read.
+
+- **Rewind.** A rewind that timed out was reported as not done but stayed queued and could run later; on Python 3.10 its timeout was not caught at all. Now one that has not started is cancelled for certain (the future's own lock decides between the caller and the scan thread) and the person is told nothing was rewound; one already running is waited for (30 s more) and its real result returned, or the person is told it goes on. The route waits outside the app's lock: Stop is no longer held behind a slow rewind (it could be for 60 s). A rewind queued after the scan thread ended is answered at once.
+- **The preview after repeated errors.** 25 frames in a row that could not be used switched live processing off for the rest of the scan. It now tries again after 10 s, then at doubling waits up to 120 s (the exponent is bounded: an overflow there would have left it off for good); a retry whose first frame fails switches off again at once; the person is told once when it stops and once when it is back. Nothing here can raise into the scan loop (guard: a notice that cannot be sent).
+- **The first frame after such a pause.** It went to the tracker as an ordinary next frame, with a velocity and a gyro rotation from before the pause. Measured on a simulated surface that repeats every 144.5 mm: a frame one period along was taken as tracked and fused. The tracker and the pipeline now have `mark_lost`: the pause is a loss (the velocity forgotten, the gyro rotation not counted for the gap, feature odometry dormant), so the frame must re-lock, the preview holds its snapshots as after any re-lock, and nothing is fused by it. Known limit, pinned by a test that is expected to change: on a surface that repeats exactly the frame still re-locks one period off (the open long-loss problem of X4q-3, not made worse here).
+- **The mesh worker.** Its adaptive wait is capped at 60 s (one slow answer of 19 s would have let the next wait 152 s); a test compares its free-memory reading with the system's own.
+- **The recording's notes.** The IMU link's counts over the scan reach `meta.json` (`imu_link`).
+- Three independent reads (mends of the first two in; the third: good to commit). Tests on a frozen copy, 35 files: 550 passed and 3 skipped on the graphics-card path, 548 passed and 5 skipped on the processor path; no driver timeout.
+- Not covered: Python 3.10 itself (this PC runs 3.13); the new notices in the real app; the UI does not show the two new status entries yet.
+
 ## A stuck drive, a dead camera thread and a power loss no longer cost a scan silently (FEATURE_PLAN D1, 2026-12-15)
 
 From the technical-debt review of the live path (25 findings; the first six, one commit).

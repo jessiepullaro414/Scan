@@ -804,8 +804,11 @@ class Studio:
     def rewind_scan(self, seconds: float = 2.0) -> dict:
         with self._lock:
             s = self._session_or_409()
-            res = s.rewind(seconds)
-        if res.get("t0") is not None:
+        # waited for outside the lock (up to the rewind's own limits, 30 + 30 s): a Stop meanwhile is not held behind
+        # it. A Stop ends the scan thread, which fails a rewind not yet started ("Cannot rewind: the scan stopped.");
+        # one already running ends first (the Stop waits for the scan thread)
+        res = s.rewind(seconds)
+        if res.get("t0") is not None and s.active:  # not said for a scan stopped meanwhile
             self.notify("info", f"Rewound {res['seconds']:g} s: the last {res['dropped_frames']} frames are out of the "
                                 f"live preview (rebuilt in {res['rebuild_s']:.1f} s). Go back to the dashed scanner to "
                                 "go on.")

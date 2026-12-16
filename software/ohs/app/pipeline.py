@@ -1876,6 +1876,29 @@ class FramePipeline:
             self.finish_start()
         return [(t, T.copy(), ok) for t, T, ok in self._trajectory]
 
+    def mark_lost(self, reason: str) -> None:
+        """The camera may have moved unobserved (live processing was off for a while): the next frame is no ordinary
+        successor of the last one. The markerless trackers (the tracking one, the fusion model when it is another
+        MarkerlessTracker, the detail probe) are put into their lost state (:meth:`MarkerlessTracker.mark_lost`: the next frame
+        relocalises, nothing is fused); the previous frame's time is forgotten, so no gyro rotation is asked for an
+        interval the buffer may not cover; the feature odometry goes dormant and forgets its frames (it would start
+        from the last tracked frame as from the one before). Its counts, the trajectory and the models stay. The marker
+        tracker keeps no step from frame to frame (each frame is posed from the tag map): left alone."""
+        self._check_open()
+        done = []
+        for trk in (self.tracker, self.markerless, self._probe):
+            # the fusion model may be a ConfidenceTsdf (no tracking state: nothing to mark)
+            if isinstance(trk, MarkerlessTracker) and not any(trk is d for d in done):
+                trk.mark_lost(reason)
+                done.append(trk)
+        self._t_prev = None
+        if self.features is not None:
+            self.features.reset()
+        self._fo_awake = False
+        self._fo_icp_run = 0
+        self._fo_prev = self._fo_run = None
+        self._fo_feat_run = 0
+
     def reset(self) -> None:
         """Start a new scan: forget the models, the marker map, the laser cloud and the trajectory.
 

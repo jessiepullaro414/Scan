@@ -72,6 +72,7 @@ import queue
 import threading
 import time
 from concurrent.futures import Future
+from concurrent.futures import TimeoutError as FutureTimeoutError
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -122,7 +123,17 @@ KEYFRAME_MM = 4.0
 KEYFRAME_DEG = 2.0
 KEYFRAME_S = 0.5
 MAX_KEYFRAME_BYTES = 256 * 1024 * 1024
+#: the live processing is switched off after this many frames in a row it could not use (the recording goes on) ...
 MAX_CONSECUTIVE_ERRORS = 25
+#: 2026-12-15 (second review, debt finding 14): ... and tries again this long after (s), twice as long after each new
+#: switch-off, at most PREVIEW_RETRY_MAX_S; the first frame of a try that fails switches it off again. A cause that
+#: went away (a short glitch) costs the scan one wait; one that stays costs one failed frame per wait, said once
+PREVIEW_RETRY_S = 10.0
+PREVIEW_RETRY_MAX_S = 120.0
+#: 2026-12-15 (debt finding 12): a rewind already running when rewind()'s wait ends is waited for this much longer
+REWIND_FINISH_S = 30.0
+#: what a wait for a Future raises when it ends: on Python 3.10 concurrent.futures' TimeoutError is not the builtin one
+WAIT_TIMEOUTS = (TimeoutError, FutureTimeoutError)
 VIEW_HZ = 10.0
 WEAK_FITNESS = 0.45
 WEAK_RMSE_MM = 1.5
@@ -310,6 +321,10 @@ class ScanSession:
         self._remote_busy = False  # a copy is with the mesh thread / the worker: no second copy meanwhile
         self._mesh_force_next = False  # a forced snapshot (rewind) that the worker did not make: made at once in place
         self._model_counts = {"vertices": 0, "triangles": 0}  # of the last snapshot shown (set by either thread)
+        # the control board's IMU link counts (DeviceManager.imu_link_counts) at the scan's start and end, set by
+        # Studio around the scan (None: no board); their difference goes into meta.json (ohs.app.live.imu_link_delta)
+        self.imu_link_start: dict | None = None
+        self.imu_link_end: dict | None = None
         # recording bookkeeping
         self.n_recorded = 0
         self._t_first_rec: float | None = None
@@ -362,6 +377,13 @@ class ScanSession:
         self._errors = 0
         self._gpu_fallback: dict[str, str] | None = None  # stage -> reason, once a GPU stage failed in this scan
         self.disabled = False
+        # the live processing switched off after MAX_CONSECUTIVE_ERRORS errors in a row: when it tries again
+        # (monotonic; None: not switched off, or for good), how often it was switched off, why (live_stats)
+        self._retry_at: float | None = None
+        self._retrying = False  # tried again, no frame has worked yet: the first error switches it off again
+        self._said_off = False  # the person was told it stopped (and not yet that it is back)
+        self.n_switched_off = 0
+        self._off_why: str | None = None
         self.n_processed = 0
         self.n_tracked = 0
         self.n_lost = 0
@@ -402,7 +424,32 @@ class ScanSession:
         s["gpu_fallback"] = self._gpu_fallback
         s["model"] = dict(self._model_counts)  # the last snapshot shown (also while paused, and after a rewind)
         s.update(self._mesh_counts())
+        s["live_processing"] = self._processing_state()
+        s["mesh_worker"] = self._mesh_worker_state()
         return s
+
+    def _processing_state(self) -> dict:
+        """Whether the live processing runs: on / off, why it is off, how often it was switched off, when it tries
+        again (s; None: not switched off, or for good)."""
+        retry = self._retry_at
+        off = bool(self.disabled)
+        return {"state": "off" if off else "on", "why": self._off_why if off else None,
+                "times_off": int(self.n_switched_off),
+                "retry_in_s": None if not off or retry is None else round(max(0.0, retry - time.monotonic()), 1)}
+
+    def _mesh_worker_state(self) -> dict:
+        """The mesh worker process: on, starting or off, and why it is off (or why some copies were left out)."""
+        w = self._mesh_remote
+        if w is None:
+            why = ("off in the settings" if not self._use_mesh_process else
+                   "the live model cannot be copied" if self._mesh_copyable is False and self._thread is not None
+                   else None)
+            return {"state": "off", "why": why}
+        if getattr(w, "failed", None):
+            return {"state": "off", "why": w.failed}
+        if not getattr(w, "ready", False):
+            return {"state": "starting", "why": None}
+        return {"state": "on", "why": getattr(w, "skipped", None)}
 
     def _mesh_counts(self) -> dict:
         """Live mesh snapshots taken, how many were put off for the scanner's motion first, the longest such wait (s)."""
@@ -525,15 +572,33 @@ class ScanSession:
         with self._lock:
             if self._state not in ("scanning", "paused"):
                 raise ApiError(409, "No scan is running.", "Start a scan first.")
+        retry = self._retry_at
+        if self.disabled and retry is not None and self._thread is not None and self._thread.is_alive():
+            # switched off after repeated errors, for a while (it tries again on its own)
+            wait = max(1, int(np.ceil(retry - time.monotonic())))
+            raise ApiError(409, "The live preview is off for a moment after repeated errors, so there is nothing to "
+                                f"rewind now. It tries again in {wait} s.", "Rewind once the live preview is back.")
         if self._thread is None or not self._thread.is_alive() or self.disabled:
             raise ApiError(409, "The live preview is not running, so there is nothing to rewind.",
                            "Stop the scan: the recording is complete, and its mesh can be made.")
         fut: Future = Future()
         self._cmds.put(("rewind", s, fut))
+        if not self._thread.is_alive():  # it ended meanwhile (a Stop): its last look at the commands may be past
+            self._fail_commands("the scan stopped")
         try:
             return fut.result(timeout=timeout)
-        except TimeoutError:
-            raise ApiError(503, "The rewind did not finish in time.", "Try again in a moment.") from None
+        except WAIT_TIMEOUTS:
+            pass
+        # the answer must be true: a rewind not started yet is cancelled for certain (the processing thread skips a
+        # cancelled command); one already running will happen, so it is waited for and its result given
+        if fut.cancel():
+            raise ApiError(503, "The rewind did not start in time, so nothing was rewound.",
+                           "Try again in a moment.") from None
+        try:
+            return fut.result(timeout=REWIND_FINISH_S)
+        except WAIT_TIMEOUTS:
+            raise ApiError(503, f"The rewind is taking long. It goes on: the scan goes back {s:g} s when it ends.",
+                           "Wait a moment before you scan on.") from None
 
     def mark_stopping(self) -> None:
         """Enter ``stopping`` (no more frames are recorded); :meth:`stop` does the rest."""
@@ -563,11 +628,16 @@ class ScanSession:
         summary: dict = {"n_frames": int(self.n_recorded), "duration_s": 0.0, "error": None,
                          "camera_skipped": int(self.camera_skipped)}
         if rec is not None:
+            from ohs.app.live import imu_link_delta
+
+            # the board's IMU samples lost during the scan (Studio reads its counts around it; None: no board)
+            link = safe_call("counting the IMU samples lost", lambda: imu_link_delta(self.imu_link_start,
+                                                                                   self.imu_link_end))
             s = safe_call("closing the recording", lambda: rec.close(
                 mode=self.mode, live_stats={"processed": self.n_processed, "tracked": self.n_tracked,
                                             "lost": self.n_lost, "laser_points": self._laser_total,
                                             **self._mesh_counts()},
-                cuts=[list(c) for c in self._cuts], active_s=round(self._active_s, 3)))
+                cuts=[list(c) for c in self._cuts], active_s=round(self._active_s, 3), imu_link=link))
             if s:  # the frames that could not be written are not counted as recorded
                 summary.update(n_frames=int(s.get("n_written", s["n_frames"])), duration_s=float(s["duration_s"]),
                                error=s["error"])
@@ -687,6 +757,8 @@ class ScanSession:
             self._loop(pipe, tools)
         except Exception:  # keep the recording going; tell the user
             log.exception("live processing stopped")
+            self._retry_at = None  # for good: the processing thread ends
+            self._off_why = "the live processing stopped on an error"
             self.disabled = True
             self._stats = {**self._stats, "tracking": _idle_tracking(
                 "The live preview stopped; the recording continues")}
@@ -711,6 +783,8 @@ class ScanSession:
             imu = self._take_imu()
             if imu:
                 pipe.add_imu(imu)
+            if self.disabled and self._retry_at is not None and time.monotonic() >= self._retry_at:
+                self._try_again(pipe)
             if not recorded or self._state != "scanning" or self.disabled:
                 # not tracked (paused, ...): the next tracked frame's step would span this stretch
                 self._prev_step = self._motion = None
@@ -725,8 +799,10 @@ class ScanSession:
                 self._after(pipe, res, t_recv, lasers=lasers)
                 self._errors = 0
             except Exception as e:
-                self._frame_error(frame, e)
+                safe_call("counting the live processing's error", lambda e=e: self._frame_error(frame, e))
                 continue
+            if self._retrying:  # outside the frame's try: a notice that cannot be sent is no frame error
+                safe_call("telling that the live preview is back", self._back_on)
             try:
                 self._maybe_mesh(pipe)
             except Exception:
@@ -745,17 +821,66 @@ class ScanSession:
         return due
 
     def _frame_error(self, frame: Any, e: Exception) -> None:
+        """A frame the live processing could not use (called by the scan loop through safe_call: nothing here may
+        stop the loop). MAX_CONSECUTIVE_ERRORS in a row switch it off; while it tries again, the first error does."""
         self._errors += 1
-        if self._errors == 1:
+        if self._retrying:
+            log.warning("live processing failed again on frame %d after trying again: %s", frame.index, e)
+            self._switch_off(e)
+            return
+        if self._errors == 1 and not self._said_off:
             log.exception("live processing failed on frame %d", frame.index)
             self._notify("warn", "The live preview could not use a frame. The recording continues.")
         if self._errors >= MAX_CONSECUTIVE_ERRORS and not self.disabled:
-            self.disabled = True
-            log.error("live processing disabled after %d errors in a row: %s", self._errors, e)
-            self._stats = {**self._stats, "tracking": _idle_tracking(
-                "The live preview stopped after repeated errors; the recording continues")}
-            self._notify("error", f"The live preview stopped after {self._errors} errors in a row. The recording "
-                                  "continues: stop the scan, then make the mesh.")
+            self._switch_off(e)
+
+    def _switch_off(self, e: Exception) -> None:
+        """Switch the live processing off (the recording goes on) and set when it tries again."""
+        after_retry = self._retrying
+        self.disabled = True
+        self._retrying = False
+        self.n_switched_off += 1
+        # the doubling is clamped (2**4 x 10 s already passes the 120 s ceiling): it can never overflow
+        wait = min(PREVIEW_RETRY_S * 2 ** min(self.n_switched_off - 1, 8), PREVIEW_RETRY_MAX_S)
+        self._retry_at = time.monotonic() + wait
+        self._off_why = ("the first frame after trying again could not be used" if after_retry else
+                         f"{self._errors} frames in a row could not be used") + f" ({type(e).__name__})"
+        log.error("live processing switched off after %d errors in a row (%d. time), tries again in %.0f s: %s",
+                  self._errors, self.n_switched_off, wait, e)
+        self._stats = {**self._stats, "tracking": _idle_tracking(
+            "The live preview stopped after repeated errors; the recording continues")}
+        if not self._said_off:  # said once, until the person is told it is back
+            self._said_off = True
+            self._notify("error", f"The live preview stopped after {self._errors} frames in a row it could not "
+                                  f"use. The recording continues, and the preview tries again in {wait:.0f} s.")
+
+    def _try_again(self, pipe: Any = None) -> None:
+        """The wait after a switch-off is over: the next frames are processed again. The hand may have moved
+        meanwhile: the tracker is put into its lost state first (``FramePipeline.mark_lost``), so the first retried
+        frame must re-lock under the re-lock rules instead of being tracked as the next frame (measured 2026-12-15,
+        t4/m6_gap.txt: tracked as the next frame, a view like the predicted one was fused 144.5 mm off)."""
+        mark_lost = getattr(pipe, "mark_lost", None)
+        if mark_lost is not None:  # a pipeline without it (a test double) is left as it is
+            safe_call("putting the tracker into its lost state", lambda: mark_lost("live processing was off"))
+        self._retry_at = None
+        self._retrying = True
+        self._errors = 0
+        # as after a lost frame: no mesh snapshot from the first frames, and nothing from before the switch-off (the
+        # hand moved meanwhile) taken for the motion or the last good pose
+        self._mesh_hold = MESH_SETTLE_FRAMES
+        self._prev_step = self._motion = None
+        self._last_good = None
+        self.disabled = False
+        log.info("live processing tries again (switched off %d times so far)", self.n_switched_off)
+
+    def _back_on(self) -> None:
+        """A frame worked after trying again: the live processing is on (the usual rule holds again)."""
+        self._retrying = False
+        self._off_why = None
+        log.info("live processing is back")
+        if self._said_off:
+            self._said_off = False
+            self._notify("info", "The live preview is back.")
 
     def _view(self, tools: ViewTools, frame: Any, t_recv: float) -> None:
         """Preview / distance only (not recorded, paused, starting or processing disabled)."""

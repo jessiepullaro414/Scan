@@ -25,7 +25,7 @@ The owner's scan late on extracts in 110-195 ms: about 2 000-3 000 blocks. The w
 
 The worker is started once per scan (in the background: until it is ready the session extracts in place) and stopped
 with it. It exits by itself when the app goes away (its pipe breaks), and it is a daemon process, so a normal exit of
-the app ends it too. A worker that does not answer within ``timeout`` (or 8 times its last round trip, if longer) is
+the app ends it too. A worker that does not answer within ``timeout`` (or 8 times its last round trip, if longer, but at most 60 s) is
 killed and reported once; the session then extracts in place for the rest of the scan. Stopping a worker that is busy
 or still starting terminates it at once (Stop must not wait for an extraction).
 
@@ -65,6 +65,9 @@ MEM_FACTOR = 6
 MEM_SPARE_BYTES = 2 << 30
 #: a worker is given at least this many times its last round trip to answer (a grid that grew, a loaded computer)
 ROUND_TRIP_FACTOR = 8.0
+#: ... but never longer than this (second review, 2026-12-15): one slow answer (19 s) must not let the next wait
+#: 152 s, while no snapshot is taken in place either
+MAX_ANSWER_WAIT_S = 60.0
 _BELOW_NORMAL_PRIORITY_CLASS = 0x00004000  # Windows' SetPriorityClass
 
 
@@ -289,6 +292,7 @@ class MeshWorker:
         self.n_extracted = 0
         self.last_s = 0.0  # the last extraction's round trip (s)
         self._skip_said = False
+        self.skipped: str | None = None  # why a copy was left out (said once), for live_stats
         self._child_args = (bool(low_priority), int(threads))
         self._starter = threading.Thread(target=self._start, args=(float(start_timeout),), name="ohs-mesh-worker-start",
                                          daemon=True)
@@ -342,17 +346,19 @@ class MeshWorker:
     def _skip(self, why: str) -> None:
         if not self._skip_said:
             self._skip_said = True
+            self.skipped = why
             log.warning("live mesh worker: %s; such snapshots are made in the app's own process", why)
 
     def extract(self, c: GridCopy, timeout: float) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
         """The mesh of ``c`` made in the worker (the mesh thread), or None (not ready, failed, closed, or no answer
-        within ``timeout`` or ``ROUND_TRIP_FACTOR`` times the last round trip: then the worker is killed and said once).
+        within ``timeout`` or ``ROUND_TRIP_FACTOR`` times the last round trip, at most ``MAX_ANSWER_WAIT_S``: then the
+        worker is killed and said once).
         """
         if c.n == 0:
             return _empty_mesh()
         if not self.ready:
             return None
-        limit = max(float(timeout), ROUND_TRIP_FACTOR * self.last_s)
+        limit = min(max(float(timeout), ROUND_TRIP_FACTOR * self.last_s), MAX_ANSWER_WAIT_S)
         self._busy = True
         t0 = time.perf_counter()
         try:
