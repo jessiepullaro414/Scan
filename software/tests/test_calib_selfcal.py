@@ -111,3 +111,26 @@ def test_model_matches_a_remeasured_line(reader):
             continue
         # with v applied, the error left is the first one minus what v explains
         assert abs(np.median(c2.error[b]) - np.median((c.error - J @ v)[a])) < 0.08, n
+
+
+def test_crossings_see_a_level_sheet_the_closures_cannot(reader):
+    """A level line runs along the cameras' direction: its sheet's depth error shows where it crosses an upright line."""
+    true = reader.calibration()
+    c = line_closures(reader, true)
+    assert len(c.cross) >= 10
+    piv = selfcal._pivots(c)
+    gap, _ = selfcal._gaps(c, true.lasers, piv)
+    assert np.nanmedian(np.abs(gap)) < 0.25
+    stored = wrong(true, sheets={"horizontal": ((3e-3, 0.0, 0.0), 0.0)})
+    cw = line_closures(reader, stored)
+    before, J = selfcal._gaps(cw, stored.lasers, selfcal._pivots(cw))
+    i = cw.names.index("horizontal")
+    q = cw.cross[:, 2] == i
+    assert np.nanmedian(np.abs(before[q])) > 0.6
+    v, judged = selfcal.fit_corrections(cw, stored.lasers)
+    assert judged["gap_after_mm"] < judged["gap_before_mm"]
+    out = apply_corrections(stored, cw.names, selfcal._pivots(cw), v)
+    after, _ = selfcal._gaps(cw, out.lasers, selfcal._pivots(cw))
+    assert np.nanmedian(np.abs(after[q])) < 0.5 * np.nanmedian(np.abs(before[q]))
+    # the first-order model of the gap holds
+    assert np.allclose(after, before - J @ v, atol=0.1, equal_nan=True)

@@ -15,6 +15,11 @@ sheet's shift and two tilts. First-order model (the right camera's normalised pi
     a sheet changed by (dn, dd) moves the predicted point by  sh = f B / z^2 * -(dn . P + dd) / (n . ray)
     upright line:  e = du - s dv + sh        level line:  e = dv - s (du + sh)       (s: the line's slope there)
 
+**Crossings inside one picture.** A level line runs along the direction between the cameras, so its closure says
+little about its sheet's depth: on one scan the closures alone moved a level sheet by 1 mm almost at will. Where an
+upright and a level line cross in one picture both sheets must give the same depth there, whatever the camera's path:
+the difference (mm, level minus upright) is fitted with the closures.
+
 **The ties (why this is not a free fit).** A wrong camera angle can be hidden by wrong sheets: every line then closes
 and every depth is wrong. Two scans 3 minutes apart with one calibration, fitted freely, moved the depth by 3.6 mm and
 0.6 mm. So every correction is tied to the calibration (:class:`SelfCalParams`, ``tie_*``), which closes the lines as
@@ -22,7 +27,8 @@ well and keeps the change to what the lines really ask for. What the lines canno
 the cameras, so the size of everything) is never touched.
 
 **When it is used.** Fitted on every other second of the scan and judged on the seconds between: only when the lines
-there close clearly better (``min_gain``, ``min_gain_px``) is the correction, fitted again on everything, given back.
+there close clearly better (``min_gain``, ``min_gain_px``), and the crossings there do not part, is the correction,
+fitted again on everything, given back.
 Otherwise the calibration comes back as it was, with the reason in the report. The stored file is never changed.
 """
 
@@ -31,7 +37,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
 import numpy as np
@@ -64,8 +70,15 @@ class SelfCalParams:
     #: one line in one picture counts as one measurement this good (px), and this many lines in a row say the same
     line_sigma_px: float = 0.2
     lines_alike: float = 5.0
-    #: a point further off than this (px) is not the same line
+    #: a point further off than this (px) is not the same line, and how far off (px) a line may be in the right picture
+    #: to be taken for a sheet's at all (the scan's own rule, 1.5 px, would drop the very lines that show the error)
     max_error_px: float = 5.0
+    assign_tol_px: float = 3.0
+    #: an upright x level crossing in one picture counts as one measurement this good (mm), this many say the same;
+    #: the crossings have a say in whether the correction is used when there are at least ``min_crossings``
+    cross_sigma_mm: float = 0.3
+    crossings_alike: float = 2.0
+    min_crossings: int = 20
     #: lines needed, and the gain on the seconds kept aside for the judging: this share and this many px
     min_lines: int = 60
     min_gain: float = 0.15
@@ -98,6 +111,9 @@ class Closures:
     y: np.ndarray
     slope: np.ndarray
     error: np.ndarray
+    #: upright x level crossings inside one picture, (M, 5): time (s), the upright and the level laser (indices into
+    #: ``names``), the crossing's normalised place ``x, y`` in the left picture
+    cross: np.ndarray = field(default_factory=lambda: np.zeros((0, 5)))
 
     def __len__(self) -> int:
         return len(self.error)
@@ -125,6 +141,30 @@ def _line_error(c: Closures, r: np.ndarray) -> float:
     return _robust(np.array([np.median(p) for p in parts]))
 
 
+def _crossing(a: np.ndarray, b: np.ndarray) -> tuple[float, float] | None:
+    """Where the upright line ``a`` and the level line ``b`` (left-picture points, (N,2)) cross, or None: both must be
+    seen on both sides of the crossing and run smoothly through it (the finder leaves a gap of about 15 px there)."""
+    if len(a) < 25 or len(b) < 25:
+        return None
+    d = np.hypot(a[:, None, 0] - b[None, :, 0], a[:, None, 1] - b[None, :, 1])
+    i, j = np.unravel_index(int(np.argmin(d)), d.shape)
+    if d[i, j] > 30.0:
+        return None
+    c = (a[i] + b[j]) / 2.0
+    a, b = a[np.abs(a[:, 1] - c[1]) < 60.0], b[np.abs(b[:, 0] - c[0]) < 60.0]
+    along_a, along_b = a[:, 1] - c[1], b[:, 0] - c[0]
+    if any(int((s < -5.0).sum()) <= 5 or int((s > 5.0).sum()) <= 5 for s in (along_a, along_b)):
+        return None
+    fa, fb = np.polyfit(along_a, a[:, 0], 2), np.polyfit(along_b, b[:, 1], 2)
+    if max(np.std(a[:, 0] - np.polyval(fa, along_a)), np.std(b[:, 1] - np.polyval(fb, along_b))) > 0.35:
+        return None
+    x, y = float(c[0]), float(c[1])
+    for _ in range(10):
+        x = float(np.polyval(fa, y - c[1]))
+        y = float(np.polyval(fb, x - c[0]))
+    return (x, y) if np.hypot(x - c[0], y - c[1]) < 25.0 else None
+
+
 def line_closures(reader: Any, calib: ScannerCalibration, params: SelfCalParams | None = None,
                   cancelled: Callable[[], bool] | None = None, progress: Callable[[float], None] | None = None
                   ) -> Closures:
@@ -134,6 +174,7 @@ def line_closures(reader: Any, calib: ScannerCalibration, params: SelfCalParams 
 
     p = params or SelfCalParams()
     rect, lp, planes, left_out = _curve_lasers(calib)
+    lp = replace(lp, stereo_tol_px=max(float(p.assign_tol_px), float(lp.stereo_tol_px)))
     K, B, f = rect.K, float(rect.baseline), float(rect.K[0, 0])
     names = [n for n in planes if n not in left_out]
     families = {fam: [m for m in planes if plane_family(planes[m]) == fam] for fam in ("vertical", "horizontal")}
@@ -142,19 +183,21 @@ def line_closures(reader: Any, calib: ScannerCalibration, params: SelfCalParams 
         lit = lit[np.unique(np.linspace(0, len(lit) - 1, p.max_frames).round().astype(int))]
     times = np.asarray(reader.times(), dtype=np.float64)
 
-    def one(pos: int) -> list[np.ndarray]:
+    def one(pos: int) -> tuple[list[np.ndarray], list[tuple[float, ...]]]:
         if cancelled is not None and cancelled():
-            return []
+            return [], []
         fr = reader.frame(int(pos))
         left, right = rect.rectify(fr.left, fr.right)
         ll, lr = extract_laser_lines(left, lp), extract_laser_lines(right, lp)
         rows: list[np.ndarray] = []
+        line_of: dict[str, np.ndarray] = {}
         for fam, members in families.items():
             uv, uv_r, seg = ll.get(fam), lr.get(fam), lr.segments(fam)
             if not members or len(uv) < 20 or len(uv_r) < 20:
                 continue
             label = assign_planes(uv, [planes[m] for m in members], K, B, lp, uv_r,
                                   skip=[i for i, m in enumerate(members) if m in left_out], names=members)[1]
+            line_of.update({m: uv[label == i] for i, m in enumerate(members) if m not in left_out})
             along, across = (1, 0) if fam == "vertical" else (0, 1)
             for i, m in enumerate(members):
                 sel = np.flatnonzero(label == i)[:: p.point_step]
@@ -181,20 +224,29 @@ def line_closures(reader: Any, calib: ScannerCalibration, params: SelfCalParams 
                             np.full(n, pos), np.full(n, times[pos]), np.full(n, names.index(m)),
                             np.full(n, fam == "horizontal"), (ray * z[:, None])[ok],
                             (pred[ok, 0] - K[0, 2]) / f, ray[ok, 1], slope[ok], e[ok]]))
-        return rows
+        met: list[tuple[float, ...]] = []
+        for up in (m for m in families["vertical"] if m in line_of):
+            for lev in (m for m in families["horizontal"] if m in line_of):
+                at_px = _crossing(line_of[up], line_of[lev])
+                if at_px is not None:
+                    met.append((times[pos], names.index(up), names.index(lev), (at_px[0] - K[0, 2]) / f,
+                                (at_px[1] - K[1, 2]) / K[1, 1]))
+        return rows, met
 
     rows: list[np.ndarray] = []
+    crossings: list[tuple[float, ...]] = []
     if names and len(lit):
         with ThreadPoolExecutor(max_workers=max(1, int(p.workers)), thread_name_prefix="ohs-selfcal") as pool:
             for done, part in enumerate(pool.map(one, lit)):
-                rows += part
+                rows += part[0]
+                crossings += part[1]
                 if progress is not None:
                     progress((done + 1) / len(lit))
     if cancelled is not None and cancelled():
         raise InterruptedError("cancelled")
     a = np.vstack(rows) if rows else np.zeros((0, 11))
     return Closures(names, f, B, a[:, 0].astype(int), a[:, 1], a[:, 2].astype(int), a[:, 3] > 0, a[:, 4:7], a[:, 7],
-                    a[:, 8], a[:, 9], a[:, 10])
+                    a[:, 8], a[:, 9], a[:, 10], np.array(crossings, dtype=np.float64).reshape(-1, 5))
 
 
 @dataclass
@@ -235,44 +287,82 @@ def _jacobian(c: Closures, planes: dict[str, LaserPlane], pivots: dict[int, np.n
     return J
 
 
+def _gaps(c: Closures, planes: dict[str, LaserPlane], pivots: dict[int, np.ndarray]) -> tuple[np.ndarray, np.ndarray]:
+    """``(gap, J)`` of the crossings: the level sheet's depth minus the upright's there (mm), and how much of it a
+    correction explains (:func:`_jacobian`'s unknowns; the camera's turn has no part in it)."""
+    X = c.cross
+    ray = np.column_stack([X[:, 3], X[:, 4], np.ones(len(X))])
+    J, gap = np.zeros((len(X), 3 + 3 * len(c.names))), np.zeros(len(X))
+    for col, sign in ((2, 1.0), (1, -1.0)):
+        for i in np.unique(X[:, col]).astype(int):
+            q = X[:, col] == i
+            if i not in pivots:  # no closure of this laser: nothing ties its sheet down here
+                gap[q] = np.nan
+                continue
+            pl = planes[c.names[i]]
+            along = ray[q] @ pl.normal
+            z = -pl.d / along
+            gap[q] += sign * z
+            J[q, 3 + 3 * i: 6 + 3 * i] += sign * np.column_stack(
+                [(ray[q] * z[:, None] - pivots[i]) @ _tilt_axes(pl.normal).T, np.ones(len(z))]) / along[:, None]
+    return gap, J
+
+
 def _ties(c: Closures, p: SelfCalParams) -> np.ndarray:
     tilt = p.tie_tilt_mrad * 1e-3
     return np.r_[np.array([p.tie_turn_px, p.tie_turn_px, p.tie_roll_px]) / c.f,
                  np.tile([tilt, tilt, p.tie_shift_mm], len(c.names))]
 
 
-def _solve(J: np.ndarray, e: np.ndarray, lines: np.ndarray, ties: np.ndarray, start: np.ndarray, p: SelfCalParams
-           ) -> np.ndarray:
-    """The correction to add to ``start`` (what was already applied): robust least squares, ``start`` + it tied to 0."""
-    _, inv, n = np.unique(lines, return_inverse=True, return_counts=True)
-    w0 = 1.0 / (n[inv] * p.lines_alike * p.line_sigma_px ** 2)  # each line of a picture counts once, however long
+def _solve(c: Closures, J: np.ndarray, gap: np.ndarray, Jg: np.ndarray, use: np.ndarray, use_x: np.ndarray,
+           ties: np.ndarray, start: np.ndarray, p: SelfCalParams) -> np.ndarray:
+    """The correction to add to ``start`` (what was already applied): robust least squares on the points ``use`` and
+    the crossings ``use_x``, ``start`` + it tied to 0."""
+    _, inv, n = np.unique(c.lines[use], return_inverse=True, return_counts=True)
+    use_x = use_x & np.isfinite(gap)
+    A, e = np.vstack([J[use], Jg[use_x]]), np.r_[c.error[use], gap[use_x]]
+    w0 = np.r_[1.0 / (n[inv] * p.lines_alike * p.line_sigma_px ** 2),  # each line of a picture counts once
+               np.full(int(use_x.sum()), 1.0 / (p.crossings_alike * p.cross_sigma_mm ** 2))]
+    far = np.r_[np.full(int(use.sum()), 0.3), np.full(int(use_x.sum()), 0.5)]  # beyond this (px, mm) it counts less
     prior = 1.0 / ties ** 2
-    w, sol = np.ones(len(e)), np.zeros(J.shape[1])
-    for _ in range(10):
-        Jw = J * (w0 * w)[:, None]
-        sol = np.linalg.solve(J.T @ Jw + np.diag(prior), Jw.T @ e - prior * start)
-        w = 1.0 / (1.0 + ((e - J @ sol) / 0.3) ** 2)
+    w, sol = np.ones(len(e)), np.zeros(A.shape[1])
+    for _ in range(15):
+        Aw = A * (w0 * w)[:, None]
+        sol = np.linalg.solve(A.T @ Aw + np.diag(prior), Aw.T @ e - prior * start)
+        w = 1.0 / (1.0 + ((e - A @ sol) / far) ** 2)
     return sol
+
+
+def _typical(x: np.ndarray) -> float:
+    return _robust(x[np.isfinite(x)])
 
 
 def fit_corrections(c: Closures, planes: dict[str, LaserPlane], params: SelfCalParams | None = None
                     ) -> tuple[np.ndarray, dict]:
-    """``(correction vector, {"fitted", "judged_before_px", "judged_after_px"})`` from the closures ``c``: the vector
-    (:func:`_jacobian`'s unknowns) fitted on all points, and the typical error of a whole line on the blocks of time a
-    fit on the other blocks never saw, without and with that fit (both halves judged by each other)."""
+    """``(correction vector, {"judged_before_px", "judged_after_px", "gap_before_mm", "gap_after_mm"})`` from the
+    closures ``c``: the vector (:func:`_jacobian`'s unknowns) fitted on everything, and the typical error of a whole
+    line and the typical gap at a crossing on the blocks of time a fit on the other blocks never saw, without and
+    with that fit (both halves judged by each other)."""
     p = params or SelfCalParams()
     piv = _pivots(c)
     J, ties = _jacobian(c, planes, piv), _ties(c, p)
+    gap, Jg = _gaps(c, planes, piv)
     zero = np.zeros(J.shape[1])
-    odd = ((c.t - c.t.min()) / p.block_s).astype(int) % 2 == 1
-    left = np.full(len(c), np.nan)
-    for half in (odd, ~odd):
+    t0 = c.t.min()
+    odd = ((c.t - t0) / p.block_s).astype(int) % 2 == 1
+    odd_x = np.floor((c.cross[:, 0] - t0) / p.block_s).astype(int) % 2 == 1
+    left, left_x = np.full(len(c), np.nan), np.full(len(gap), np.nan)
+    for half, half_x in ((odd, odd_x), (~odd, ~odd_x)):
         if half.any() and (~half).any():
-            left[half] = c.error[half] - J[half] @ _solve(J[~half], c.error[~half], c.lines[~half], ties, zero, p)
+            v = _solve(c, J, gap, Jg, ~half, ~half_x, ties, zero, p)
+            left[half] = c.error[half] - J[half] @ v
+            left_x[half_x] = gap[half_x] - Jg[half_x] @ v
     ok = np.isfinite(left)
     sub = replace(c, **{k: getattr(c, k)[ok] for k in ("frame", "t", "laser", "level", "P", "x", "y", "slope", "error")})
-    return _solve(J, c.error, c.lines, ties, zero, p), {
-        "judged_before_px": _line_error(sub, sub.error), "judged_after_px": _line_error(sub, left[ok])}
+    every, every_x = np.ones(len(c), dtype=bool), np.ones(len(gap), dtype=bool)
+    return _solve(c, J, gap, Jg, every, every_x, ties, zero, p), {
+        "judged_before_px": _line_error(sub, sub.error), "judged_after_px": _line_error(sub, left[ok]),
+        "gap_before_mm": _typical(gap[np.isfinite(left_x)]), "gap_after_mm": _typical(left_x)}
 
 
 def apply_corrections(calib: ScannerCalibration, names: Sequence[str], pivots: dict[int, np.ndarray], v: np.ndarray
@@ -325,8 +415,15 @@ def self_calibrate(reader: Any, calib: ScannerCalibration, params: SelfCalParams
     v, judged = fit_corrections(c0, calib.lasers, p)
     before, after = judged["judged_before_px"], judged["judged_after_px"]
     rep["judged_px"] = {"before": round(before, 3), "after": round(after, 3)}
+    rep["crossings"] = len(c0.cross)
+    if len(c0.cross):
+        rep["judged_gap_mm"] = {"before": round(judged["gap_before_mm"], 3), "after": round(judged["gap_after_mm"], 3)}
     if not (np.isfinite(after) and before - after >= max(p.min_gain * before, p.min_gain_px)):
         rep["reason"] = f"the calibration fits this scan as well as a mended one would ({before:.2f} px, {after:.2f} px)"
+        return calib, rep
+    if len(c0.cross) >= p.min_crossings and not judged["gap_after_mm"] <= judged["gap_before_mm"]:
+        rep["reason"] = ("a mended calibration would move the lasers apart where they cross "
+                         f"({judged['gap_before_mm']:.2f} mm, {judged['gap_after_mm']:.2f} mm)")
         return calib, rep
     piv, names = _pivots(c0), c0.names
     out = apply_corrections(calib, names, piv, v)
@@ -334,8 +431,9 @@ def self_calibrate(reader: Any, calib: ScannerCalibration, params: SelfCalParams
     for k in range(1, p.rounds):
         if c.names != names or not set(np.unique(c.laser)) <= set(piv) or c.n_lines() < p.min_lines:
             break
-        J = _jacobian(c, out.lasers, piv)
-        v = v + _solve(J, c.error, c.lines, _ties(c, p), v, p)
+        gap, Jg = _gaps(c, out.lasers, piv)
+        v = v + _solve(c, _jacobian(c, out.lasers, piv), gap, Jg, np.ones(len(c), dtype=bool),
+                       np.ones(len(gap), dtype=bool), _ties(c, p), v, p)
         out = apply_corrections(calib, names, piv, v)
         c = line_closures(reader, out, p, cancelled, say(k + 1))
     b, a = _line_error(c0, c0.error), _line_error(c, c.error)
