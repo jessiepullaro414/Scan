@@ -450,11 +450,12 @@ def _orbit(scene_name: str, seed: int, n: int):
                               distance=(230.0, 300.0), elevation_deg=(55.0, 75.0), sweep_deg_s=400.0 / dur)
 
 
-def _alive(pid: str) -> bool:
+def _alive(pid: str, file: Path | None = None) -> bool:
+    """Whether the process ``pid``, named in ``file`` (a lock), still runs and is the one that wrote it."""
     try:
-        from tools.memory_peaks import process_memory
+        from tools.memory_peaks import process_running
 
-        return int(pid) > 0 and process_memory(int(pid)) is not None
+        return process_running(int(pid), None if file is None else file.stat().st_mtime)
     except (ValueError, OSError):
         return False
 
@@ -527,7 +528,7 @@ def _take_lock(lock: Path) -> bool:
                 holder = lock.read_text(encoding="utf-8").strip()
             except OSError:
                 holder = ""
-            if holder and _alive(holder) and int(holder) != os.getpid():
+            if holder and _alive(holder, lock) and int(holder) != os.getpid():
                 return False
             lock.unlink(missing_ok=True)  # its process is gone (killed): the lock is stale
             continue
@@ -2017,7 +2018,7 @@ def run_job(cache: Path, spec: SceneSpec, poses: str, compute: str, params: dict
     # the app chain straightens and may fuse twice more: three times the frame pass's limit
     limit = deadline_s or (600.0 + spec.frames * (8.0 if compute == "cpu" else 4.0)) * (3.0 if chain == "app" else 1.0)
     end = time.monotonic() + limit
-    while running.is_file() and _alive(running.read_text(encoding="utf-8").strip() or "0"):
+    while running.is_file() and _alive(running.read_text(encoding="utf-8").strip() or "0", running):
         if time.monotonic() > end:
             raise TimeoutError(f"{spec.name} {poses}: another process runs this job and did not end in time")
         time.sleep(15.0)

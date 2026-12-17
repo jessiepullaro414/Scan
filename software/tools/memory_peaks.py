@@ -83,6 +83,28 @@ def process_memory(pid: int) -> dict | None:
         _close(h)
 
 
+def process_running(pid: int, since: float | None = None) -> bool:
+    """Whether the process ``pid`` runs now. A process that has ended can still be opened by its id, and read, while
+    anything holds a handle to it: only its exit code tells. With ``since`` (the time in seconds a file naming ``pid``
+    was written) a process that began after it does not count: Windows gives an ended process's id to a new one.
+    False where it cannot be known (another system)."""
+    if not _WINDOWS or int(pid) <= 0:
+        return False
+    h = _handle(pid)
+    if not h:
+        return False
+    try:
+        if not _alive(h):
+            return False
+        if since is not None:
+            t = [ctypes.c_ulonglong() for _ in range(4)]  # FILETIMEs: created, ended, kernel, user
+            if ctypes.WinDLL("kernel32").GetProcessTimes(ctypes.c_void_p(h), *(ctypes.byref(x) for x in t)):
+                return t[0].value / 1e7 - 11644473600.0 <= since + 2.0  # 100 ns since 1601 -> seconds since 1970
+        return True
+    finally:
+        _close(h)
+
+
 class _ItemValue(ctypes.Structure):  # PDH_FMT_COUNTERVALUE with a double
     _fields_ = [("CStatus", ctypes.c_ulong), ("doubleValue", ctypes.c_double)]
 

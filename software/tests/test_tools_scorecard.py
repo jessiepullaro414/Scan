@@ -4,6 +4,7 @@ Fast: synthetic points on a box standing on a table (no rendering), and one tiny
 at 640x400 for the replay (from the test recordings' cache)."""
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -668,3 +669,46 @@ def test_paired_replay_on_a_tiny_cached_depth(tmp_path):
         assert len(Vc) != len(Va)  # the setting acts on the replay
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+# --------------------------------------------------------------------------- a lock left by a process that has ended
+
+
+def _ended_process():
+    """A process that has ended while this one still holds its handle (Windows then still opens it by its id)."""
+    import subprocess  # noqa: PLC0415
+
+    p = subprocess.Popen([sys.executable, "-I", "-c", "pass"])
+    assert p.wait(60) == 0
+    return p
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the scorecard reads process ids on Windows only")
+def test_a_lock_of_an_ended_process_is_taken_over(tmp_path):
+    """2026-12-17: a scorecard stood still for two hours behind the lock of a process that had ended."""
+    p = _ended_process()
+    assert not sc._alive(str(p.pid))
+    lock = tmp_path / "panel.rendering"
+    lock.write_text(str(p.pid), encoding="utf-8")
+    assert sc._take_lock(lock)
+    assert lock.read_text(encoding="utf-8") == str(os.getpid())
+    del p
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the scorecard reads process ids on Windows only")
+def test_a_lock_holds_for_its_running_process_and_not_for_a_later_one_with_the_same_id(tmp_path):
+    import subprocess  # noqa: PLC0415
+    import time  # noqa: PLC0415
+
+    lock = tmp_path / "panel.rendering"
+    p = subprocess.Popen([sys.executable, "-I", "-c", "import time; time.sleep(60)"])
+    try:
+        lock.write_text(str(p.pid), encoding="utf-8")
+        assert sc._alive(str(p.pid))
+        assert not sc._take_lock(lock)  # its process runs: it keeps the lock
+        old = time.time() - 3600.0  # written an hour before that process began: another one had this id then
+        os.utime(lock, (old, old))
+        assert sc._take_lock(lock)
+    finally:
+        p.kill()
+        p.wait(60)
