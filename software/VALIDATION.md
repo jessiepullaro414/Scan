@@ -11056,6 +11056,29 @@ stay 8 to 9 mm apart where they cross in one picture. The correction of the othe
 once (0.33 to 0.39 px, 1.6 to 2.0 mm). The check that refuses a correction accepted every one of these short fits: it
 judges on the same few seconds, so it must not be used for a correction while scanning.
 
+## Which sign shows where a real scan is wrong? None of the three tried (2026-12-17)
+
+In the simulator, surface that no depth map confirms (none within 1 mm + 2 sigma, seen from its front) is where the large
+errors are: over 16 meshes of 8 scenes it holds 80 % of the vertices more than 1.5 mm wrong, and 6 % of the right part
+surface (at worst 14 %). The vertex sigma over 1 mm holds 56 %, with 11 %.
+
+On real scans that does not hold. Judge: the laser points, at 60,000 vertices a scan that have some (the distance along the
+normal, median per vertex); the depth from the processor's matcher at the run's own camera path. How well a sign ranks the
+vertices more than 1.5 mm from the laser points above the others (0.5 is chance, 1 is perfect):
+
+| scan | pictures | vertices over 1.5 mm | few confirmations | vertex sigma | few looks |
+|---|---|---|---|---|---|
+| scan 14 (16:11) | 1,954 | 15 % | 0.63 | 0.48 | 0.52 |
+| scan 10 | 2,531 | 11 % | 0.53 | 0.55 | 0.53 |
+
+So the vertex sigma, which is fitted on the simulator and covers the error there, says next to nothing about where these two
+scans disagree with their lasers. What it counts (noise, gaps, edges, few looks) is not what is wrong in them. Two
+cautions: the laser points are not the truth (lines of different moments miss each other by 0.7 to 1.0 mm in the median),
+and the meshes were made with the graphics card's matcher. Nothing was built.
+
+Seen through: of the vertices more than 0.7 mm wrong in the same 16 meshes, 98 to 100 % were never seen through by any
+picture, so clearing free space beyond the truncation band would remove none of them. Not built either.
+
 ## Remove loose bits keeps what the lasers measured (ENGINE_PLAN X24, 2026-12-17)
 
 **What was lost.** Every built-in recipe starts with Remove loose bits "smaller than 5 mm or under 1 % of the mesh". The
