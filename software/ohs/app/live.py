@@ -520,6 +520,13 @@ def recorder_budget(cfg: Any) -> dict:
     return out
 
 
+def _say_off_thread(level: int, msg: str, *args: Any) -> None:
+    """Log from a short-lived thread of its own, for lines said in the camera's thread (:meth:`Recorder.put_frame`):
+    a log line is a write to a file, and when the drive is held it waits as long (rec_holes, 2026-12-17: the camera's
+    thread stood still 0.4 and 0.9 s in the backlog warning's log write, and the camera dropped every frame meanwhile)."""
+    threading.Thread(target=log.log, args=(level, msg, *args), name="ohs-recorder-say", daemon=True).start()
+
+
 def _frame_bytes(frame: StereoFrame) -> int:
     return int(getattr(frame.left, "nbytes", 0)) + int(getattr(frame.right, "nbytes", 0))
 
@@ -630,8 +637,8 @@ class Recorder:
             self._q.put(("f", frame))
         if not self._backlog_warned and self.backlog > self.BACKLOG_WARN:
             self._backlog_warned = True
-            log.warning("recording %s: %d frames are waiting to be written (PNG encoding is behind the camera)",
-                        self.path, self.backlog)
+            _say_off_thread(logging.WARNING, "recording %s: %d frames are waiting to be written (PNG encoding is behind "
+                            "the camera)", self.path, self.backlog)
         return True
 
     def _stop_locked(self, frame: StereoFrame, limit: str) -> None:
@@ -646,7 +653,7 @@ class Recorder:
                           "held_frames": len(self._held), "held_bytes": int(self._held_bytes),
                           "held_seconds": round(held_s, 3), "limit_bytes": int(self.max_bytes),
                           "limit_seconds": float(self.max_seconds), "t_host": float(frame.t_host)}
-        log.warning("recording %s: %s", self.path, self.stopped)
+        _say_off_thread(logging.WARNING, "recording %s: %s", self.path, self.stopped)  # never under the lock either
         self._q.put(("s", dict(self.stop_info)))
 
     def put_imu(self, samples: list[ImuSample]) -> None:

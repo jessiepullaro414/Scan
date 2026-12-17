@@ -11253,6 +11253,21 @@ refuses to open a file just at that moment, so Make mesh pressed then could fail
 `test_scan_rewind_stop_and_process`, 478 tests, processor). The reader now tries again for up to a second; a file that
 stays held is still an error. Two seconds of reading against a thread that replaces the file over and over: no error.
 
+## Pictures lost while the drive paused (2026-12-17)
+
+Two long scans of 16 December each have one hole: 25 pictures (0.43 s) and 54 pictures (0.92 s). In both, the hole begins within 0.07 s of the recorder's log line "121 frames are waiting to be written". `Recorder.put_frame` runs in the camera's thread and wrote that line itself. The drive was paused at that moment (that is why 121 frames waited), the log file lies on the same drive, so the camera's thread waited with it; the camera keeps only its newest picture and dropped the rest. The line, and the one said when the recording stops at its limit, are now said from a thread of their own.
+
+Made-up pairs of 1280x800 at 60 a second through the app's recorder for 150 s a run, with and without a stand-in for the live tracking's load (this PC, C: drive; it pauses for 2 to 4 s about every 45 s at 122 MB/s):
+
+| | runs | pictures lost | longest hole | longest wait in the camera's thread | longest wait of a log line | most pictures waiting |
+|---|---|---|---|---|---|---|
+| before | 2 | 51 of 18,000 | 0.25 s and 0.50 s | 502 ms | 2.5 s | 166 |
+| now | 4 | 1 of 36,000 | 0.03 s | 0.8 ms | 3.3 s | 216 |
+
+- Two more runs before the change, without a log on that drive, lost nothing: the pause alone does not cost pictures, they wait in memory.
+- Tried and left out: handing every picture to the drive at once (`os.fsync`). A log line then waited 0.6 s at most, but no fewer pictures were lost, and pictures wait longer for a drive that is slow to confirm a write.
+- Not explained: a hole of 0.17 s in another scan of that day, without the log line; and the scans of 14 and 15 December (still recorded as PNG), which lost 6 pictures about every 1.55 s.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with
