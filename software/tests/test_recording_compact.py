@@ -686,3 +686,64 @@ def test_a_stop_lists_the_pngs_already_made(tmp_path, monkeypatch):
     _same(rec, frames)
     assert rmod.compact_recording(rec)["done"]
     _same(rec, frames)
+
+
+@pytest.mark.parametrize("name", ["frames.csv", "meta.json"])
+def test_a_file_held_for_a_moment_is_read_a_moment_later(tmp_path, monkeypatch, name):
+    """Windows refuses to open a file just while the compactor puts the new one in its place: Make mesh pressed at that
+    moment failed with "Permission denied" (seen in a test run, 2026-12-17). The reader waits for it."""
+    rec = _write(tmp_path / "rec", _frames(4))
+    real, refused = open, []
+
+    def held(path, *a, **k):
+        if Path(path).name == name and len(refused) < 3:
+            refused.append(name)
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path, *a, **k)
+
+    monkeypatch.setattr(rmod, "open", held, raising=False)
+    monkeypatch.setattr(rmod.time, "sleep", lambda s: None)
+    r = RecordingReader(rec)
+    assert refused == [name] * 3, "the file was opened another way: this test holds nothing"
+    assert len(r) == 4 and r.meta["purpose"] == "scan" and not r.meta_damaged
+
+
+def test_a_file_that_stays_held_is_still_an_error(tmp_path, monkeypatch):
+    rec = _write(tmp_path / "rec", _frames(2))
+    real, naps = open, []
+
+    def held(path, *a, **k):
+        if Path(path).name == "frames.csv":
+            raise PermissionError(13, "Permission denied", str(path))
+        return real(path, *a, **k)
+
+    monkeypatch.setattr(rmod, "open", held, raising=False)
+    monkeypatch.setattr(rmod.time, "sleep", naps.append)
+    with pytest.raises(PermissionError):
+        RecordingReader(rec)
+    assert 0.5 <= sum(naps) <= 3.0  # waited a moment, not for ever
+
+
+def test_reading_while_the_file_is_replaced_over_and_over(tmp_path):
+    """The real thing: one thread replaces frames.csv again and again as the compactor does, another reads it."""
+    rec = _write(tmp_path / "rec", _frames(4))
+    data = (rec / "frames.csv").read_bytes()
+    stop, errors = threading.Event(), []
+
+    def replace():
+        try:
+            while not stop.is_set():
+                rmod._write_atomic(rec / "frames.csv", data)
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+
+    t = threading.Thread(target=replace)
+    t.start()
+    try:
+        end = time.monotonic() + 2.0
+        while time.monotonic() < end:
+            assert len(RecordingReader(rec)) == 4
+    finally:
+        stop.set()
+        t.join(10)
+    assert not errors

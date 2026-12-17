@@ -11246,6 +11246,13 @@ sensor's gravity over the scan (400 samples or more). On the simulator's hand-he
 upright, pointed 45 or 80 degrees down, on its side or on its back, nor for hand-held scans (3 seeds); an offer when
 turned level, turned and pointed 45 degrees down, and rolled by 150 degrees.
 
+## Reading a recording while its files are replaced (2026-12-17)
+
+After Stop the server compacts the recording and puts new `frames.csv` and `meta.json` in the old ones' place. Windows
+refuses to open a file just at that moment, so Make mesh pressed then could fail with "Permission denied" (seen once in
+`test_scan_rewind_stop_and_process`, 478 tests, processor). The reader now tries again for up to a second; a file that
+stays held is still an error. Two seconds of reading against a thread that replaces the file over and over: no error.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

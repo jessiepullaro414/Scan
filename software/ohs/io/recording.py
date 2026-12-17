@@ -119,11 +119,24 @@ def _celsius(value: object) -> float | None:
     return c if math.isfinite(c) else None
 
 
+def _read_text(path: Path) -> str:
+    """A text file of a recording, with its line ends as they are. Windows refuses to open a file just while the
+    compactor puts a new one in its place (:func:`_replace_retry`): tried again for a second."""
+    for attempt in range(50):
+        try:
+            with open(path, newline="", encoding="utf-8") as fh:
+                return fh.read()
+        except PermissionError:
+            if attempt == 49:
+                raise
+            time.sleep(0.02)
+    raise AssertionError("not reached")
+
+
 def _complete_lines(path: Path) -> list[str]:
     """The lines of a CSV file without a last line that has no line end: every writer ends its
     rows, so such a line was cut by a crash mid-scan."""
-    with open(path, newline="", encoding="utf-8") as fh:
-        lines = fh.readlines()
+    lines = io.StringIO(_read_text(path), newline="").readlines()  # cut at the line ends a file is cut at
     if lines and not lines[-1].endswith(("\n", "\r")):
         lines.pop()
     return lines
@@ -441,7 +454,7 @@ class RecordingReader:
         meta_file = self.path / "meta.json"
         if meta_file.exists():
             try:
-                meta = json.loads(meta_file.read_text(encoding="utf-8"))
+                meta = json.loads(_read_text(meta_file))
             except (UnicodeDecodeError, ValueError) as e:
                 meta = e
             if isinstance(meta, dict):
