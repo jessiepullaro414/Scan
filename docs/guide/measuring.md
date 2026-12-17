@@ -169,7 +169,7 @@ A thin part lying flat on the table reads its thickness well in the mesh itself 
 
 ## What the ± means
 
-The ± after a value is **1σ** (one sigma): how far the number could move with the scan's own scatter. If you scanned the same part again, the value would typically land within that distance. **It is not the accuracy.** The app says so beside each kind of value:
+The ± after a value is **1σ** (one sigma): how far the number could move with the scan's own scatter, as the app works it out from the readings. **It is not the accuracy**, and a second scan of the same part can differ by more: an error of the camera's path (tracking) or of the calibration is not in it. On simulated scans the ± covered the spread from one scan to the next. On two real scans of bare metal without the dot projector it did not: 11 and 15 % of the surface lay more than 1.5 mm from the laser lines, and the ± was no larger there. Until the real scanner is measured against reference parts, check a size that matters with calipers. The app says so beside each kind of value:
 
 - **Planes and cylinders:** "how far the fitted shape could move with the scan's scatter, counting that neighbouring points err together. It is not the accuracy: on simulated scans it covered the spread from one scan to the next, but the shapes were also off the same way on every scan (Ø 14 bosses 0.15–0.19 mm small in radius as tracked, 0.23–0.28 mm with the true camera path)."
 - **Holes:** "how well the edge points agree with the circle (1σ). It is not the accuracy: on simulated scans a hole's edge read about 1 mm small in diameter, several times its ±."

@@ -4,7 +4,7 @@ This page explains the words the app and this guide use, in alphabetical order. 
 
 | Word | Meaning | More |
 |---|---|---|
-| **±** (sigma) | How much a value scatters: scanned again, it would typically land within that distance. It is the scatter, not the accuracy. | [What the ± means](measuring.md#what-the--means) |
+| **±** (sigma) | How much the readings behind a value scatter. It is not the accuracy: errors of the tracking and the calibration are not in it. | [What the ± means](measuring.md#what-the--means) |
 | **Align** | To work out how one scan sits relative to another (or to a CAD model), so that they lie on each other. | [Aligning and merging scans](align-merge.md), [Comparing a scan with a reference](compare.md) |
 | **AprilTag** | See **Tag**. | |
 | **Bias** | An error that is the same on every scan, so the ± does not show it. Example: a hole's open edge reads small. | [Known biases](measuring.md#known-biases) |

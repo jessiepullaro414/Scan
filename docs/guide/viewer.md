@@ -81,7 +81,7 @@ In the **Confidence**, **Deviation**, **Lasers** and **CAD model** modes a legen
 
 *Confidence: light blue where each point is measured finely, dark blue where it is loose.*
 
-**±** (sigma) is the app's figure for how much a measurement scatters: a point with ±0.05 mm would typically land within about 0.05 mm of the same place if it were scanned again. It is the scatter, not the accuracy (see [The Scan check](#is-it-good-the-scan-check) for what it does not know).
+**±** (sigma) is the app's figure for how much a measurement scatters: ±0.05 mm means that the readings behind the point agree to about 0.05 mm. It is the scatter, not the accuracy: where the tracking was off, the surface can be wrong by much more than its ±, and this view does not show it (see [The Scan check](#is-it-good-the-scan-check) for what it does not know).
 
 The legend **Confidence**, "each point's ±, mm", runs on a scale from 0.02 to 1 mm or more. It also shows:
 
