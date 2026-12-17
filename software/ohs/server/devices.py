@@ -67,7 +67,8 @@ from typing import Any, Callable
 import numpy as np
 
 from ohs.server.demo import DEFAULT_DEMO, DemoParams, demo_path, demo_ready, generate_demo
-from ohs.server.imaging import PreviewPublisher, ViewTools, central_distance
+from ohs.server.imaging import PreviewPublisher, ViewTools
+from ohs.server.near import LiveDistance
 from ohs.server.jobs import failure_notice
 from ohs.server.protocol import ApiError, now_iso
 from ohs.server.util import RateMeter, join_thread, safe_call
@@ -1341,6 +1342,7 @@ class DeviceManager:
         calib = conn.calib
         tools = ViewTools(calib, float(live.scale), rng)
         previews = PreviewPublisher(self.hub, rng)
+        distance = LiveDistance(*rng)  # the gauge's number, "too close" included (ohs.server.near)
         t_view = 0.0
         while not conn.stop.is_set():
             f = conn.preview_slot.take(timeout=0.1)
@@ -1358,7 +1360,8 @@ class DeviceManager:
             t_view = now
             try:
                 v = tools.view(f)
-                conn.idle_stats = {"distance_mm": central_distance(v.depth)}
+                geom = tools.geometry() or (None, None)
+                conn.idle_stats = {"distance_mm": distance(v.depth, v.left, v.right, *geom)}
                 if previews.due():
                     previews.publish(v.left, v.lines, v.depth)
             except Exception:

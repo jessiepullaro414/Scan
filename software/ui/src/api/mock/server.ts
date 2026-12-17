@@ -1259,6 +1259,7 @@ class MockBackend {
     if (lost) {
       if (s.lostAt === null) {
         s.lostAt = s.T;
+        this.lostCount++;
         s.ghost = toRowMajor16(compose(this.T_ws, trajectory(s.trajT)));
         s.lastGhostAt = -1;
       }
@@ -1392,6 +1393,7 @@ class MockBackend {
   }
 
   private lastDistance: number | null = null;
+  private lostCount = 0; // tracking losses so far (the demo's too-close moments, sendPreviews)
 
   private async sendPreviews() {
     if (!this.clients.size) return;
@@ -1403,7 +1405,11 @@ class MockBackend {
       const lines = this.device.source === "camera" ? Math.max(this.emitters.vertical, this.emitters.horizontal) : 100;
       const dots = this.device.source === "camera" ? this.emitters.dots : 100;
       const d = this.renderer.render(pose, { dots, lines });
-      this.lastDistance = s?.tracking.state === "lost" && s.lostAt !== null && s.T - s.lostAt > 0.8 && s.T - s.lostAt < 3.8 ? null : d;
+      const lostFor = s?.tracking.state === "lost" && s.lostAt !== null ? s.T - s.lostAt : null;
+      // every second tracking loss of the demo is one of coming too close (the server's ohs/server/near.py: a
+      // distance under the depth's 150 mm limit while the part is nearer than the depth can measure)
+      const tooClose = lostFor !== null && this.lostCount % 2 === 0 && lostFor > 0.2 && lostFor < 2.6;
+      this.lastDistance = tooClose ? 118 + 6 * this.rand() : lostFor !== null && lostFor > 0.8 && lostFor < 3.8 ? null : d;
       const { left, depth } = await this.renderer.encode();
       const seq = ++this.previewSeq;
       this.sendBinary(encodeBinary({ type: "preview", camera: "left", format: "jpeg", w: LEFT_W, h: LEFT_H, seq }, [left]), "preview");

@@ -56,8 +56,16 @@ export function describeReason(reason: string | null | undefined): Reason | null
   return { text: cap(reason.replace(/_/g, " ")), hint: "" };
 }
 
-export function describeTracking(state: TrackingState, reason: string | null | undefined): TrackingInfo {
-  const r = state === "ok" || state === "idle" ? null : describeReason(reason);
+/** What the badge says when the gauge says "Too close" (the server's distance_mm under DIST_MIN, ohs/server/near.py). */
+export const TOO_CLOSE: Reason = { text: "Too close", hint: "Move the scanner back." };
+
+/**
+ * `distanceMm` (the status's distance_mm, optional): while it is too close, a weak or lost tracking is told as that,
+ * since the part nearer than the depth can measure is what the tracker lost.
+ */
+export function describeTracking(state: TrackingState, reason: string | null | undefined, distanceMm?: number | null): TrackingInfo {
+  const near = (state === "weak" || state === "lost") && distanceZone(distanceMm) === "too-close";
+  const r = state === "ok" || state === "idle" ? null : near ? TOO_CLOSE : describeReason(reason);
   return {
     label: LABELS[state] ?? "Tracking",
     text: r?.text ?? (state === "lost" ? "Tracking lost" : null),

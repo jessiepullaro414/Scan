@@ -6,7 +6,8 @@
 * ``depth`` preview: :func:`ohs.app.live.depth_to_bgr` (TURBO colour map, near = red, far =
   blue, invalid = black) over the live depth range.
 * :func:`central_distance`: the median valid depth in the central 40 % (width and height) of the
-  depth map, the number behind the distance gauge.
+  depth map, the number behind the distance gauge (and when the part is nearer than the depth can measure:
+  :mod:`ohs.server.near`).
 
 :class:`ViewTools` computes the cheap "view only" products of a frame (rectify, SGBM depth, laser
 lines) for when the full pipeline is not running: before a scan starts and while it is paused.
@@ -82,6 +83,7 @@ class View:
     depth: np.ndarray | None
     lines: Any
     rectified: bool
+    right: np.ndarray | None = None  # the rectified right picture (the gauge's too-close check, ohs.server.near)
 
 
 class ViewTools:
@@ -139,7 +141,13 @@ class ViewTools:
             from ohs.vision.laser import extract_laser_lines
 
             ln = extract_laser_lines(left_r, self._lp)
-        return View(left_r, d, ln, True)
+        return View(left_r, d, ln, True, right_r)
+
+    def geometry(self) -> tuple[np.ndarray, float] | None:
+        """The rectified pair's ``(K, baseline_mm)`` at the live scale, or None (no calibration, not set up yet)."""
+        if self._rect is None:
+            return None
+        return self._rect.K, float(self._rect.baseline)
 
 
 class PreviewPublisher:

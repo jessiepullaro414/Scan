@@ -28,6 +28,7 @@ import {
   distanceZone,
   SWEET_MAX,
   SWEET_MIN,
+  TOO_CLOSE,
   ZONE_TEXT,
   type DistanceZone,
 } from "../../lib/tracking";
@@ -41,12 +42,13 @@ import { viewBus } from "../../three/viewBus";
 // ------------------------------------------------------------------ tracking badge
 export function TrackingBadge() {
   const tracking = useSession((s) => s.status?.tracking ?? null);
+  const distance = useSession((s) => s.status?.distance_mm ?? null);
   const phase = useSession((s) => s.session?.state ?? "idle");
   const numbers = useUi((s) => s.trackingNumbers);
   const live = phase === "scanning" || phase === "paused";
   if (!live) return null;
   const state = tracking?.state ?? "idle";
-  const info = describeTracking(state, tracking?.reason);
+  const info = describeTracking(state, tracking?.reason, distance);
   const tone =
     state === "ok"
       ? { ring: "border-ok/35", icon: <CircleCheck size={16} className="text-ok" aria-hidden />, text: "text-ok" }
@@ -153,6 +155,7 @@ export function WarnChips() {
 export function LostBanner() {
   const lost = useSession((s) => s.status?.tracking.state === "lost");
   const live = useSession((s) => s.session?.state === "scanning");
+  const tooClose = useSession((s) => distanceZone(s.status?.distance_mm) === "too-close");
   if (!lost || !live) return null;
   return (
     <div
@@ -162,7 +165,15 @@ export function LostBanner() {
       <RotateCcw size={15} className="shrink-0" aria-hidden />
       {/* U30: wraps at narrow widths instead of being cut off */}
       <span className="min-w-0">
-        <b>Return to the dashed scanner</b>: tracking resumes on its own.
+        {tooClose ? (
+          <>
+            <b>{TOO_CLOSE.text}</b>: move the scanner back.
+          </>
+        ) : (
+          <>
+            <b>Return to the dashed scanner</b>: tracking resumes on its own.
+          </>
+        )}
       </span>
     </div>
   );

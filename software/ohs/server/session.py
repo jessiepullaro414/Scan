@@ -84,9 +84,10 @@ from typing import Any, Callable
 
 import numpy as np
 
-from ohs.server.imaging import PreviewPublisher, ViewTools, central_distance, encode_jpeg, left_view
+from ohs.server.imaging import PreviewPublisher, ViewTools, encode_jpeg, left_view
 from ohs.server.mesh_worker import copyable
 from ohs.server.meshing import CoverageGrid, decimate, dilate_on_mesh, quality_colors
+from ohs.server.near import LiveDistance
 from ohs.server.protocol import ApiError, ghost_message, mesh_message, pose_message
 from ohs.server.util import LatestWorker, RateMeter, join_thread, safe_call
 
@@ -392,6 +393,9 @@ class ScanSession:
             self._guide_ring: list | None = None  # the ring the guide has read (mesh thread)
             self._guide_done = 0
         self._t_view = 0.0
+        # the gauge's number, with "too close" when the part is nearer than the live depth can measure
+        # (ohs.server.near; processing thread only)
+        self._distance = LiveDistance(*self.depth_range)
         self._errors = 0
         self._gpu_fallback: dict[str, str] | None = None  # stage -> reason, once a GPU stage failed in this scan
         self.disabled = False
@@ -949,7 +953,9 @@ class ScanSession:
         self._t_view = now
         v = tools.view(frame)
         self._last_left = (v.left, v.lines)
-        self._stats = {**self._stats, "distance_mm": central_distance(v.depth),
+        geom = getattr(tools, "geometry", lambda: None)()
+        dist = self._distance(v.depth, v.left, getattr(v, "right", None), *(geom or (None, None)))
+        self._stats = {**self._stats, "distance_mm": dist,
                        "latency_ms": round(1e3 * (time.perf_counter() - t_recv), 1)}
         if self._previews.due() and self._preview_worker is not None:
             self._preview_worker.submit((v.left, v.lines, v.depth))
@@ -1001,7 +1007,8 @@ class ScanSession:
         latency = round(1e3 * (time.perf_counter() - t_recv), 1)
         stats = {
             "tracking": trk,
-            "distance_mm": central_distance(res.depth),
+            "distance_mm": self._distance(res.depth, getattr(res, "left_r", None), getattr(res, "right_r", None),
+                                          getattr(pipe, "K", None), getattr(pipe, "baseline", None)),
             "laser_points": int(self._laser_total),
             "laser_points_frame": n_laser if lasers or not ok else self._laser_frame,
             "model": dict(self._model_counts),  # the last snapshot shown (set where it was made: here or the mesh thread)

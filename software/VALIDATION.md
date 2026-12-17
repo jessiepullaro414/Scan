@@ -11189,6 +11189,23 @@ poses) with a depth map that holds nothing (nothing in view, everything beyond t
 Such a frame is now skipped and not counted; the next frame's pose is the same as without it, on both compute paths
 (`test_a_frame_with_nothing_to_fuse_is_no_error`). `track()` already refused a frame without depth and has not changed.
 
+## The distance gauge says "Too close" (FEATURE_PLAN X4t, 2026-12-16)
+
+The gauge took the median of the *valid* depth, which begins at 150 mm: a part nearer than that is not in it. On the
+owner's scan 161108 the piston stood about 105 to 140 mm away from 56 s on and the gauge said 242 to 329 mm, "Good
+distance", up to the loss. `NearCheck` looks for itself: 160 x 100 semi-global matching from 80 mm, left-right checked,
+in the middle of the view (moved by half the disparity at 150 mm, so that both cameras see it). "Too close" from 20 %
+of the box nearer than 150 mm and a quarter of what is measured there, until under 10 % and 0.6 s passed.
+
+| 161108, 0 to 66 s, 5 readings a second | |
+|---|---|
+| readings "Too close" | 127 of 331 |
+| readings "Good distance" with a fifth of the box too near | 0 |
+| time per reading, processor: median / p90 / worst | 2.1 / 5.1 / 10.8 ms |
+
+Its near distances agree with the live-size matcher searching from 90 mm within 3 mm. A dark, empty or plain middle
+gives no reading (texture under 2 grey levels, matches at the end of the range are not counted).
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with
