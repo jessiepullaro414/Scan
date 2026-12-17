@@ -11023,6 +11023,39 @@ no true shape of these three parts to compare with: the numbers say how well the
 serves a whole scan, though the angle also changes during it: scan10, the longest, gains least, and following the angle
 every 4 to 10 s closes its lines further (0.39 to 0.26 pixels). Not built.
 
+## A calibration that moves during the scan: measured, not built (2026-12-17)
+
+Make mesh corrects the calibration once for a whole scan (above). The offsets that are left change smoothly over seconds,
+so the next question was whether the correction should change too.
+
+**What moves.** On three real scans both upright laser lines drift together (correlation 0.78 to 0.89 picture by picture),
+the second one 2 to 4.5 times as far. Pictures kept out of the fit are predicted better by moving laser sheets than by a
+turning right camera (0.120 against 0.139 px on 16:08, 0.299 against 0.473 px on scan 10; one fixed correction: 0.254 and
+0.692). No single movement explains all three scans. Letting the sheets follow at a fixed camera path brings lines of
+pictures a second or more apart only 3 to 5 % closer.
+
+**The whole scan made again** (graphics card), with the right picture rectified by a turn that follows the lines (a knot
+every 3 s), by the fixed correction, and by the same turn run backwards in time, which must be worse if the turn is real.
+The miss (mm) between laser lines of pictures at least 1 s apart, median / 90 %, the same line points and calibration for
+the judge in all three:
+
+| scan | fixed (as built) | moving | backwards |
+|---|---|---|---|
+| 16:11, first 3,700 pictures | 0.728 / 3.51 | 0.715 / 3.50 | 0.720 / 3.60 |
+| 16:08 | 0.968 / 3.70 | 0.856 / 3.52 | 1.193 / 3.48 |
+| scan 10 | 0.991 / 4.01 | 1.063 / 3.85 | 1.337 / 4.18 |
+
+Backwards is clearly worse on two scans, so the turn carries real information. But moving is better than fixed on one scan
+only (12 %), the same on one, and on scan 10 its median is 7 % worse and its 90 % value 4 % better. One run each; the
+spread between repeats was not measured. Not better on every scan, so not built. The lasers were not glued in their holders
+in these scans: repeat it on a scan made after that (`D:/OpenHandScan-work/scratch/moving/job/moving_ab.py`).
+
+**How few seconds are enough for a correction?** Fitted on the first 5 to 30 s and judged on the rest of the scan, the
+lines close to 0.50-0.56 px on 16:11 and 0.71-0.84 px on scan 10 (stored calibration 1.0 to 1.2), and on 16:11 the lasers
+stay 8 to 9 mm apart where they cross in one picture. The correction of the other scan made minutes apart does better at
+once (0.33 to 0.39 px, 1.6 to 2.0 mm). The check that refuses a correction accepted every one of these short fits: it
+judges on the same few seconds, so it must not be used for a correction while scanning.
+
 ## Remove loose bits keeps what the lasers measured (ENGINE_PLAN X24, 2026-12-17)
 
 **What was lost.** Every built-in recipe starts with Remove loose bits "smaller than 5 mm or under 1 % of the mesh". The
