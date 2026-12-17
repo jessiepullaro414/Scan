@@ -45,6 +45,7 @@ from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -52,7 +53,8 @@ import numpy as np
 from ohs.geometry import so3_exp
 from ohs.types import LaserPlane, ScannerCalibration, StereoCalibration
 
-__all__ = ["SelfCalParams", "Closures", "line_closures", "fit_corrections", "apply_corrections", "self_calibrate"]
+__all__ = ["SelfCalParams", "Closures", "line_closures", "fit_corrections", "apply_corrections", "self_calibrate",
+           "scan_calibration", "mended_words"]
 
 log = logging.getLogger("ohs.calib.selfcal")
 
@@ -473,3 +475,24 @@ def self_calibrate(reader: Any, calib: ScannerCalibration, params: SelfCalParams
     log.info("calibration mended from the scan's laser lines: %.2f -> %.2f px (%d lines), %s", b, a, rep["lines"],
              rep["corrections"])
     return out, rep
+
+
+def scan_calibration(report: dict | None, recording: str | Path) -> ScannerCalibration | None:
+    """The calibration a scan was made with: the mended one its ``report.json`` carries
+    (``report["self_calibration"]["calibration"]``, :func:`ohs.app.process.process_recording`), else the recording's
+    own ``calibration.json``, else None. Whatever reads a made scan's pictures at its mesh's place must use this one."""
+    block = (report or {}).get("self_calibration") if isinstance(report, dict) else None
+    if isinstance(block, dict) and block.get("used") and isinstance(block.get("calibration"), dict):
+        return ScannerCalibration.from_dict(block["calibration"])
+    f = Path(recording) / "calibration.json"
+    return ScannerCalibration.load(f) if f.is_file() else None
+
+
+def mended_words(report: dict | None) -> str | None:
+    """What the scan did to its calibration, in one sentence for a person, or None when it did nothing."""
+    block = (report or {}).get("self_calibration") if isinstance(report, dict) else None
+    px = block.get("line_error_px") if isinstance(block, dict) and block.get("used") else None
+    if not isinstance(px, dict):
+        return None
+    return (f"The calibration was corrected from the laser lines: they were {px['before']:.1f} pixels off between the "
+            f"cameras, now {px['after']:.1f}")

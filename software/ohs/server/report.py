@@ -56,6 +56,7 @@ import math
 from typing import Any, Mapping
 
 from ohs import __version__
+from ohs.calib.selfcal import mended_words
 from ohs.server.projects import path_check_short, user_warnings
 from ohs.server.protocol import ApiError, quality_or_none
 
@@ -380,6 +381,9 @@ class ReportManager:
         path = path_check_short(rep)
         if path is not None:  # the camera path's check (ENGINE_PLAN X0a), beside the calibration's status
             cal = {**(cal or {}), "path": {**path, "warnings": user_warnings(rep)}}
+        words = mended_words(rep)
+        if words:  # the scan corrected it from its own laser lines (FEATURE_PLAN X4s)
+            cal = {**(cal or {}), "corrected": words + "."}
         if cal:
             data["calibration"] = cal
         if tolerance_mm is not None and version is not None:

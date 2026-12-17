@@ -10957,6 +10957,56 @@ A tool replays the live run frame for frame (states 1447 of 1447 as the first re
 - The accelerometer alone, measured against the Make mesh path at 300 places per gap length (bias fitted on the scan): start error 2.5 / 5.0 / 12 mm (median / nine in ten / largest) after 0.13 s against 8.6 / 16 / 27 mm standing still; 18.5 / 32.5 / 50 mm after 0.55 s; no use beyond 0.8 s. A start, not a judge.
 - Being built: a re-lock above 12 % is refused, several starts are compared and the least contradicted wins; the fitness lines and the hold of the first build go.
 
+## A scan mends its own calibration (FEATURE_PLAN X4s, 2026-12-16)
+
+**The fault.** On the owner's scanner the laser lines of one scan miss each other where they cross. The cause is in the
+calibration, not in the camera path or the finding of the lines: pictures less than 0.1 s apart already disagree by 0.42
+to 0.77 mm, and the printed board alone, without any laser, shows the angle between the cameras changing by -0.87 to
++0.57 pixels between views of one Lasers step (pictures seconds apart agree within about 0.03). One pixel is about 2 mm
+of depth at 300 mm. Why the angle changes is not known. No single calibration can be right for every scan.
+
+**The mending** (`ohs.calib.selfcal`). Both cameras see each laser line, so the line's place in the right picture can be
+predicted from the left picture and the laser's sheet. What is left over, with the gaps where an upright and a level
+line cross inside one picture, gives a small correction: three angles of the right camera and the place and tilt of each
+sheet, tied to the stored values. It is used only if it fits clearly better on parts of the scan it was not worked out
+from, and better again when the lines are measured anew. The stored file is never changed.
+
+**Real scans** (`tools/selfcal_ab.py`, NVIDIA laptop; scan 16:11 only up to 62 s, where its camera path is right).
+Medians, stored -> mended. Both calibrations are judged by one rule for which points count (a line within 4 pixels):
+the engine's own 1.5 pixel rule drops the points that do not fit the calibration, which flatters a wrong one. The wider
+rule still lets 9 to 17 % more points in with the mended calibration.
+
+| | scan10 (15 Dec) | 16:08 (16 Dec) | 16:11 (16 Dec) |
+|---|---|---|---|
+| Line off between the cameras, on the part kept aside, px | 1.03 -> 0.47 | 1.17 -> 0.25 | 0.90 -> 0.26 |
+| Lines miss where they cross, mm | 1.16 -> 1.01 | 1.50 -> 0.98 | 1.86 -> 0.77 |
+| Lasers apart on one surface, mm | 0.57 -> 0.50 | 0.98 -> 0.60 | 0.59 -> 0.37 |
+| Scatter of the points, mm | 0.47 -> 0.44 | 0.67 -> 0.54 | 0.41 -> 0.35 |
+| As Make mesh reports it: lasers apart, mm | 0.58 -> 0.45 | 0.83 -> 0.58 | 0.46 -> 0.39 |
+| As Make mesh reports it: laser points kept | 2.03 -> 2.42 M | 3.33 -> 4.44 M | 1.01 -> 1.44 M |
+| Frames tracked | 5026 -> 5023 | 3957 -> 3955 | 1845 -> 1845 |
+
+Of the 16:11 scan's gain at a fixed camera path (1.87 to 0.77 mm), most needs no crossings (0.83 mm without them).
+
+**A right calibration is left alone:** on all 39 recordings of the scorecard (simulated, true calibration) nothing was
+changed; the check took at most 4.5 s.
+
+**The near limit does not matter much.** The check finds the lines itself and takes depths from 100 mm, whatever the
+tracker's own cut is. On scan 16:11 a limit of 60 mm gives the same correction (its nearest line point is at 121 mm). A
+limit of 150 mm, which drops 2 % of the points, moves three of the sheets by less than 0.04 mm, but the second level
+line's by up to 0.4 mm at 300 mm: that sheet's place is the least certain.
+
+**The stored calibration is still judged.** A corrected scan would otherwise report a calibration that is off as right.
+The row error in its health block is therefore measured with the stored calibration, and its laser lines do not judge
+the stored lasers.
+
+**What it cannot do.** The lines cannot fully tell a turned camera from a moved sheet: when only the camera had turned
+(1 pixel, simulator), the sheets, which were right, followed it by 0.1 to 0.6 mm of depth. The size of the whole part
+(the distance between the cameras) and the lenses are not touched: only something of known length shows those. There is
+no true shape of these three parts to compare with: the numbers say how well the scan agrees with itself. One correction
+serves a whole scan, though the angle also changes during it: scan10, the longest, gains least, and following the angle
+every 4 to 10 s closes its lines further (0.39 to 0.26 pixels). Not built.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

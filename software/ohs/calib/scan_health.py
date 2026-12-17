@@ -146,16 +146,23 @@ class ScanHealth:
     Made before the first frame (it switches on the pipeline's laser depth gaps), fed every frame
     result with :meth:`frame`, finished with :meth:`block`; :meth:`close` always. Reads only: the
     pipeline's results are the same without it.
+
+    ``stored``: the stored calibration, when the scan is processed with one it mended
+    (:mod:`ohs.calib.selfcal`). The row error is then that of the stored one, the calibration the block
+    is about, from the raw pictures given to :meth:`frame`.
     """
 
-    def __init__(self, pipe: Any, every: int = ROW_ERROR_EVERY) -> None:
+    def __init__(self, pipe: Any, every: int = ROW_ERROR_EVERY, stored: ScannerCalibration | None = None) -> None:
         from ohs.calib.drift import disparity_band  # noqa: PLC0415
+        from ohs.vision.rectify import Rectifier  # noqa: PLC0415
 
         if int(every) < 1:
             raise ValueError("row_error_every must be >= 1")
         self.every = int(every)
         self.pipe = pipe
         rect = pipe.rectifier
+        self._stored = None if stored is None else Rectifier(stored.stereo, pipe.params.scale)
+        rect = self._stored or rect
         self._to_full = float(pipe.calib.stereo.image_size[0]) / float(rect.image_size[0])
         self._band = disparity_band(rect)
         self._max_dv = ROW_ERROR_MAX_DV_HALF * 2.0 / self._to_full
@@ -165,14 +172,16 @@ class ScanHealth:
         if pipe.lasers_enabled:
             pipe.laser_depth_gaps = {}
 
-    def frame(self, k: int, res: Any) -> None:
-        """The ``k``-th processed frame's result (``k`` from 0)."""
+    def frame(self, k: int, res: Any, raw: tuple[np.ndarray, np.ndarray] | None = None) -> None:
+        """The ``k``-th processed frame's result (``k`` from 0); ``raw``: its two pictures as recorded (read only with
+        a ``stored`` calibration)."""
         if k % self.every:
             return
         t0 = time.perf_counter()
         if self._pool is None:
             self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ohs-health")
-        self._rows.append((int(res.index), self._pool.submit(_row_error_job, res.left_r, res.right_r, self._band,
+        left, right = (res.left_r, res.right_r) if self._stored is None else self._stored.rectify(*raw)
+        self._rows.append((int(res.index), self._pool.submit(_row_error_job, left, right, self._band,
                                                              self._max_dv, self._to_full)))
         self._ms += 1e3 * (time.perf_counter() - t0)
 

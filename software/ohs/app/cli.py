@@ -593,7 +593,8 @@ def _run_process(cfg: Any, rec: Path, out: Path, *, mode: str, calib: Any = None
     params = ProcessParams(pipeline=pp, frame_step=int(step or cfg.process.frame_step), start=int(start), stop=stop,
                            export=tuple(cfg.process.export), poisson=bool(poisson or cfg.process.poisson),
                            frame_motion_deg=float(cfg.process.frame_motion_deg if motion is None else motion),
-                           frame_max_gap=int(max_gap or cfg.process.frame_max_gap), max_frame_rate=max_rate)
+                           frame_max_gap=int(max_gap or cfg.process.frame_max_gap), max_frame_rate=max_rate,
+                           self_calibrate=bool(cfg.process.self_calibrate))
     vox = "auto" if v is None else f"{float(v):g} mm"
     eff, rate = effective_frame_step(RecordingReader(rec).times(), params.frame_step, max_rate)
     frames = _frames_text(eff, rate, max_rate)

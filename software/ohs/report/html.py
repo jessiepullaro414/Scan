@@ -358,6 +358,8 @@ def _calibration(cal: dict) -> str:
     rows: list[tuple[str, str]] = []
     if cal.get("made_with") in MADE_WITH:
         rows.append(("Made with", esc(MADE_WITH[cal["made_with"]])))
+    if cal.get("corrected"):
+        rows.append(("Corrected by the scan", esc(str(cal["corrected"]))))
     if cal.get("missing"):
         rows.append(("Calibration file", _badge("warning") + " " + esc("The recording has no calibration file, so it is "
                                                                        "not known what it was made with.")))

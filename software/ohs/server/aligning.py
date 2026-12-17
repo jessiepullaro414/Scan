@@ -39,6 +39,20 @@ MAX_SCANS = 8  # scans aligned or merged at once (every pair is aligned: 28 pair
 TAG_FRAMES = 120  # frames of a scan looked at for tags (an even pick of those with a pose; about 2 s at 640x400)
 
 
+def _made_with(it: dict) -> Any:
+    """The calibration a scan (:meth:`AlignManager._scan`) was made with: its camera path and mesh belong to it
+    (:func:`ohs.calib.selfcal.scan_calibration`). None when its recording has none."""
+    from ohs.calib.selfcal import scan_calibration
+
+    f = it["mesh"].parent / "report.json"
+    try:
+        rep = json.loads(f.read_text(encoding="utf-8")) if f.is_file() else None
+    except (OSError, ValueError) as e:
+        log.warning("the report of scan %s cannot be read: %s", it["id"], e)
+        rep = None
+    return scan_calibration(rep, it["recording"])
+
+
 def _without_held_warnings(shared: dict, held: list[dict]) -> dict:
     """The merge's share check without the "share little" lines of the links the tags held (ENGINE_PLAN X19): such a
     line advises tags on the part, which held that link already (its sentence is in ``held_by_tags``). The measured
@@ -247,7 +261,7 @@ class AlignManager:
                 m = load_tag_map(res / "marker_map.json")
             elif (not it["entry"].get("merged_from") and (it["recording"] / "frames.csv").is_file()
                   and it["trajectory"].is_file()):
-                m = tag_map(it["recording"], it["trajectory"], params=MarkerParams(tag_mm=float(self.st.cfg.markers.tag_mm)),
+                m = tag_map(it["recording"], it["trajectory"], _made_with(it), params=MarkerParams(tag_mm=float(self.st.cfg.markers.tag_mm)),
                             max_frames=TAG_FRAMES)
             else:
                 return None
@@ -549,7 +563,8 @@ class AlignManager:
                     ctx.progress(0.05 + 0.85 * (k + 1) / max(n, 1), f"Merging: frame {k + 1} of {n}")
 
                 try:
-                    rep = merge_scans([ScanInput(it["recording"], it["trajectory"], T, it["name"], support=sup, warnings=note)
+                    rep = merge_scans([ScanInput(it["recording"], it["trajectory"], T, it["name"], calib=_made_with(it), support=sup,
+                                                  warnings=note)
                                        for it, T, sup, note in zip(items, poses, supports, notes)], out, params, progress)
                     if rep["mesh"]["empty"]:
                         raise ApiError(409, "The merged mesh came out empty.", "Check that the scans have a mesh, then align them again.")

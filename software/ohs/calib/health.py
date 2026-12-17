@@ -824,8 +824,9 @@ def report_status(report: dict) -> dict | None:
 
 
 def lines_of_report(report: dict) -> list[str]:
-    """The laser lines a processed scan should have: the calibration's planes when its lasers were on."""
-    if _at(report, ("params", "pipeline", "use_lasers")) is False:
+    """The laser lines a processed scan should have: the calibration's planes when its lasers were on. Empty when the
+    scan mended its calibration (:mod:`ohs.calib.selfcal`): how its lines lie says nothing about the stored sheets."""
+    if _at(report, ("params", "pipeline", "use_lasers")) is False or _at(report, ("self_calibration", "used")) is True:
         return []
     planes = _at(report, ("lasers", "planes"))
     return sorted(str(p) for p in planes) if isinstance(planes, list) else []

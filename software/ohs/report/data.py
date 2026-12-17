@@ -22,7 +22,8 @@ missing, None or empty is left out of the report, not shown empty.
                              # cleaning took: sentences) and "warnings" (each naming its scan)
      "calibration": {...},   # the calibration the scan was made with (UX_PLAN R6; ohs.server.report): "made_with"
                              # ("simulator" | "replay" | "scanner": its recording's own copy; "merge": a merged scan,
-                             # with "merged_from", the names, and nothing else), "missing" (true: the recording has
+                             # with "merged_from", the names, and nothing else), "corrected" (a sentence: the scan
+                             # corrected it from its own laser lines, FEATURE_PLAN X4s), "missing" (true: the recording has
                              # no calibration file), "parts" {"stereo" | "lasers" | "imu": {"when", "summary"}
                              # or None}, "modified", "baseline_mm", "lasers_missing" (only while it is Setup's
                              # scanner calibration still); and beside it "last_check" ({"when", "ok", "verdict"}:

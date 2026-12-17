@@ -1355,11 +1355,18 @@ def app_chain(rec: Path, proc: Path, spec: SceneSpec, params: dict, poses: dict 
     return json.loads((base / "report.json").read_text(encoding="utf-8")), info
 
 
+def _track_report(st: Path) -> dict:
+    f = st / "track" / "report.json"
+    return json.loads(f.read_text(encoding="utf-8")) if f.is_file() else {}
+
+
 def _app_fuse(rec: Path, out: Path, pp, poses: dict) -> None:
     from ohs.app.process import process_recording
 
     tmp = out.with_name(out.name + ".tmp")
     shutil.rmtree(tmp, ignore_errors=True)
+    # with a calibration the scan mended (process.self_calibrate), the one its camera path was tracked with
+    pp = dataclasses.replace(pp, self_calibration=_track_report(out.parent).get("self_calibration"))
     # Straighten's fuses keep no depth: the fine pass on thin walls (process.fine_walls) uses Follow the camera's
     process_recording(rec, tmp, params=dataclasses.replace(pp, fine_walls=False), poses=poses)
     shutil.rmtree(out, ignore_errors=True)
@@ -1368,14 +1375,14 @@ def _app_fuse(rec: Path, out: Path, pp, poses: dict) -> None:
 
 def _app_straighten(rec: Path, st: Path, pp, params: dict, info: dict) -> Path:
     """Straighten as ``ProcessManager._do_straighten`` runs it; returns the stage folder of the base mesh after it."""
-    from ohs.io.recording import RecordingReader
+    from ohs.calib.selfcal import scan_calibration
     from ohs.server import processing as SP
     from ohs.track.curve_ba import laser_curve_adjustment
     from ohs.track.posegraph import read_trajectory, straighten_trajectory
 
     t = time.perf_counter()
     traj = read_trajectory(st / "track" / "trajectory.csv")
-    calib = RecordingReader(rec).calibration()
+    calib = scan_calibration(_track_report(st), rec)
     s: dict[str, Any] = {"ran": True}
     info["straighten"] = s
     try:
@@ -1472,7 +1479,7 @@ def _app_spacetime(rec: Path, base: Path, st: Path, params: dict, info: dict) ->
     ``spacetime_changes``, ``write_spacetime_stage``). Returns the stage folder of the base mesh after it. Keeps
     ``stages/spacetime_moves.npz`` (each vertex's move and the patches' results) for a look."""
     from ohs.compute import get_device
-    from ohs.io.recording import RecordingReader
+    from ohs.calib.selfcal import scan_calibration
     from ohs.server import processing as SP
     from ohs.track.posegraph import read_trajectory
 
@@ -1484,7 +1491,7 @@ def _app_spacetime(rec: Path, base: Path, st: Path, params: dict, info: dict) ->
             r["why"] = "no graphics card: the mesh is left as it is"
             return base
         poses = {i: T for i, _, ok, T in read_trajectory(base / "trajectory.csv") if ok}
-        calib = RecordingReader(rec).calibration()
+        calib = scan_calibration(_track_report(st), rec)
         V2, F, S, L, rep = SP.spacetime_refine(rec, calib, base, poses, spacetime_params(params))
         pr = rep.pop("patch_results", None) or {}
         V0 = SP._read_stage_mesh(base / "mesh.ply")[0]

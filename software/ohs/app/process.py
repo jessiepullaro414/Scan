@@ -53,6 +53,15 @@ refined map; the fused model and laser cloud use the poses tracked online (refin
 improves the map itself; see VALIDATION.md).
 
 **Calibration health** (FEATURE_PLAN H1, ``ProcessParams.health``, on by default):
+**The scan mends its calibration** (``self_calibrate``, off by default here; Make mesh's setting ``[process]
+self_calibrate``): before the tracked pass the recording's laser lines say how far the calibration is off and correct
+it (:mod:`ohs.calib.selfcal`); the stored file stays. ``report["self_calibration"]`` says what was done, and when the
+correction is used it holds the whole mended ``calibration``: whatever works at this pass's poses must use that one
+(:func:`ohs.calib.selfcal.scan_calibration`), so a pass at given poses takes the block (``self_calibration``) and writes
+it on. ``report["calibration"]`` stays ``"recording"``. ``report["health"]`` is about the stored calibration (its
+``id``): its row error is measured with that one, so a calibration that is off still says so; its laser parts are those of
+the pass, so with the mended one, and do not judge the stored lasers (:func:`ohs.calib.health.lines_of_report`).
+
 ``report["health"]`` is what the scan saw of its calibration (:mod:`ohs.calib.scan_health`): the
 calibration's id and time, the temperatures, the row error on every ``row_error_every``-th processed
 frame, the laser lines against the stereo depth (before the depth check drops any) and against the
@@ -199,6 +208,11 @@ class ProcessParams:
     # folder of the run's own (Make mesh: one per job, removed at its end) where each tracked frame's depth is kept for
     # the later passes of the same run, which read it instead of matching again. None: off
     depth_cache_dir: str | None = None
+    # the scan mends its calibration from its laser lines before it is tracked (module docstring, "The scan mends its
+    # calibration"; FEATURE_PLAN X4s). Not with given poses, nor for positioning on targets
+    self_calibrate: bool = False
+    # for a pass at given poses: ``report["self_calibration"]`` of the pass the poses come from
+    self_calibration: dict | None = None
 
 
 # --------------------------------------------------------------------------- depth kept between passes
@@ -779,6 +793,39 @@ def _save_lines(out: Path, cloud: Any, lp: Path, files: dict, keep: Any = None, 
              1000.0 * (time.perf_counter() - t0))
 
 
+def _mend_calibration(reader: RecordingReader, calib: ScannerCalibration,
+                      prepare: Callable[[float, str], None] | None) -> tuple[ScannerCalibration, dict]:
+    """``(calibration of the pass, report["self_calibration"])``. A failure of the check costs the scan nothing (it is
+    made with the stored calibration); what ``prepare`` raises (a cancelled job) comes out."""
+    from ohs.calib.selfcal import self_calibrate  # noqa: PLC0415
+
+    stopped: list[BaseException] = []
+
+    def tell(share: float, text: str) -> None:
+        try:
+            if prepare is not None:
+                prepare(share, text)
+        except BaseException as e:
+            stopped.append(e)
+            raise
+
+    t0 = time.perf_counter()
+    try:
+        out, block = self_calibrate(reader, calib, progress=tell)
+        if block["used"]:
+            block["calibration"] = out.to_dict()
+            out = ScannerCalibration.from_dict(block["calibration"])  # to the last digit what the later passes read
+    except Exception as e:  # noqa: BLE001 - see above
+        if stopped:
+            raise
+        log.warning("the calibration could not be checked against the laser lines: %s", e, exc_info=True)
+        out, block = calib, {"used": False, "reason": f"the check failed ({type(e).__name__}: {e})"}
+    block["seconds"] = round(time.perf_counter() - t0, 1)
+    if not block["used"]:
+        log.info("the calibration is used as stored: %s", block["reason"])
+    return out, block
+
+
 def process_recording(
     rec_path: str | Path,
     out_dir: str | Path,
@@ -786,6 +833,7 @@ def process_recording(
     params: ProcessParams | None = None,
     progress: Callable[[int, int, FrameResult], None] | None = None,
     poses: dict[int, np.ndarray] | None = None,
+    prepare: Callable[[float, str], None] | None = None,
 ) -> dict:
     """Process a recording and write the results to ``out_dir``.
 
@@ -793,7 +841,8 @@ def process_recording(
     available or the calibration's image size does not match the recording. ``progress(k, n,
     result)`` is called after each of the ``n`` processed frames (``k`` counts from 0). With
     ``poses`` (frame index -> 4x4 ``T_wc``) nothing is tracked: the frames with a pose are fused
-    at it (see the module docstring); ``ValueError`` if no selected frame has one. Returns the
+    at it (see the module docstring); ``ValueError`` if no selected frame has one. ``prepare(share, text)`` is
+    called while the calibration is checked before the first frame (``ProcessParams.self_calibrate``). Returns the
     report dict (also written as ``report.json``).
     """
     wall0 = time.perf_counter()
@@ -842,6 +891,12 @@ def process_recording(
             f"the calibration is for {calib.stereo.image_size[0]}x{calib.stereo.image_size[1]} images but the recording "
             f"has {size[0]}x{size[1]}: use the calibration of this camera mode"
         )
+    stored_calib, mending = calib, None
+    if poses is not None and (p.self_calibration or {}).get("used"):
+        mending = p.self_calibration
+        calib = ScannerCalibration.from_dict(mending["calibration"])
+    elif poses is None and not dots and p.self_calibrate:
+        calib, mending = _mend_calibration(reader, calib, prepare)
     # positioning on targets reads them in laser frames: refused before anything is written
     if dots and not (reader.has_kinds and np.any(reader.kinds() != "both")):
         raise ValueError(f"{rec_path}: {dot_pass.NEEDS_IN_TURN}")
@@ -873,7 +928,8 @@ def process_recording(
             keep_depth = {"kept": False, "why": "no_graphics_card"}
             log.info("fine mesh detail on thin walls needs a graphics card: no depth is kept, the mesh stays at its "
                      "mesh detail")
-    health = ScanHealth(pipe, int(p.row_error_every)) if p.health else None
+    health = (ScanHealth(pipe, int(p.row_error_every), stored=None if calib is stored_calib else stored_calib)
+              if p.health else None)
     imu = reader.imu_arrays()
     order = np.argsort(imu["t_host"], kind="stable")
     imu_t, imu_g = imu["t_host"][order], imu["gyro"][order]
@@ -1072,7 +1128,7 @@ def process_recording(
             if pool_of is not None and full_at is None and pipe.markerless.pool_full:
                 full_at = int(res.index)
             if health is not None:
-                health.frame(k, res)
+                health.frame(k, res, raw=(frame.left, frame.right))
             traj_rows.append((res.index, res.t, bool(res.track.ok), res.track.T_wc))
             if res.track.ok and res.track.info.get("source") == "features":
                 feat_rows.append((res.index, res.t, float(res.track.info.get("features_quality", 0.0))))
@@ -1143,6 +1199,8 @@ def process_recording(
             "imu": {"samples": int(len(imu_t)), "gyro_prior": pipe.gyro_enabled, "frames_with_prior": n_prior},
             "timings_ms": {key: _stats(v) for key, v in timings.items()},
         }
+        if mending is not None:
+            report["self_calibration"] = mending
         if turn_block is not None:
             report["frames_in_turn"] = turn_block
         if poses is not None:
@@ -1261,7 +1319,7 @@ def process_recording(
                          name, int(why.get("n_partner_points_dropped", 0)), int(why.get("n_own_points_dropped", 0)))
         if health is not None:
             try:
-                report["health"] = health.block(calib=calib, calib_source=calib_source, meta=reader.meta, rows=rows,
+                report["health"] = health.block(calib=stored_calib, calib_source=calib_source, meta=reader.meta, rows=rows,
                                                 V=V, F=F, N=N, laser_pts=laser_pts, laser_voxel_mm=float(p.laser_voxel_mm))
             except Exception as exc:  # noqa: BLE001 - a measurement must not cost the scan
                 log.warning("the calibration health block failed: %s", exc, exc_info=True)

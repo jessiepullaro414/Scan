@@ -224,6 +224,8 @@ class ProcessConfig:
     stress_check: bool = False
     # FEATURE_PLAN X4q-6: a Make mesh keeps each frame's depth on disk for its later passes (ohs.app.process.DepthCache)
     keep_depth: bool = True
+    # FEATURE_PLAN X4s: a scan corrects its calibration from its own laser lines before its mesh is made (ohs.calib.selfcal)
+    self_calibrate: bool = False
 
 
 @dataclass
@@ -819,6 +821,13 @@ _KEY_DOCS = {
         "folder's .depth_cache.* folder) so that the later steps read it instead of measuring it again:\n"
         "the same mesh, sooner with a graphics card. It is removed when the mesh is done, cancelled or\n"
         "failed. false: every step measures the depth again, as before, and no disk space is used."
+    ),
+    "process.self_calibrate": (
+        "Before a mesh is made, the scan's own laser lines check the calibration: both cameras see each\n"
+        "line, so the lines show how far the cameras' angle and the lasers have moved since the last\n"
+        "calibration. The correction is small, is used only when it clearly fits better on parts of the\n"
+        "scan it was not worked out from, and never changes the stored calibration. It takes 20 to 60\n"
+        "seconds; not at Preview quality. false: the stored calibration is always used as it is."
     ),
     "process.align_hold_tags": (
         "Aligning two scans that share little of the part (under 70 %) from the AprilTags both saw keeps\n"

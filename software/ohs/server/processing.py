@@ -681,6 +681,12 @@ def _carry_path_check(report: dict, track_rep: dict | None) -> None:
     report["warnings"] = carried + own
 
 
+def _mended(rep: dict | None) -> dict | None:
+    """The ``self_calibration`` block of a report whose scan mended its calibration (FEATURE_PLAN X4s), else None."""
+    block = rep.get("self_calibration") if isinstance(rep, dict) else None
+    return block if isinstance(block, dict) and block.get("used") else None
+
+
 def _own_warnings(report: dict | None) -> list[str]:
     """A fuse's own warnings (a full pool, a matcher that fell back), in the app's words, for its stage's entry
     (``stages.<name>.warnings``, ENGINE_PLAN R2-5): its report's ``warnings`` as ``process_recording`` returned them,
@@ -2443,8 +2449,11 @@ class ProcessManager:
         n, t = fr.get("processed"), fr.get("tracked")
         q = QUALITY_NAMES.get(quality_or_none(quality) or "", "")
         if isinstance(n, int) and isinstance(t, int) and n:
-            s = f"Tracked {t:,} of {n:,} frames ({100 * t / n:.0f} %)"
-            return s + (f" at {q}" if q else "")
+            from ohs.calib.selfcal import mended_words
+
+            s = f"Tracked {t:,} of {n:,} frames ({100 * t / n:.0f} %)" + (f" at {q}" if q else "")
+            words = mended_words(report)
+            return f"{s}. {words}" if words else s
         return "Tracked" + (f" at {q}" if q else "")
 
     def _stage_start(self, sp: ScanProcess, name: str, job_id: str) -> dict:
@@ -2511,6 +2520,18 @@ class ProcessManager:
             return
         safe_call("updating the scan", lambda: self.st.projects.update_scan(sp.pid, sp.sid, **fields))
 
+    @staticmethod
+    def _tracked_report(sp: ScanProcess) -> dict | None:
+        """The report of the pass the scan's camera path comes from: the track stage's, or the result's when that
+        stage's files were removed to free space (it carries the same calibration)."""
+        return _read_json(sp.dir / "track" / "report.json") or _read_json(sp.result_dir / "report.json")
+
+    def _calibration_of(self, sp: ScanProcess) -> Any:
+        """The calibration the scan's camera path was tracked with: mended by the scan, or the recording's."""
+        from ohs.calib.selfcal import scan_calibration
+
+        return scan_calibration(self._tracked_report(sp), sp.recording_dir)
+
     def _fuse_into(self, ctx: Any, sp: ScanProcess, name: str, prog: _Prog, *, quality: str, voxel_mm: float | None,
                    poses: dict[int, np.ndarray] | None, keep_depth: bool = False, commit: bool = False,
                    into: str | None = None, st_rep: dict | None = None) -> dict:
@@ -2533,6 +2554,11 @@ class ProcessManager:
         # the passes at given poses use the folder only if it did
         if dc is not None and (poses is None or dc["usable"]):
             params = dataclasses.replace(params, depth_cache_dir=str(dc["dir"]))
+        if poses is None:  # X4s: the tracked pass mends the calibration, the later ones use what it used
+            params = dataclasses.replace(params, self_calibrate=quality != "preview" and bool(
+                getattr(self.st.cfg.process, "self_calibrate", False)))
+        else:
+            params = dataclasses.replace(params, self_calibration=_mended(self._tracked_report(sp)))
         tmp = sp.dir / f"{name}.tmp-{ctx.job.id}"
         _rmtree(tmp)
         # no device name in what the user reads (UX_PLAN R12): Settings' About names the graphics card
@@ -2554,10 +2580,16 @@ class ProcessManager:
                 prog(1.0, f"{verb}: all {n:,} frames done, making the mesh", force=True)
                 return
             lost = "" if res.track.ok else " (tracking lost)"
-            prog((k + 1) / max(n, 1), f"{verb}: frame {k + 1:,} of {n:,}{lost}")
+            prog(lead + (1.0 - lead) * (k + 1) / max(n, 1), f"{verb}: frame {k + 1:,} of {n:,}{lost}")
+
+        lead = 0.08 if params.self_calibrate else 0.0  # the check's part of the pass's percentage
+
+        def prepare(share: float, text: str) -> None:
+            ctx.check()
+            prog(lead * share, f"{verb}: {text} ({100 * share:.0f} %)")
 
         try:
-            report = process_recording(rec, tmp, params=params, progress=progress, poses=poses)
+            report = process_recording(rec, tmp, params=params, progress=progress, poses=poses, prepare=prepare)
             if dc is not None and poses is None:
                 dc["usable"] = (report.get("depth_cache") or {}).get("on") is True
                 if not dc["usable"]:  # nothing for a later pass: no folder left beside the job
@@ -2643,9 +2675,7 @@ class ProcessManager:
                 self._stage_end(sp, "straighten", state="skipped", summary=msg, loops=None, correction_mm=None,
                                 correction_deg=None, tags=None)
                 return msg
-            from ohs.io.recording import RecordingReader
-
-            calib = RecordingReader(sp.recording_dir).calibration()
+            calib = self._calibration_of(sp)
             try:
                 sparams = StraightenParams(tags=bool(getattr(self.st.cfg.process, "straighten_tags",
                                                              StraightenParams.tags)))  # ENGINE_PLAN X8 step 2
@@ -2893,7 +2923,6 @@ class ProcessManager:
         recording's frames (:func:`spacetime_refine`; ``params``: its ``SpacetimeParams``, the
         defaults when None). Returns the summary; ``skipped`` (base and edits unchanged) when too few
         patches hold dot texture in enough frames."""
-        from ohs.io.recording import RecordingReader
         from ohs.track.spacetime import GPU_RESET_HINT, GPU_RESET_TEXT, GpuResetError, SpacetimeParams
 
         before = self._stage_start(sp, "spacetime", ctx.job.id)
@@ -2909,7 +2938,7 @@ class ProcessManager:
                 quality = sp.state["stages"]["track"].get("quality")
             src_dir = sp.dir / str(src)
             poses = self._current_poses(sp)
-            calib = RecordingReader(sp.recording_dir).calibration()
+            calib = self._calibration_of(sp)
             if calib is None or not poses:
                 raise ApiError(409, "This scan has no calibration or no tracked frames.", "Run “Follow the camera” again.")
             try:
@@ -3718,13 +3747,12 @@ class ProcessManager:
         """What a reading from the scan's camera frames needs (the wall's, the hole's): ``({calib, depth_range,
         trajectory}, None)``, or ``(None, why)``: the recording's calibration, the depth range in the report and the
         base stage's camera path."""
-        from ohs.types import ScannerCalibration
+        from ohs.calib.selfcal import scan_calibration
 
         if rep.get("calibration") not in (None, "recording"):
             return None, "Not offered: the scan was made with another calibration than its recording's."
-        cal_path = sp.recording_dir / "calibration.json"
         try:
-            cal = ScannerCalibration.load(cal_path) if cal_path.is_file() else None
+            cal = scan_calibration(rep, sp.recording_dir)
         except (OSError, ValueError, KeyError, TypeError):
             cal = None
         if cal is None or not (sp.recording_dir / "frames").is_dir():
@@ -3802,11 +3830,12 @@ class ProcessManager:
                 if ok and np.all(np.isfinite(np.asarray(T, dtype=np.float64)))}
 
     def _frames_provider(self, sp: ScanProcess, inputs: dict) -> Any:
-        """The recording's :class:`~ohs.measure.frame_depth.FrameDepth`, one kept (the last recording read). Call
-        with ``_wall_lock`` held: the matcher is shared."""
+        """The recording's :class:`~ohs.measure.frame_depth.FrameDepth`, one kept (the last recording read, with the
+        calibration its scan was made with: another Make mesh can mend it differently). Call with ``_wall_lock`` held: the matcher is shared."""
+        from ohs.calib.health import calibration_key
         from ohs.measure.frame_depth import FrameDepth
 
-        key = (str(sp.recording_dir), inputs["depth_range"])
+        key = (str(sp.recording_dir), inputs["depth_range"], calibration_key(inputs["calib"]))
         if self._frame_depth is None or self._frame_depth[0] != key:
             self._frame_depth = (key, FrameDepth(sp.recording_dir, inputs["calib"], inputs["depth_range"]))
         return self._frame_depth[1]
@@ -4101,8 +4130,8 @@ class ProcessManager:
         report. A merge: each scan it was made from, by the merged scan's report (its ``T``) and that
         scan's own files; when one of them is missing or has changed since the merge, none is used
         (part of the camera path would make the rest look steep or far)."""
+        from ohs.calib.selfcal import scan_calibration
         from ohs.mesh.check import ScanViews
-        from ohs.types import ScannerCalibration
 
         entry = self.st.projects.scan_entry(sp.pid, sp.sid)
         rep = _read_json(sp.result_dir / "report.json") or {}
@@ -4117,11 +4146,11 @@ class ProcessManager:
                 return float(lo), float(hi)
             return None
 
-        def calibration(path: Path) -> Any:
+        def calibration(recording: Path, report: dict | None) -> Any:
             try:
-                return ScannerCalibration.load(path) if path.is_file() else None
+                return scan_calibration(report, recording)
             except (OSError, ValueError, KeyError, TypeError) as e:
-                log.warning("calibration %s unreadable: %s", path, e)
+                log.warning("calibration of %s unreadable: %s", recording, e)
                 return None
 
         def frames(rows: list) -> int:
@@ -4146,9 +4175,10 @@ class ProcessManager:
                 traj = sd / "result" / "trajectory.csv"
                 if not traj.is_file():
                     return none(f"the camera path of \"{name}\", one of the scans it was made from, is not here")
-                cal = calibration(sd / "recording" / "calibration.json")
+                made = _read_json(sd / "result" / "report.json")
+                cal = calibration(sd / "recording", made)
                 if cal is None and inp.get("recording"):
-                    cal = calibration(Path(str(inp["recording"])) / "calibration.json")
+                    cal = calibration(Path(str(inp["recording"])), made)
                 if cal is None:
                     return none(f"the calibration of \"{name}\" went with its recording")
                 rng = depth_range(_read_json(sd / "result" / "report.json") or {})
@@ -4169,7 +4199,7 @@ class ProcessManager:
             return views, {"available": True, "why": None, "scans": scans}
         if rep.get("calibration") not in (None, "recording"):
             return none("the scan was made with another calibration than its recording's")
-        cal = calibration(sp.recording_dir / "calibration.json")
+        cal = calibration(sp.recording_dir, rep)
         if cal is None:
             return none("the scanner's calibration is not here (it goes with the recording, which was removed)")
         rng = depth_range(rep)

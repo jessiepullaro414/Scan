@@ -242,6 +242,7 @@ def _process_stub(calls: list) -> types.ModuleType:
         frame_motion_deg: float = 0.0
         frame_max_gap: int = 4
         max_frame_rate: float = 0.0
+        self_calibrate: bool = False
 
     def process_recording(rec_path, out_dir, calib=None, params=None, progress=None):
         calls.append({"rec": Path(rec_path), "out": Path(out_dir), "calib": calib, "params": params})

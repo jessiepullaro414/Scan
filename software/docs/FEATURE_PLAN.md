@@ -1756,6 +1756,7 @@ The owner, 2026-12-15, with pictures of the mesh of their scan: "with the 1mm la
 - **X4r-5 (S, a measurement first):** the fractions of a pixel of the graphics-card matcher; mend the sub-pixel step only if it shows the processor path's unevenness.
 - **X4r-6 (M, after 1 to 4):** the laser points shape the surface where they are dense (finer than the 5 mm smoothing). Today it would make the surface worse (0.63 against 0.43 mm).
 - **X4r-7 (S):** the "sigma" and "looks" shown without dots are honest for a scan without dots.
+- **X4s (2026-12-16), a scan mends its own calibration:** the angle between the cameras changes while the scanner is in use, so no calibration step can be right for every scan. Before the camera is followed, the scan's laser lines correct the camera angle and the laser sheets, only when that fits clearly better on parts of the scan kept aside (`ohs.calib.selfcal`, `[process] self_calibrate`; `VALIDATION.md`, "A scan mends its own calibration"). Better on the three real scans (lines miss 1.16 -> 1.01, 1.50 -> 0.98 and 1.86 -> 0.77 mm), nothing changed on the 39 scorecard recordings. Next, if wanted: follow the angle during a long scan; let the Lasers step calibrate the same way.
 
 ### [x] X5. A stress check, and lighter parts for 3D printing (L)
 *Asked for 2026-12-12, after a look at IMPLICIT (implicit.build: "lighter parts with lattices", in the browser).

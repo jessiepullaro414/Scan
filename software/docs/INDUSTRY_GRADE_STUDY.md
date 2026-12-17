@@ -155,9 +155,10 @@ brightness, not height.
 | Machined marks | 0.40 | 0.20 | **0.05** |
 | Glinting metal | 0.64 | 0.25 | **0.11** |
 
-- **It may explain the 0.8 mm crossing error.** On simulated glinting metal a single line centre scatters by 0.64
-  to 0.72 mm. That is close to the size seen on the real scanner. It would also explain why a line held still looks
-  perfect: the same glint gives the same error every time. The similar size is a hint, not proof.
+- **It does not explain the 0.8 mm crossing error** (tested on the recorded scans, 2026-12-16). Glints are not what
+  makes the lines miss each other there. The calibration is: the angle between the cameras changes while the scanner
+  is in use, and the laser sheets in the scans differ from the stored ones (`VALIDATION.md`, "A scan mends its own
+  calibration"). The method still lowers the scatter in the simulator, but it waits until that error is gone.
 - It still won when the fit assumed a line width 20 to 25 % wrong.
 - Twenty-five pictures per patch is about 3 to 6 passes at the hand speeds recorded so far.
 
@@ -200,14 +201,14 @@ share errors. It has to be checked against real reference parts before anyone se
 
 | Step | Work | Continue only if |
 |---|---|---|
-| 1 | **Find out if method 3 is right**, using the recorded scans | the 0.8 mm crossing error at least halves |
+| 1 | **Find out if method 3 is right**, using the recorded scans. *Done 2026-12-16: it is not the cause of that error; the calibration is* | the 0.8 mm crossing error at least halves (it did not) |
 | 2 | Fit the mesh to the raw points, on the simulator's 3D scenes and then a recorded scan | wall and hole errors at least halve, and no thin part is lost |
-| 3 | Self-calibration with caliper readings, on a textured sheet | a real 1 m length is within 0.05 % |
-| 4 | All-pixel laser fit in the engine (if step 1 passed) | better on every scorecard scene |
+| 3 | Self-calibration with caliper readings, on a textured sheet. *A first part, from the scan's own laser lines, is built (FEATURE_PLAN X4s)* | a real 1 m length is within 0.05 % |
+| 4 | All-pixel laser fit in the engine (step 1 did not pass: later, if at all) | better on every scorecard scene |
 | 5 | The error map and tested ± | the ± holds 95 times out of 100 on real parts |
 | 6 | **Publish the proof:** granite plate, gauge blocks, ring gauge, 1 m bar, with all raw data | – |
 
-Step 1 comes first because it is small, needs no new hardware and tests the main open question. Step 6 is what would
+Step 1 came first because it was small, needed no new hardware and tested the main open question. Step 6 is what would
 make this a real option in the market: buyers have claims from everyone and measurements from almost no one.
 
 **What software cannot fix:**
