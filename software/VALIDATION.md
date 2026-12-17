@@ -11046,6 +11046,12 @@ does not have it and cleans as it did.
 Of the seven, two are the speckled bracket's own surface (4.2 and 4.3 cm2) and five are table. The other 65 meshes do not
 change.
 
+The same meshes judged with and without the rule (the scorecard's judge): on the speckled bracket the share of the part
+covered within 1 mm rises from 66.1 to 74.6 % (true poses) and from 67.0 to 75.6 % (tracked), the part's median error
+falls from 0.080 to 0.076 and from 0.119 to 0.114 mm, and the shaft can be measured, which it could not before (0.27 mm
+small on the diameter at true poses, 0.07 mm large tracked). On the five table meshes the part's numbers stay, but for
+one: the 95 % error of holes-low-s0 goes from 1.648 to 1.654 mm. The table's own median rises by 0.009 mm at most.
+
 **On real scans** (no true shape is known there; this only says that the lines and the mesh agree):
 
 | scan | removed before | kept now (5 mm or more) |
