@@ -74,7 +74,7 @@ Make mesh runs the **Default** recipe at the quality you chose. In order:
 1. **Follow the camera**: follows the scanner through the recording and builds a first mesh from the depth, at the preset's mesh detail.
 2. **Straighten**: finds where the scan came back to a place it had seen and closes those loops, then lines the scan up where the laser lines of different frames cross.
 3. **Refine with lasers**: pulls the surface onto the laser lines where it differs from them and the lines agree with each other.
-4. The Default recipe's edits: it removes loose bits smaller than 5 mm or under 1 % of the mesh, and closes pin holes up to 5 mm around. There is no smoothing and no simplification, so measurements stay true to the scan.
+4. The Default recipe's edits: it removes loose bits smaller than 5 mm or under 1 % of the mesh, but keeps a loose bit that the laser lines measured (unless it is smaller than 5 mm), and closes pin holes up to 5 mm around. There is no smoothing and no simplification, so measurements stay true to the scan.
 
 When the scan carries a preset that names another recipe (**Recipe after meshing**), Make mesh runs that recipe instead of Default.
 

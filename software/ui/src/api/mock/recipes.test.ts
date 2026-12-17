@@ -45,6 +45,7 @@ for (const e of engine) {
       check(want === undefined ? p[key] === undefined : p[key] === want, `${e.id}, ${o.op}: ${key} ${want}`);
     }
     check(!!p.keep_largest_only === /"keep_largest_only": True/.test(o.params), `${e.id}, ${o.op}: largest piece only as the engine`);
+    check(!!p.keep_measured === /"keep_measured": True/.test(o.params), `${e.id}, ${o.op}: keeps what the lasers measured as the engine`);
   });
 }
 

@@ -11023,6 +11023,55 @@ no true shape of these three parts to compare with: the numbers say how well the
 serves a whole scan, though the angle also changes during it: scan10, the longest, gains least, and following the angle
 every 4 to 10 s closes its lines further (0.39 to 0.26 pixels). Not built.
 
+## Remove loose bits keeps what the lasers measured (ENGINE_PLAN X24, 2026-12-17)
+
+**What was lost.** Every built-in recipe starts with Remove loose bits "smaller than 5 mm or under 1 % of the mesh". The
+share takes a loose piece however large. On four meshes of the real scanner (two recordings) it took 164 to 306 cm2
+a scan, of which the laser lines had touched 51 to 136 cm2. The owner asked for the measured ones to stay (2026-12-16).
+
+**The rule.** Each laser point (`laser_points.ply`, 0.2 mm voxels) goes to the piece its nearest point of the mesh is on.
+A piece under 1 % stays when at least 20 points lie within 1 mm of it and they are at least half of those within 5 mm
+(`ohs.mesh.clean.measured_pieces`). The second half matters: pieces the lines passed near but do not agree with are
+ghosts. The 5 mm rule is unchanged. `keep_measured` is on in the four built-in recipes; a recipe a person saved before
+does not have it and cleans as it did.
+
+**Against the known shapes** (the 72 meshes of the scorecard's core recordings, graphics card, true and tracked poses;
+28,129 removed pieces, 511 cm2):
+
+| | pieces of 5 mm or more | area | wrong by more than 1 mm |
+|---|---|---|---|
+| touched by any laser point | 10 | 48.3 cm2 | one, 0.57 cm2, 8 mm off (10 points, 42 % agree) |
+| **kept by the rule** | **7** | **47.4 cm2** | **none: 0.05 to 0.14 mm off** |
+
+Of the seven, two are the speckled bracket's own surface (4.2 and 4.3 cm2) and five are table. The other 65 meshes do not
+change.
+
+**On real scans** (no true shape is known there; this only says that the lines and the mesh agree):
+
+| scan | removed before | kept now (5 mm or more) |
+|---|---|---|
+| scan 10 | 306 cm2 | 25 pieces, 76.4 cm2 |
+| scan 14 (the recording 16:11) | 287 cm2 | 10 pieces, 2.4 cm2 |
+| the same recording, two other runs | 302 and 164 cm2 | 2 pieces, 3.4 cm2; 1 piece, 2.2 cm2 |
+
+On these scans a piece that fails has typically 10 to 45 % of the points near it on it; the surface that is kept anyway
+has 63 to 75 % (99 % in the simulator).
+
+**Cost:** 1 to 2.3 s a scan (1.0 to 1.9 million points). A replay (undo, redo, a rebuilt step) uses the faces saved with the
+edit, so it is the same mesh bit for bit.
+
+**Found on the way:** a new base without laser points left the old base's `laser_points.ply` in place, so the edit and the
+laser map could have read another mesh's points. It is removed now.
+
+**Tests:** `tests/test_keep_measured_pieces.py` (16), and 201 more in the files round it; 8 of 9 deliberate faults were
+caught (the ninth gives the same result). The page: 103.
+
+**Not mended:** real surface no laser line crossed still goes (on the dark brackets 4.5 to 6.4 cm2 a scan). Measured, not
+built: counting, in the kept depth maps, the pictures that show a piece at its place against those that see through it.
+Over the same 72 meshes "seen once or more per point, seen through in under a tenth, 50 mm2 or more" keeps 30.1 of the
+33.5 cm2 of real part surface, where the laser rule keeps 8.5, and nothing wrong by more than 1 mm. The limits were
+chosen on these same meshes, so it needs scans it has not seen before it can be used.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

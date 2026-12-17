@@ -214,7 +214,7 @@ def process_params_for(setting: str, value: Any, image_width: int = 1280, start:
 
 
 # --------------------------------------------------------------------------- the recipes
-FLOATERS = {"op": "remove_floaters", "params": {"min_size_mm": 5.0, "min_fraction": 0.01}}
+FLOATERS = {"op": "remove_floaters", "params": {"min_size_mm": 5.0, "min_fraction": 0.01, "keep_measured": True}}
 
 
 def _fill(mm: float) -> list[dict]:
@@ -246,9 +246,12 @@ RECIPES: dict[str, list[dict]] = {
 }
 
 
-def apply_ops(V: np.ndarray, F: np.ndarray, S: np.ndarray | None, ops: list[dict]):
+def apply_ops(V: np.ndarray, F: np.ndarray, S: np.ndarray | None, ops: list[dict],
+              laser_points: np.ndarray | None = None):
     """Run a recipe's ops as the app does (``ProcessManager._apply``): ``(V, F, S, filled, n_after_floaters)``;
-    ``S`` and the filled flags follow the mesh (``ohs.mesh.carry_sigma`` / ``carry_filled``)."""
+    ``S`` and the filled flags follow the mesh (``ohs.mesh.carry_sigma`` / ``carry_filled``). ``laser_points``: the
+    scan's laser points (``laser_points.ply`` beside the mesh, :func:`ohs.mesh.clean.read_laser_points`), which
+    "Remove loose bits" with ``keep_measured`` keeps the measured pieces by, as the app does; None: as without."""
     from ohs import mesh as M
 
     Fl = None
@@ -257,7 +260,9 @@ def apply_ops(V: np.ndarray, F: np.ndarray, S: np.ndarray | None, ops: list[dict
         op, p = o["op"], o["params"]
         by = None
         if op == "remove_floaters":
-            V2, F2, by = M.remove_floaters(V, F, **p, return_kept=True)
+            lim = {k: v for k, v in p.items() if k != "keep_measured"}
+            pts = laser_points if p.get("keep_measured") else None
+            V2, F2, by = M.remove_floaters(V, F, **lim, return_kept=True, measured_points=pts)
             n_common = len(V2)
         elif op == "fill_holes":
             V2, F2 = M.fill_holes(V, F, p["max_hole_mm"])

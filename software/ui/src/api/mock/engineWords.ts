@@ -36,7 +36,9 @@ export function editLabel(op: MeshOp, p: Record<string, unknown>, faces?: number
       if (num(q.min_size_mm) !== undefined) parts.push(`smaller than ${g(num(q.min_size_mm)!)} mm`);
       if (num(q.min_triangles) !== undefined) parts.push(`under ${int(num(q.min_triangles)!)} triangles`);
       if (num(q.min_fraction) !== undefined) parts.push(`under ${g(100 * num(q.min_fraction)!)} % of the mesh`);
-      return `Remove loose bits ${parts.join(" or ")}`;
+      // X24: it spares pieces the share rule only, so the label says it only when that rule is in force
+      const measured = p.keep_measured === true && num(q.min_fraction) !== undefined ? ", but not what the lasers measured" : "";
+      return `Remove loose bits ${parts.join(" or ")}${measured}`;
     }
     case "fill_holes": {
       const m = num(p.max_hole_mm) ?? 10;
@@ -91,6 +93,19 @@ export function floatersSummary(r: { pieces: number; triangles: number; largest_
           ? ` but under ${g(100 * num(q.min_fraction)!)} % of the mesh`
           : "";
   return `Removed ${int(n)} loose bit${n !== 1 ? "s" : ""}, ${n !== 1 ? "the largest " : ""}${size}${rule} (${int(r.triangles)} triangles)`;
+}
+
+/** "43 cm²", "2.4 cm²", "35 mm²" (`_area_words`). */
+function areaWords(mm2: number): string {
+  const cm2 = mm2 / 100;
+  return cm2 >= 10 ? `${cm2.toFixed(0)} cm²` : cm2 >= 1 ? `${cm2.toFixed(1)} cm²` : `${mm2.toFixed(0)} mm²`;
+}
+
+/** What the summary adds when Remove loose bits kept pieces the laser lines measured (`_summary`, X24): after the
+ * sentence of what it removed, "; kept 7 loose bits under 1 % of the mesh that the laser lines measured (43 cm²)". */
+export function keptMeasuredWords(k: { pieces: number; area_mm2: number }, p: Record<string, unknown>): string {
+  const fr = num(limits(p).min_fraction) ?? 0.01;
+  return `; kept ${int(k.pieces)} loose bit${k.pieces !== 1 ? "s" : ""} under ${g(100 * fr)} % of the mesh that the laser lines measured (${areaWords(k.area_mm2)})`;
 }
 
 /** A tracking pass's progress line (`_fuse_into`). */

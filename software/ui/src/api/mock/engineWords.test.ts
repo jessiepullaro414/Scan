@@ -3,7 +3,7 @@
  * real engine: the server's side"), `npm test`: the edit labels, the summary of Remove loose bits with the rule that
  * took its largest piece, and the progress lines, as `ohs/server/processing.py` writes them.
  */
-import { FAILURE_TEXT, editLabel, floatersRule, floatersSummary, printCheckVerdict, trackProgress } from "./engineWords.ts";
+import { FAILURE_TEXT, editLabel, floatersRule, floatersSummary, keptMeasuredWords, printCheckVerdict, trackProgress } from "./engineWords.ts";
 
 let checks = 0;
 function check(ok: boolean, what: string): void {
@@ -14,6 +14,18 @@ function check(ok: boolean, what: string): void {
 // labels (APP_API.md "Edits", "Labels")
 check(editLabel("remove_floaters", { min_size_mm: 5, min_fraction: 0.01 }) === "Remove loose bits smaller than 5 mm or under 1 % of the mesh", editLabel("remove_floaters", { min_size_mm: 5, min_fraction: 0.01 }));
 check(editLabel("remove_floaters", { min_triangles: 1200 }) === "Remove loose bits under 1,200 triangles", "by triangles");
+check(
+  editLabel("remove_floaters", { min_size_mm: 5, min_fraction: 0.01, keep_measured: true }) ===
+    "Remove loose bits smaller than 5 mm or under 1 % of the mesh, but not what the lasers measured",
+  "keeps what the lasers measured (X24)",
+);
+check(editLabel("remove_floaters", { min_size_mm: 5, keep_measured: true }) === "Remove loose bits smaller than 5 mm", "no share rule, nothing to spare");
+check(
+  keptMeasuredWords({ pieces: 7, area_mm2: 4321 }, { min_size_mm: 5, min_fraction: 0.01, keep_measured: true }) ===
+    "; kept 7 loose bits under 1 % of the mesh that the laser lines measured (43 cm²)",
+  "kept measured, several",
+);
+check(keptMeasuredWords({ pieces: 1, area_mm2: 240 }, { min_size_mm: 5, min_fraction: 0.01 }) === "; kept 1 loose bit under 1 % of the mesh that the laser lines measured (2.4 cm²)", "kept measured, one");
 check(editLabel("remove_floaters", { keep_largest_only: true }) === "Keep the largest piece only", "the largest only");
 check(editLabel("smooth", { method: "bilateral", strength: 0.5, keep_edges: true, away_from_edges: true }) === "Smooth 50 % (keeping the shape, sharp edges kept, off edges)", editLabel("smooth", { method: "bilateral", strength: 0.5, keep_edges: true, away_from_edges: true }));
 check(editLabel("smooth", { method: "taubin", strength: 0.25, keep_edges: false }) === "Smooth 25 % (evenly)", "Taubin: evenly");

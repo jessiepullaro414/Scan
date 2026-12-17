@@ -1667,7 +1667,10 @@ def judge(spec: SceneSpec, rec: Path, proc: Path, report: dict, models: Path | N
         return {"metrics": M, "info": info}
     c = canonical(np.asarray(V, np.float64), np.asarray(F, np.int64))
     V, F, S = c.V, c.F, c.vertex_values(S)
-    V2, F2, S2, Fl2, _ = ps.apply_ops(V, F, S, ps.RECIPES["general"])
+    # the app's Default recipe keeps the loose pieces the laser lines measured, by the scan's laser points (X24)
+    from ohs.mesh.clean import read_laser_points
+
+    V2, F2, S2, Fl2, _ = ps.apply_ops(V, F, S, ps.RECIPES["general"], read_laser_points(proc / "laser_points.ply"))
     reader = RecordingReader(rec)
     gt = reader.ground_truth_poses()
     tr = [(i, T) for i, T in _traj(proc / "trajectory.csv") if i in gt]

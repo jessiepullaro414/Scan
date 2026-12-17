@@ -766,7 +766,8 @@ export type MeshOp = "remove_floaters" | "fill_holes" | "smooth" | "decimate" | 
 /** The edits a recipe can hold (a selection only fits the scan it was made on). "Remove the table" is in no built-in recipe. */
 export type RecipeMeshOp = Exclude<MeshOp, "delete_faces" | "keep_faces">;
 
-export type RemoveFloatersParams = { min_triangles?: number; min_size_mm?: number; keep_largest_only?: boolean };
+/** `keep_measured` (ENGINE_PLAN X24): a piece the laser lines measured is spared the share rule (`min_fraction`). */
+export type RemoveFloatersParams = { min_triangles?: number; min_size_mm?: number; min_fraction?: number; keep_largest_only?: boolean; keep_measured?: boolean };
 /** `max_hole_mm`: the largest hole perimeter to fill; `watertight`: the outer edge too. */
 export type FillHolesParams = { max_hole_mm: number; watertight?: boolean };
 export type SmoothMethod = "taubin" | "bilateral";
@@ -891,6 +892,9 @@ export type EditEntry = {
   /** U14: what "Remove loose bits" took (absent on other edits, and on one made before). R23: the rule that took the
    * largest piece, and its triangles (absent on an edit made before). */
   removed?: { pieces: number; triangles: number; largest_mm: number; largest_rule?: LooseBitsRule | null; largest_triangles?: number };
+  /** X24: the loose bits under the share limit that "Remove loose bits" with `keep_measured` kept because the laser
+   * lines measured them (absent when it kept none, and on other edits). */
+  kept_measured?: { pieces: number; area_mm2: number };
 };
 
 /** Which limit of "Remove loose bits" took its largest removed piece (UX_PLAN R23). */

@@ -1731,7 +1731,7 @@ the raw reading, the mesh and the frames lost, and equal to true poses: go on. N
 dots. What is left on the walls (+0.2 to +0.8 mm at true poses) is the mesh model's and is not X23's
 to mend. On the processor at 640 x 400 the mesh showed no gain; that size cannot judge it.
 
-### [ ] X24. Cleaning that removes small objects without a word (S): a single scan and the merge mended 2026-11-29; the Make mesh recipes open (the owner's choice)
+### [ ] X24. Cleaning that removes small objects without a word (S): a single scan and the merge mended 2026-11-29; the Make mesh recipes 2026-12-17
 Found 2026-11-29 on the simulated ball bar (X23): both balls were missing from a scan's mesh, removed as
 "small disconnected pieces" (under 1 % of the triangles), with nothing said. It breaks the thin-parts rule
 (nothing may silently remove a part).
@@ -1746,8 +1746,15 @@ Found 2026-11-29 on the simulated ball bar (X23): both balls were missing from a
   in any scan) goes by the share as before and is counted in the sentence: without that rule 21 ghost
   sheets came back into the ball bar's merge. Open: the 8 mm rests on one scene at 640 x 400; a merge of
   a part not moved, or of scans without a table found, keeps ghost pieces of 50 mm2 or more.
-- **Open, the owner's choice: the Make mesh recipes.** All four built-in recipes' Remove loose bits
-  (under 5 mm across or under 1 % of the triangles) removes the balls in the app. A mesh-edit default.
+- **Done, the Make mesh recipes** (2026-12-16, the owner's yes the same day): Remove loose bits has `keep_measured`
+  (`ohs.mesh.clean.measured_pieces`), on in all four built-in recipes: a loose piece the laser lines measured
+  (`laser_points.ply` of the base: 20 points or more within 1 mm of it, at least half of those within 5 mm whose
+  nearest surface it is) is spared the share rule (under 1 % of the triangles); the 5 mm size rule still takes it.
+  The summary says what it kept ("; kept 7 loose bits under 1 % of the mesh that the laser lines measured
+  (43 cm²)"), the edit entry has `kept_measured`, the edit replays from the faces it removed, and the scorecard's
+  and the preset study's recipe use the run's laser points as the app does. Without the parameter, or without
+  usable laser points, it is as before. On the real scans it keeps 25 pieces of 76 cm² (scan 10) and 10 of
+  2.4 cm² (scan 14, refine); a spared piece can be a bit of the table, which Remove the table takes.
 - **Open, small:** `process.py`, `bench.py` and `merge.py` drop a per-vertex attribute of the wrong length
   silently (`quality=S if len(S) == len(V) else None`): say it or raise.
 - **Seen on the way, not looked into:** the scorecard's replay check failed on 22 of 36 recordings in the

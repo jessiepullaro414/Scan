@@ -6,18 +6,19 @@ import type { Recipe } from "../types";
 
 /**
  * The built-in recipes, as the engine's `BUILTIN_RECIPES` (ohs/server/processing.py) has them
- * (loose bits under 5 mm, holes up to 5 / 15 mm around, never "largest piece only").
+ * (loose bits under 5 mm or 1 % of the mesh but not what the lasers measured, holes up to 5 / 15 mm around,
+ * never "largest piece only").
  */
 export const BUILTINS: Recipe[] = [
   {
     id: "default",
     name: "Default",
     description:
-      "What Make mesh does: refines the surface with the laser lines, removes loose bits and closes pin holes up to 5 mm. No smoothing and no simplification, so measurements stay true to the scan.",
+      "What Make mesh does: refines the surface with the laser lines, removes loose bits (not those the laser lines measured) and closes pin holes up to 5 mm. No smoothing and no simplification, so measurements stay true to the scan.",
     builtin: true,
     settings: { quality: "standard", straighten: "auto", refine: "auto", voxel_mm: null },
     ops: [
-      { op: "remove_floaters", params: { min_size_mm: 5, min_fraction: 0.01 } },
+      { op: "remove_floaters", params: { min_size_mm: 5, min_fraction: 0.01, keep_measured: true } },
       { op: "fill_holes", params: { max_hole_mm: 5 } },
     ],
   },
@@ -28,7 +29,7 @@ export const BUILTINS: Recipe[] = [
     builtin: true,
     settings: { quality: "standard", straighten: "auto", refine: "auto", voxel_mm: null },
     ops: [
-      { op: "remove_floaters", params: { min_size_mm: 5, min_fraction: 0.01 } },
+      { op: "remove_floaters", params: { min_size_mm: 5, min_fraction: 0.01, keep_measured: true } },
       { op: "fill_holes", params: { max_hole_mm: 15 } },
       { op: "smooth", params: { method: "bilateral", strength: 0.5, keep_edges: true, away_from_edges: true } },
     ],
@@ -40,7 +41,7 @@ export const BUILTINS: Recipe[] = [
     builtin: true,
     settings: { quality: "standard", straighten: "auto", refine: "auto", voxel_mm: null },
     ops: [
-      { op: "remove_floaters", params: { min_size_mm: 5, min_fraction: 0.01 } },
+      { op: "remove_floaters", params: { min_size_mm: 5, min_fraction: 0.01, keep_measured: true } },
       { op: "fill_holes", params: { max_hole_mm: 5 } },
       { op: "smooth", params: { method: "bilateral", strength: 0.25, keep_edges: true, away_from_edges: true } },
     ],
@@ -52,7 +53,7 @@ export const BUILTINS: Recipe[] = [
     builtin: true,
     settings: { quality: "preview", straighten: "off", refine: "off", voxel_mm: null },
     ops: [
-      { op: "remove_floaters", params: { min_size_mm: 5, min_fraction: 0.01 } },
+      { op: "remove_floaters", params: { min_size_mm: 5, min_fraction: 0.01, keep_measured: true } },
       { op: "decimate", params: { target_triangles: 200000 } },
     ],
   },

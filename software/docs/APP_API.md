@@ -662,7 +662,8 @@ type StageState = "none" | "running" | "done" | "failed" | "skipped";
 type MeshOp = "remove_floaters" | "fill_holes" | "smooth" | "decimate" | "delete_faces" | "keep_faces"
             | "remove_table";                                       // "Remove the table" (its own section, below)
 // params per op:
-//   remove_floaters { min_triangles?: number; min_size_mm?: number; keep_largest_only?: boolean }
+//   remove_floaters { min_triangles?: number; min_size_mm?: number; keep_largest_only?: boolean;
+//                     min_fraction?: number; keep_measured?: boolean }  // keep what the lasers measured (X24)
 //   fill_holes      { max_hole_mm: number; watertight?: boolean }  // largest hole perimeter to fill; the outer edge too
 //   smooth          { method: "taubin" | "bilateral"; strength: number /* 0..1 */; keep_edges?: boolean;
 //                     within_sigma?: boolean;                      // no vertex moves more than 2 sigma
@@ -691,7 +692,8 @@ type EditEntry = { id: string; op: MeshOp; params: Record<string, unknown>;
                    label: string;               // "Fill holes up to 12 mm around (about Ø 4 mm)"
                    created: string; triangles_after: number; ms: number;
                    summary?: string;                         // what it did, in plain words
-                   removed?: { pieces: number; triangles: number; largest_mm: number } };  // remove_floaters (U14)
+                   removed?: { pieces: number; triangles: number; largest_mm: number };   // remove_floaters (U14)
+                   kept_measured?: { pieces: number; area_mm2: number } };   // what keep_measured spared (X24)
 type StageInfo = { state: StageState; summary: string | null; when: string | null; job_id: string | null };
 type ProcessState = {
   project_id: string; scan_id: string;
@@ -765,7 +767,8 @@ Rules:
 ### Engine interfaces (for the agents building this)
 ```python
 # ohs/mesh/ (new): pure functions on (V float64 (N,3), F int64 (M,3)) -> (V, F); no I/O
-remove_floaters(V, F, min_triangles=None, min_size_mm=None, keep_largest_only=False)
+remove_floaters(V, F, min_triangles=None, min_size_mm=None, keep_largest_only=False, min_fraction=None,
+                measured_points=None)            # the scan's laser points: measured pieces are spared the share rule
 fill_holes(V, F, max_hole_mm)                     # fair (smooth) fill, not flat fans
 smooth(V, F, method="taubin"|"bilateral", strength=0.5, keep_edges=True)
 decimate(V, F, target_triangles=None, ratio=None)
@@ -927,7 +930,7 @@ Everything in the M3 phase 2 section is implemented as written, with these clari
   - `summary`: what the edit did, e.g. "Removed 12 loose bits (3,410 triangles)", "Filled 3 holes (412 new triangles)", "Moved the surface by 0.012 mm on average and 0.08 mm at most", "1,204,311 -> 200,000 triangles";
   - `job_id`.
 - Labels:
-  - "Remove loose bits smaller than 5 mm or under 1 % of the mesh";
+  - "Remove loose bits smaller than 5 mm or under 1 % of the mesh" (with `keep_measured`: "…, but not what the lasers measured");
   - "Keep the largest piece only";
   - "Fill holes up to 12 mm around (about Ø 4 mm)" (the size is the length round the hole; the diameter is that over π, UX_PLAN U13);
   - "Smooth 50 % (keeping the shape, sharp edges kept)" (bilateral; Taubin is "evenly"; since 2026-11-21, UX_PLAN R12, the methods' names are no longer in the label; before: "Smooth (bilateral, 50 %, edges kept)");
@@ -939,6 +942,7 @@ Everything in the M3 phase 2 section is implemented as written, with these clari
   - The given limits combine with "or".
   - `{}` means `{min_size_mm: 5}`, and `keep_largest_only` ignores the other limits.
   - The largest piece is never removed.
+  - *Since 2026-12-16* (ENGINE_PLAN X24) *extra* `keep_measured: true` keeps the loose pieces the laser lines measured: such a piece is spared the share rule (`min_fraction`) only; the size rule and `min_triangles` still apply, and `keep_largest_only` ignores it. A piece is measured when, of the scan's laser points (`result/laser_points.ply`, the base's: a new base copies its stage's file or, when the stage has none, removes the old one), each going to the piece its nearest point of the mesh is on, at least 20 lie within 1 mm of it and they are at least half of those within 5 mm (a ghost layer beside the real surface fails: the lines near it lie on the real surface). It is a boolean (422 "Remove loose bits: keeping what the lasers measured is either on or off." otherwise) and is kept in the normalised params only when true and `min_fraction` is in force; the label ends ", but not what the lasers measured". Without usable laser points (none, empty, damaged) the edit works as without it. Every built-in recipe has it. The edit keeps the faces it removed as its selection (`selections/<id>.npy`, as Remove the table does): undo, redo and a rebuilt step replay them, bit for bit, whatever the laser file holds by then. When it spared pieces, the summary adds after its sentence "; kept 7 loose bits under 1 % of the mesh that the laser lines measured (43 cm²)" (one bit: "kept 1 loose bit …"; also after "No loose bits matched: nothing was removed"), and the entry gets `kept_measured: {pieces, area_mm2}` beside `removed` (absent when it spared none, without `keep_measured`, and on other edits). Such a piece can also be a bit of the table: Remove the table, or a selection, takes it.
   - *Since 2026-11-20* (UX_PLAN U14) the edit says what it took: its `summary` is "Removed 3 loose bits, the largest 4.2 mm across (1,234 triangles)" (one bit: "Removed 1 loose bit, 4.2 mm across (12 triangles)"), and the entry has `removed: {pieces, triangles, largest_mm}` (`largest_mm`: the largest removed piece's bounding-box diagonal, 0.1 mm), absent when nothing was removed and on an edit made before. A piece under 1 % of the triangles goes however large it is, so a large `largest_mm` is the sign to look: the page offers "Show what was removed" (the mesh before the edit as a ghost over the mesh after it).
   - *Since 2026-11-21* (UX_PLAN R23) the summary names the rule that took the largest removed piece, after its size: "Removed 3 loose bits, the largest 4.2 mm across, smaller than 5 mm (1,234 triangles)" (the size limit), "Removed 297 loose bits, the largest 40.8 mm across but under 1 % of the mesh (12,345 triangles)" (the share), "… but under 100 triangles (…)" (`min_triangles`), and for Keep the largest piece only "Kept the largest piece only: removed 3 other pieces, the largest 40.8 mm across (1,234 triangles)". `removed` gets *extra* `largest_rule: "size" | "share" | "triangles" | "largest_only" | null` and `largest_triangles: number` (absent on an edit made before). The limits are tried in the label's order: size, triangles, share.
   - **The mesh before any edit** (*since 2026-11-21*, UX_PLAN R23): `GET .../process/edits/{edit_id}/before.ply` answers the mesh that edit was applied to (the step before it: the starting mesh for the first edit), as a binary little-endian PLY of vertices (`float x, y, z`) and triangles (`list uchar int vertex_indices`) only: no normals, no ± and no filled flags. It works for every edit of `ProcessState.edits`, also the ones before the cursor's neighbour and the undone ones after the cursor, at any later time; it reads the undo cache or rebuilds the step from the nearest cached one as an undo does (the last 10 steps are instant; an older one takes as long as replaying its edits). Headers: `X-OHS-Step` (the step's number: the edit's index in `edits`, 0 = the starting mesh) and `X-OHS-Mesh-Version` (the current mesh's `version`), `Cache-Control: no-cache`. 404 "This edit is no longer in the scan's history." (hint "Reload the page to see the history as it is now.") for an id the history does not have: a new Make mesh, a stage, a recipe or Free space cleared the history. It never changes the mesh. `GET .../process/edits/{edit_id}/after.ply` is the same for the mesh that edit made (`X-OHS-Step` one more). For "Show what was removed" on any edit of the history, without moving the cursor: load `before.ply` of that edit as the ghost and `after.ply` of it as the mesh beside it (or the viewer's current mesh when the edit is the last active one, `k + 1 == cursor`); what the edit took is the part of the ghost the mesh after it does not cover. The page offers it for every "Remove loose bits" entry with `removed` (and may for any edit), not only right after the edit.
@@ -996,7 +1000,7 @@ Everything in the M3 phase 2 section is implemented as written, with these clari
 
 **Recipes**
 - Built-ins, in this order:
-  - `default`: standard quality, straighten `auto`, then remove loose pieces under 5 mm or 1 % of the mesh and fill holes up to 5 mm. No smoothing and no simplification.
+  - `default`: standard quality, straighten `auto`, then remove loose pieces under 5 mm or 1 % of the mesh but not those the laser lines measured (`keep_measured`, every built-in has it since 2026-12-16) and fill holes up to 5 mm. No smoothing and no simplification.
   - `body-panel`: the same, then holes up to 15 mm and bilateral smoothing at 0.5 with `keep_edges` and `away_from_edges`.
   - `bracket`: the same as `default`, then bilateral smoothing at 0.25 with `keep_edges` and `away_from_edges`.
   - `quick-preview`: preview quality, straighten `off`, remove loose pieces, simplify to 200,000 triangles.

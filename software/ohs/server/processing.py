@@ -224,17 +224,17 @@ _BUSY_OPS = {"remove_floaters": "Removing loose bits…", "fill_holes": "Filling
 # --------------------------------------------------------------------------- recipes
 BUILTIN_RECIPES: list[dict] = [
     {"id": "default", "name": "Default", "builtin": True,
-     "description": "What Make mesh does: refines the surface with the laser lines, removes loose bits and closes "
-                    "pin holes up to 5 mm around (about Ø 1.6 mm). No smoothing and no simplification, so "
-                    "measurements stay true to the scan.",
+     "description": "What Make mesh does: refines the surface with the laser lines, removes loose bits (not those "
+                    "the laser lines measured) and closes pin holes up to 5 mm around (about Ø 1.6 mm). No "
+                    "smoothing and no simplification, so measurements stay true to the scan.",
      "settings": {"quality": "standard", "straighten": "auto", "refine": "auto", "voxel_mm": None},
-     "ops": [{"op": "remove_floaters", "params": {"min_size_mm": 5.0, "min_fraction": 0.01}},
+     "ops": [{"op": "remove_floaters", "params": {"min_size_mm": 5.0, "min_fraction": 0.01, "keep_measured": True}},
              {"op": "fill_holes", "params": {"max_hole_mm": 5.0}}]},
     {"id": "body-panel", "name": "Body panel", "builtin": True,
      "description": "For smooth sheet metal: closes holes up to 15 mm around (about Ø 5 mm) and smooths the "
                     "surface while keeping creases and edges.",
      "settings": {"quality": "standard", "straighten": "auto", "refine": "auto", "voxel_mm": None},
-     "ops": [{"op": "remove_floaters", "params": {"min_size_mm": 5.0, "min_fraction": 0.01}},
+     "ops": [{"op": "remove_floaters", "params": {"min_size_mm": 5.0, "min_fraction": 0.01, "keep_measured": True}},
              {"op": "fill_holes", "params": {"max_hole_mm": 15.0}},
              # away from edges ("Off edges"), the owner's decision of 2026-11-17: it protects edges, where
              # "within 2σ", used here until then, protected none (VALIDATION.md, "Smoothing's "within 2σ" limit")
@@ -244,7 +244,7 @@ BUILTIN_RECIPES: list[dict] = [
      "description": "For brackets and machined parts: keeps sharp edges, light smoothing, closes pin holes up to "
                     "5 mm around (about Ø 1.6 mm).",
      "settings": {"quality": "standard", "straighten": "auto", "refine": "auto", "voxel_mm": None},
-     "ops": [{"op": "remove_floaters", "params": {"min_size_mm": 5.0, "min_fraction": 0.01}},
+     "ops": [{"op": "remove_floaters", "params": {"min_size_mm": 5.0, "min_fraction": 0.01, "keep_measured": True}},
              {"op": "fill_holes", "params": {"max_hole_mm": 5.0}},
              {"op": "smooth", "params": {"method": "bilateral", "strength": 0.25, "keep_edges": True,
                                          "away_from_edges": True}}]},
@@ -252,7 +252,7 @@ BUILTIN_RECIPES: list[dict] = [
      "description": "Fast look at a scan: preview quality, no straightening, simplified to about 200,000 "
                     "triangles. Not for measuring.",
      "settings": {"quality": "preview", "straighten": "off", "refine": "off", "voxel_mm": None},
-     "ops": [{"op": "remove_floaters", "params": {"min_size_mm": 5.0, "min_fraction": 0.01}},
+     "ops": [{"op": "remove_floaters", "params": {"min_size_mm": 5.0, "min_fraction": 0.01, "keep_measured": True}},
              {"op": "decimate", "params": {"target_triangles": 200_000}}]},
 ]
 
@@ -305,7 +305,7 @@ def normalize_op(op: str, params: dict | None) -> tuple[dict, str]:
 
     ``delete_faces`` / ``keep_faces`` are validated by the caller (the faces are decoded there)."""
     params = dict(params or {})
-    allowed = {"remove_floaters": {"min_triangles", "min_size_mm", "keep_largest_only", "min_fraction"},
+    allowed = {"remove_floaters": {"min_triangles", "min_size_mm", "keep_largest_only", "min_fraction", "keep_measured"},
                "fill_holes": {"max_hole_mm", "watertight"},
                "smooth": {"method", "strength", "keep_edges", "within_sigma", "flat_only", "away_from_edges"},
                "decimate": {"target_triangles", "ratio", "max_error_mm"}, "delete_faces": {"faces"},
@@ -325,6 +325,9 @@ def normalize_op(op: str, params: dict | None) -> tuple[dict, str]:
         keep = params.get("keep_largest_only")
         if keep is not None and not isinstance(keep, bool):
             raise ApiError(422, "Remove loose bits: keeping the largest piece only is either on or off.", _RELOAD)
+        measured = params.get("keep_measured")
+        if measured is not None and not isinstance(measured, bool):
+            raise ApiError(422, "Remove loose bits: keeping what the lasers measured is either on or off.", _RELOAD)
         if keep:
             return {"keep_largest_only": True}, "Keep the largest piece only"
         if n is not None:
@@ -342,6 +345,10 @@ def normalize_op(op: str, params: dict | None) -> tuple[dict, str]:
             parts.append(f"under {out['min_triangles']:,} triangles")
         if "min_fraction" in out:
             parts.append(f"under {_fmt(100 * out['min_fraction'])} % of the mesh")
+        # it spares pieces the share rule only, so it is kept only when that rule is in force (X24)
+        if measured and "min_fraction" in out:
+            out["keep_measured"] = True
+            return out, "Remove loose bits " + " or ".join(parts) + ", but not what the lasers measured"
         return out, "Remove loose bits " + " or ".join(parts)
     if op == "fill_holes":
         m = _num(params, "max_hole_mm", op, 0, 1e5, lo_open=True)
@@ -616,19 +623,21 @@ def _set_straighten(report: dict, rep: dict | None) -> bool:
     return True
 
 
-def removed_pieces(V: np.ndarray, F: np.ndarray, kept: np.ndarray | None, params: dict | None = None) -> dict | None:
+def removed_pieces(V: np.ndarray, F: np.ndarray, kept: np.ndarray | None, params: dict | None = None,
+                   pieces: tuple | None = None) -> dict | None:
     """What "Remove loose bits" took (UX_PLAN U14): ``{pieces, triangles, largest_mm}`` of the pieces of ``(V, F)``
     (faces joined through shared edges, as the engine counts them) that have no face among ``kept``; ``largest_mm``
     is the largest bounding-box diagonal, the size the engine judges a piece by. None when nothing was removed.
     With the edit's ``params`` (UX_PLAN R23) also ``largest_rule``, the rule that took that largest piece:
     ``"size"`` (smaller than ``min_size_mm``), ``"share"`` (under ``min_fraction`` of the triangles, however large),
     ``"triangles"`` (under ``min_triangles``) or ``"largest_only"`` (Keep the largest piece only); and
-    ``largest_triangles``, its count of triangles."""
+    ``largest_triangles``, its count of triangles. ``pieces``: :func:`ohs.mesh.clean.piece_sizes` of ``(V, F)`` when
+    the caller has it."""
     from ohs.mesh.clean import piece_sizes
 
     if kept is None or len(kept) >= len(F):
         return None
-    flab, tri, diag = piece_sizes(V, F)
+    flab, tri, diag = pieces if pieces is not None else piece_sizes(V, F)
     gone = np.ones(len(tri), dtype=bool)
     gone[np.unique(flab[np.asarray(kept, dtype=np.int64)])] = False
     if not gone.any():
@@ -639,6 +648,33 @@ def removed_pieces(V: np.ndarray, F: np.ndarray, kept: np.ndarray | None, params
         out["largest_rule"] = _floater_rule(params, float(diag[i]), int(tri[i]), len(F))
         out["largest_triangles"] = int(tri[i])
     return out
+
+
+def kept_measured(V: np.ndarray, F: np.ndarray, kept: np.ndarray | None, params: dict | None,
+                  pieces: tuple | None = None) -> dict | None:
+    """What "Remove loose bits" with ``keep_measured`` spared (ENGINE_PLAN X24): ``{pieces, area_mm2}`` of the pieces
+    of ``(V, F)`` it kept although they are under ``min_fraction`` of the triangles (the laser lines measured them),
+    the largest piece aside. None without ``keep_measured`` or when it spared nothing. The edit's entry has it as
+    ``kept_measured``, beside ``removed``. ``pieces``: as :func:`removed_pieces` takes it."""
+    from ohs.mesh.clean import piece_sizes
+    from ohs.mesh.topology import face_areas
+
+    if not params or not params.get("keep_measured") or params.get("min_fraction") is None or kept is None or not len(F):
+        return None
+    flab, tri, _ = pieces if pieces is not None else piece_sizes(V, F)
+    spared = np.zeros(len(tri), dtype=bool)
+    spared[np.unique(flab[np.asarray(kept, dtype=np.int64)])] = True
+    spared &= (tri < float(params["min_fraction"]) * len(F)) & (tri < tri.max())
+    if not spared.any():
+        return None
+    area = np.bincount(flab, weights=face_areas(V, F), minlength=len(tri))
+    return {"pieces": int(spared.sum()), "area_mm2": round(float(area[spared].sum()), 1)}
+
+
+def _area_words(mm2: float) -> str:
+    """An area as the summary says it: "43 cm²", "2.4 cm²", "35 mm²"."""
+    cm2 = mm2 / 100
+    return f"{cm2:.0f} cm²" if cm2 >= 10 else f"{cm2:.1f} cm²" if cm2 >= 1 else f"{mm2:.0f} mm²"
 
 
 def _floater_rule(params: dict, diag_mm: float, triangles: int, n_faces: int) -> str | None:
@@ -2102,8 +2138,22 @@ class ProcessManager:
         # by position only as the edit recorded it (F15); off, the call is exactly the one before F15
         bp = {"by_position": True} if params.get("by_position") else {}
         if op == "remove_floaters":
-            return M.remove_floaters(V, F, **{k: v for k, v in params.items() if k != "by_position"}, return_kept=True,
-                                     **bp)
+            limits = {k: v for k, v in params.items() if k not in ("by_position", "keep_measured")}
+            if not params.get("keep_measured"):  # exactly the call before X24
+                return M.remove_floaters(V, F, **limits, return_kept=True, **bp)
+            # X24: replayed from the faces it removed (saved with the edit), so that undo, redo and a rebuilt step
+            # give the same mesh bit for bit whatever the laser file holds by then; else judged now with the
+            # base's laser points (none usable: as without keep_measured)
+            if faces is None and edit_id is not None and sp.selection_path(str(edit_id)).is_file():
+                faces = np.load(sp.selection_path(str(edit_id)))
+            if faces is not None:
+                if len(faces) and int(faces.max()) >= len(F):
+                    raise ApiError(409, "The loose bits this edit removed are not on the current mesh.",
+                                   "Undo to the step they were removed from, or remove them again.")
+                mask = np.ones(len(F), dtype=bool)
+                mask[np.asarray(faces, dtype=np.int64)] = False
+                return (*M.delete_faces(V, F, faces), np.flatnonzero(mask))
+            return M.remove_floaters(V, F, **limits, return_kept=True, measured_points=self._laser_points(sp), **bp)
         if op == "fill_holes":
             return (*M.fill_holes(V, F, params["max_hole_mm"], include_borders=bool(params.get("watertight")),
                                   progress=progress, **bp), None)
@@ -2121,24 +2171,23 @@ class ProcessManager:
 
     @staticmethod
     def _summary(op: str, params: dict, V: np.ndarray, F: np.ndarray, V2: np.ndarray, F2: np.ndarray,
-                 before: dict | None, after: dict, kept: np.ndarray | None = None) -> str:
+                 before: dict | None, after: dict, kept: np.ndarray | None = None, spared: Any = ...,
+                 pieces: tuple | None = None) -> str:
         """What an edit did, in plain words (from the stats before and after; ``kept``: the faces
-        ``remove_floaters`` kept, to say how large the largest removed piece was, U14)."""
+        ``remove_floaters`` kept, to say how large the largest removed piece was, U14; ``spared``: its
+        :func:`kept_measured` when the caller has it, else it is found here; ``pieces``: the pieces of ``(V, F)``,
+        :func:`ohs.mesh.clean.piece_sizes`, when the caller has them)."""
         b = before or {}
         if op == "remove_floaters":
-            if len(F2) == len(F):
-                return "No loose bits matched: nothing was removed"
-            gone = removed_pieces(V, F, kept, params)
-            if gone is not None:
-                n, size = gone["pieces"], f"{gone['largest_mm']:.1f} mm across"
-                if gone["largest_rule"] == "largest_only":
-                    return (f"Kept the largest piece only: removed {n:,} other piece{'s' if n != 1 else ''}, "
-                            f"{'the largest ' if n != 1 else ''}{size} ({len(F) - len(F2):,} triangles)")
-                rule = _rule_words(gone["largest_rule"], params)  # R23: what took the largest one
-                return (f"Removed {n:,} loose bit{'s' if n != 1 else ''}, {'the largest ' if n != 1 else ''}{size}{rule} "
-                        f"({len(F) - len(F2):,} triangles)")
-            n = int(b.get("components", 0)) - int(after["components"])
-            return f"Removed {n:,} loose bit{'s' if n != 1 else ''} ({len(F) - len(F2):,} triangles)"
+            said = ProcessManager._floaters_summary(params, V, F, V2, F2, b, after, kept, pieces)
+            if spared is ...:
+                spared = kept_measured(V, F, kept, params, pieces)  # X24: what the laser lines measured stays, and the summary says so
+            if spared is None:
+                return said
+            n = spared["pieces"]
+            return (f"{said}; kept {n:,} loose bit{'s' if n != 1 else ''} under "
+                    f"{_fmt(100 * float(params['min_fraction']))} % of the mesh that the laser lines measured "
+                    f"({_area_words(spared['area_mm2'])})")
         if op == "fill_holes":
             left = int(after["holes"]) + (after.get("border_mm") is not None)
             if params.get("watertight"):
@@ -2165,12 +2214,37 @@ class ProcessManager:
                     f"({float(np.percentile(dev, 99.9)):.3f} mm for 99.9 % of it)")
         return f"{len(F):,} -> {len(F2):,} triangles"
 
+    @staticmethod
+    def _floaters_summary(params: dict, V: np.ndarray, F: np.ndarray, V2: np.ndarray, F2: np.ndarray, b: dict,
+                          after: dict, kept: np.ndarray | None, pieces: tuple | None = None) -> str:
+        """What "Remove loose bits" removed, in plain words (U14, R23)."""
+        if len(F2) == len(F):
+            return "No loose bits matched: nothing was removed"
+        gone = removed_pieces(V, F, kept, params, pieces)
+        if gone is not None:
+            n, size = gone["pieces"], f"{gone['largest_mm']:.1f} mm across"
+            if gone["largest_rule"] == "largest_only":
+                return (f"Kept the largest piece only: removed {n:,} other piece{'s' if n != 1 else ''}, "
+                        f"{'the largest ' if n != 1 else ''}{size} ({len(F) - len(F2):,} triangles)")
+            rule = _rule_words(gone["largest_rule"], params)  # R23: what took the largest one
+            return (f"Removed {n:,} loose bit{'s' if n != 1 else ''}, {'the largest ' if n != 1 else ''}{size}{rule} "
+                    f"({len(F) - len(F2):,} triangles)")
+        n = int(b.get("components", 0)) - int(after["components"])
+        return f"Removed {n:,} loose bit{'s' if n != 1 else ''} ({len(F) - len(F2):,} triangles)"
+
+    def _laser_points(self, sp: ScanProcess) -> np.ndarray | None:
+        """The base's laser points (``result/laser_points.ply``, which a new base replaces or removes), None when
+        there are none usable (:func:`ohs.mesh.clean.read_laser_points`)."""
+        from ohs.mesh.clean import read_laser_points
+
+        return read_laser_points(sp.result_dir / "laser_points.ply")
+
     def _commit_edit(self, sp: ScanProcess, op: str, params: dict, label: str, V: np.ndarray, F: np.ndarray,
                      ms: float, summary: str, job_id: str | None, faces: np.ndarray | None = None,
                      stats: dict | None = None, S: np.ndarray | None = None, filled: np.ndarray | None = None,
                      L: np.ndarray | None = None, extra: dict | None = None) -> dict:
         """Append an edit after the cursor (the redo steps are dropped) and show it. ``extra``: more fields of the
-        entry (``removed`` of Remove loose bits, U14)."""
+        entry (``removed`` of Remove loose bits, U14; ``kept_measured``, X24)."""
         from ohs.mesh import vertex_normals
 
         if stats is None:
@@ -2273,14 +2347,28 @@ class ProcessManager:
         L2 = carry_looks(_carry_op(op), V, F, L, V2, by, **bp)  # each vertex's count of looks, as its sigma
         Fl2 = carry_filled(_carry_op(op), V, F, Fl, V2, F2, by, **bp)
         stats = _stats(V2, F2, S2, Fl2)
+        # X24: what the lasers kept; the pieces are found once for it and for what was removed (U14)
+        pieces = None
+        if op == "remove_floaters" and params.get("keep_measured"):
+            from ohs.mesh.clean import piece_sizes
+
+            pieces = piece_sizes(V, F)
+        spared = kept_measured(V, F, by, params, pieces) if op == "remove_floaters" else None
         summary = (self._table_summary(info) if info is not None else
-                   self._summary(op, params, V, F, V2, F2, before, stats, kept=by if op == "remove_floaters" else None))
-        removed = removed_pieces(V, F, by, params) if op == "remove_floaters" else None  # U14: what it took, for the page
+                   self._summary(op, params, V, F, V2, F2, before, stats, kept=by if op == "remove_floaters" else None,
+                                 spared=spared, pieces=pieces))
+        removed = removed_pieces(V, F, by, params, pieces) if op == "remove_floaters" else None  # U14: what it took
+        extra = {k: v for k, v in (("removed", removed), ("kept_measured", spared)) if v is not None}
+        if op == "remove_floaters" and params.get("keep_measured"):
+            # the faces it removed are the edit's selection, as Remove the table's: a replay goes by them (X24)
+            gone = np.ones(len(F), dtype=bool)
+            gone[np.asarray(by, dtype=np.int64)] = False
+            faces = np.flatnonzero(gone)
         prog(0.94, f"{label}: saving", force=True)
         if commit:
             ctx.commit()  # a cancel from here on is too late: the edit is saved whole
         return self._commit_edit(sp, op, params, label, V2, F2, ms, summary, ctx.job.id, faces, stats, S2, Fl2, L2,
-                                 extra={"removed": removed} if removed is not None else None)
+                                 extra=extra or None)
 
     def table_preview(self, pid: str, sid: str, margin_mm: float | None = None, version: int | None = None,
                       keep: list | None = None) -> dict:
@@ -2504,6 +2592,9 @@ class ProcessManager:
             sp.result_dir.mkdir(parents=True, exist_ok=True)
             for name in ("report.json", "trajectory.csv", "laser_trajectory.csv", "laser_points.ply", "marker_map.json"):
                 src = stage_dir / name
+                if not src.is_file() and name == "laser_points.ply" and (sp.result_dir / name).is_file():
+                    # the laser points are the base's: Remove loose bits (X24) and the laser map read them
+                    safe_call(f"removing the old {name}", (sp.result_dir / name).unlink)
                 if src.is_file():
                     tmp = sp.result_dir / f".{name}.tmp-{uuid.uuid4().hex[:8]}"
                     shutil.copy2(src, tmp)
