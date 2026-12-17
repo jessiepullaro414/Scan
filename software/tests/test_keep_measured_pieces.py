@@ -241,7 +241,7 @@ def test_the_summary_says_what_the_lasers_kept():
     assert k == {"pieces": 1, "area_mm2": 430.0}  # the plate: 2 x (20 x 10 + 20 x 0.5 + 10 x 0.5) mm²
     s = ProcessManager._summary("remove_floaters", params, V, F, V2, F2, None, {"components": 2}, kept=kept)
     assert s == ("Removed 2 loose bits, the largest 14.1 mm across but under 1 % of the mesh (14 triangles); kept 1 "
-                 "loose bit under 1 % of the mesh that the laser lines measured (4.3 cm²)")
+                 "loose bit under 1 % of the mesh that the laser lines measured (430 mm²)")
     assert kept_measured(V, F, kept, DEFAULT) is None  # only with keep_measured
     # two kept, and nothing removed; a second large piece (over 1 % of the mesh) is no loose bit
     Vb, Fb = _join([_sheet(0, 0, 80, 80, 1.0), _box(*PLATE), _box(PLATE[0] + [0, 20, 0], PLATE[1] + [0, 20, 0]),
@@ -251,7 +251,7 @@ def test_the_summary_says_what_the_lasers_kept():
     assert len(F2) == len(Fb)
     s = ProcessManager._summary("remove_floaters", params, Vb, Fb, V2, F2, None, {"components": 4}, kept=kept)
     assert s == ("No loose bits matched: nothing was removed; kept 2 loose bits under 1 % of the mesh that the laser "
-                 "lines measured (8.6 cm²)")
+                 "lines measured (860 mm²)")
     # nothing spared: the sentence as before
     V2, F2, kept = run(V, F, None)
     s = ProcessManager._summary("remove_floaters", params, V, F, V2, F2, None, {"components": 1}, kept=kept)
@@ -346,7 +346,7 @@ def test_server_keeps_the_measured_plate_and_replays_it_bit_for_bit(env):
     e = edit(env, {**DEFAULT, "keep_measured": True})
     assert e["params"] == {**DEFAULT, "keep_measured": True}
     assert e["label"] == "Remove loose bits smaller than 5 mm or under 1 % of the mesh, but not what the lasers measured"
-    assert e["summary"].endswith("; kept 1 loose bit under 1 % of the mesh that the laser lines measured (4.3 cm²)")
+    assert e["summary"].endswith("; kept 1 loose bit under 1 % of the mesh that the laser lines measured (430 mm²)")
     assert e["kept_measured"] == {"pieces": 1, "area_mm2": 430.0} and e["removed"]["pieces"] == 2
     s1 = get(b + "/process").json()
     assert s1["edits"][-1]["kept_measured"] == e["kept_measured"]
@@ -410,7 +410,7 @@ def test_server_default_recipe_says_what_the_lasers_kept(env):
     j = run_job(env, post(base_url(env) + "/process/recipe", {"recipe_id": "default", "scope": "edits"}),
                 "process_recipe")
     msg = j["result"]["message"] if isinstance(j.get("result"), dict) and "message" in j["result"] else str(j)
-    assert "; kept 1 loose bit under 1 % of the mesh that the laser lines measured (4.3 cm²)" in msg, msg
+    assert "; kept 1 loose bit under 1 % of the mesh that the laser lines measured (430 mm²)" in msg, msg
     sp = env["sp"]
     assert sp.state["edits"][0]["params"] == {**DEFAULT, "keep_measured": True}
     assert sp.state["edits"][0]["kept_measured"] == {"pieces": 1, "area_mm2": 430.0}

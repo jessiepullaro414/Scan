@@ -87,7 +87,7 @@ The tab says how many pieces the mesh is in now. The largest piece is never remo
 
 After the edit, its line in the history says how many bits went and how large the largest was, and which rule took it. A piece under 1 % of the mesh can be large: the Default recipe removes pieces "smaller than 5 mm or under 1 % of the mesh". If the largest is larger than you expected, click **Show what was removed** (see [See what was removed](#see-what-was-removed)).
 
-The recipes (Default and the other built-in ones) keep a loose bit that the laser lines measured, however small its share of the mesh: a thin part standing apart is real surface, so it stays. Their step reads "… under 1 % of the mesh, but not what the lasers measured", and its line in the history ends, for example, "kept 7 loose bits under 1 % of the mesh that the laser lines measured (43 cm²)". A bit smaller than 5 mm still goes. A kept bit can also be a bit of the table: **Remove the table** takes it with the table, or select it and press **Delete**. A scan without laser points (an imported mesh, for example) is cleaned as before.
+The recipes (Default and the other built-in ones) keep a loose bit that the laser lines measured, however small its share of the mesh: a thin part standing apart is real surface, so it stays. Their step reads "… under 1 % of the mesh, but not what the lasers measured", and its line in the history ends, for example, "kept 7 loose bits under 1 % of the mesh that the laser lines measured (4,300 mm²)". A bit smaller than 5 mm still goes. A kept bit can also be a bit of the table: **Remove the table** takes it with the table, or select it and press **Delete**. A scan without laser points (an imported mesh, for example) is cleaned as before.
 
 ## Remove the table
 

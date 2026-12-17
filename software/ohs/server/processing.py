@@ -672,9 +672,8 @@ def kept_measured(V: np.ndarray, F: np.ndarray, kept: np.ndarray | None, params:
 
 
 def _area_words(mm2: float) -> str:
-    """An area as the summary says it: "43 cm²", "2.4 cm²", "35 mm²"."""
-    cm2 = mm2 / 100
-    return f"{cm2:.0f} cm²" if cm2 >= 10 else f"{cm2:.1f} cm²" if cm2 >= 1 else f"{mm2:.0f} mm²"
+    """An area as every summary says it, in mm² (one unit for areas): "4,300 mm²", "35 mm²", "3.2 mm²"."""
+    return f"{mm2:.1f} mm²" if mm2 < 10 else f"{mm2:,.0f} mm²"
 
 
 def _floater_rule(params: dict, diag_mm: float, triangles: int, n_faces: int) -> str | None:
