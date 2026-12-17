@@ -1425,6 +1425,10 @@ def process_recording(
                     report["health"], tracking_model=report["params"]["compute"]["tracking_model"],
                     lines=calib_health.lines_of_report(report), frames=report["frames"]["processed"],
                     cpu_path=calib_health.cpu_path_case(report))
+                st = report["health_status"]
+                if mending is not None and mending["used"] and st["state"] != "valid" and st.get("reason"):
+                    # it is about the stored calibration: say that this mesh was not made with it as it is
+                    st["reason"] += " This scan's mesh was made with the calibration corrected from its laser lines."
             except Exception as exc:  # noqa: BLE001 - a status must not cost the scan
                 log.warning("the calibration status of the scan failed: %s", exc, exc_info=True)
         report["per_frame"] = rows

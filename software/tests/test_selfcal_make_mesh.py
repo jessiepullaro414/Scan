@@ -73,6 +73,8 @@ def test_the_stored_calibration_is_still_judged(rec, tracked, tmp_path):
     assert a["median_px"] > 0.3 and abs(a["median_px"] - b["median_px"]) < 0.02
     assert plain["health_status"]["state"] == tracked.rep["health_status"]["state"] == "recalibrate"
     assert health.lines_of_report(plain) and health.lines_of_report(tracked.rep) == []  # its lasers: not judged by it
+    assert "corrected from its laser lines" in tracked.rep["health_status"]["reason"]
+    assert "corrected" not in plain["health_status"]["reason"]
     item = health.scan_item(tracked.rep, when="2026-12-16T10:00:00+00:00", calibration="stored-one")
     assert item["health"]["calibration"]["id"] == "stored-one"
     several = [item] * health.SCANS_WINDOW
@@ -146,7 +148,7 @@ def test_each_fuse_asks_by_the_setting_and_preview_goes_without(rec, tracked, tm
 
     monkeypatch.setattr(process_mod, "process_recording", engine)
     cfg = Config()
-    cfg.process.self_calibrate = True
+    assert cfg.process.self_calibrate is True  # on since Make mesh was better with it on the real scans
     man = SimpleNamespace(
         st=SimpleNamespace(cfg=cfg), _depth_caches={}, _tracked_report=ProcessManager._tracked_report,
         _scan_params=lambda sp: (rec, "markerless", 1280), _preset_acting=lambda sp: {},

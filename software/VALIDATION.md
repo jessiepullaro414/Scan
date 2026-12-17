@@ -10988,6 +10988,22 @@ rule still lets 9 to 17 % more points in with the mended calibration.
 
 Of the 16:11 scan's gain at a fixed camera path (1.87 to 0.77 mm), most needs no crossings (0.83 mm without them).
 
+**The app's real Make mesh, setting off -> on** (same laptop; with Straighten, Refine with lasers and the default
+edits; 16:11 cut at 61.7 s). It takes about half a minute longer.
+
+| | scan10 | 16:08 | 16:11 |
+|---|---|---|---|
+| Lines miss where they cross, at the final camera path, mm | 1.20 -> 1.04 | 1.44 -> 0.89 | 1.91 -> 0.70 |
+| Lasers apart on one surface, mm | 0.59 -> 0.50 | 0.95 -> 0.54 | 0.56 -> 0.38 |
+| Mesh to laser points, median, mm | 0.53 -> 0.52 | 0.84 -> 0.42 | 0.47 -> 0.43 |
+| Laser points used | 1.88 -> 2.21 M | 2.89 -> 3.79 M | 0.86 -> 1.19 M |
+| Minutes | 11.5 -> 11.9 | 9.6 -> 10.1 | 4.3 -> 4.7 |
+
+The meshes differ by more than 3 mm on 1 to 4 % of their area. On scan10 three patches with laser points (43 cm²) are
+only in the mesh without the correction and four (20 cm²) only in the one with it. Both runs build all seven; they are
+loose pieces under 1 % of the mesh, which the default cleaning removes, and which pieces hang together differs from run
+to run. So the correction loses nothing there, but the cleaning does remove surface the lasers measured.
+
 **A right calibration is left alone:** on all 39 recordings of the scorecard (simulated, true calibration) nothing was
 changed; the check took at most 4.5 s.
 

@@ -253,6 +253,7 @@ The stage summaries and the report can say more. The most common:
 | **The mesh is incomplete**, in amber: under Follow the camera, Straighten or Build the surface, on the scan's row on the project page (point at it for the sentence) and in the viewer's report | That stage's mesh model ran out of room: what was seen after the frame it names was not added, so the mesh is incomplete there. Each stage says it only for the mesh it made. A model too large for the graphics card goes on in the computer's memory, so this comes only when that is short too: close other programs and make the mesh again, scan a smaller area at a time, or make the mesh at a coarser mesh detail. |
 | A line under the **Make only the thin walls finer** note that starts "The finer model for the thin walls ran out of room" | Some thin walls were not made finer: they keep the surface Make mesh made. Nothing was removed. |
 | **Notes on making the mesh** on the project page | Other sentences of the report. Point at it to read them. |
+| **The calibration was corrected from the laser lines** (end of the Follow the camera summary; **Corrected by the scan** in the report) | Both cameras see each laser line, so the lines showed that the calibration was a little off during this scan, and by how much. The mesh was made with a corrected copy. Your stored calibration was not changed. Not at Preview quality. |
 | **Scanned with a calibration that needed a check** (or **...recalibrating**) | What this scan saw of the calibration. See [setup.md](setup.md). |
 
 ## Without a graphics card

@@ -225,7 +225,7 @@ class ProcessConfig:
     # FEATURE_PLAN X4q-6: a Make mesh keeps each frame's depth on disk for its later passes (ohs.app.process.DepthCache)
     keep_depth: bool = True
     # FEATURE_PLAN X4s: a scan corrects its calibration from its own laser lines before its mesh is made (ohs.calib.selfcal)
-    self_calibrate: bool = False
+    self_calibrate: bool = True
 
 
 @dataclass
