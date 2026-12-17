@@ -42,7 +42,7 @@ if __name__ == "__main__":
     rec, out, which = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]; stop = int(sys.argv[4]) if len(sys.argv) > 4 else None; out.mkdir(parents=True, exist_ok=True); rd = RecordingReader(rec); cal = rd.calibration(); res = {"which": which, "stop": stop}
     if which == "mended" and not (out / "track" / "report.json").exists():
         from ohs.calib.selfcal import self_calibrate
-        t = time.time(); cal, rep = self_calibrate(rd, cal); rep.pop("params"); res["self_calibration"] = rep; res["self_calibration_s"] = round(time.time() - t, 1); cal.save(out / "calibration_mended.json"); assert rep["used"], rep
+        t = time.time(); cal, rep = self_calibrate(rd, cal); rep.pop("params"); res["self_calibration"] = rep; res["self_calibration_s"] = round(time.time() - t, 1); assert rep["used"], rep; cal.save(out / "calibration_mended.json")
     again = (out / "track" / "report.json").exists()            # an earlier run's folder: judged again, not tracked again
     if again and which == "mended": from ohs.types import ScannerCalibration; cal = ScannerCalibration.load(out / "calibration_mended.json")
     t = time.time(); r = json.loads((out / "track" / "report.json").read_text(encoding="utf-8")) if again else process_recording(rec, out / "track", calib=cal, params=ProcessParams(pipeline=PipelineParams(mode="markerless"), max_frame_rate=30.0, stop=stop, export=("ply",), clean_min_component=0.0))

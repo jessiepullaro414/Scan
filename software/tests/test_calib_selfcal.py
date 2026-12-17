@@ -79,7 +79,7 @@ def test_ties_keep_the_depth_from_running_away(reader):
         pl = out.lasers[n]
         dz = -pl.d / (ray @ pl.normal) - P[:, 2]
         # 1 px of angle is 2 mm of depth at 300 mm: the sheets, which were right, may follow it by a part only
-        assert np.median(np.abs(dz)) < 1.2, (n, np.median(dz), z0[n])
+        assert np.median(np.abs(dz)) < 0.7, (n, np.median(dz), z0[n])
 
 
 def test_too_few_lines(reader):
@@ -134,3 +134,97 @@ def test_crossings_see_a_level_sheet_the_closures_cannot(reader):
     assert np.nanmedian(np.abs(after[q])) < 0.5 * np.nanmedian(np.abs(before[q]))
     # the first-order model of the gap holds
     assert np.allclose(after, before - J @ v, atol=0.1, equal_nan=True)
+
+
+@pytest.fixture(scope="module")
+def closures(reader):
+    return line_closures(reader, reader.calibration())
+
+
+def test_jacobian_column_by_column(reader, closures):
+    """Each correction alone, against the exact geometry point by point (the line's place in the right picture is
+    worked out from the changed calibration; its measured place stays)."""
+    calib, c = reader.calibration(), closures
+    piv = selfcal._pivots(c)
+    J = selfcal._jacobian(c, calib.lasers, piv)
+    for k in range(J.shape[1]):
+        v = np.zeros(J.shape[1])
+        v[k] = 0.05 if k >= 3 and k % 3 == 2 else 1e-4
+        new = apply_corrections(calib, c.names, piv, v)
+        ray = c.P / c.P[:, 2:]
+        z = np.array([-new.lasers[c.names[i]].d / (r @ new.lasers[c.names[i]].normal) for i, r in zip(c.laser, ray)])
+        moved = c.f * c.baseline * (1 / c.P[:, 2] - 1 / z)  # the predicted x in the right picture, px
+        q = np.column_stack([c.x, c.y, np.ones(len(c))]) @ so3_exp(v[:3]).T  # the measured point, seen turned
+        du, dv = c.f * (q[:, 0] / q[:, 2] - c.x), c.f * (q[:, 1] / q[:, 2] - c.y)
+        # what the error falls by: the turn moves the measured line by (du, dv), the sheet the predicted point by
+        # `moved` in x; a move along the line (slope s) does not show
+        dx = moved - du
+        exact = np.where(c.level, -dv - c.slope * dx, dx + c.slope * dv)
+        model = J[:, k] * v[k]
+        assert np.allclose(model, exact, atol=2e-3 + 0.02 * np.abs(exact).max()), k
+
+
+def test_laser_without_points_keeps_its_correction(reader, closures):
+    c = closures
+    p = SelfCalParams()
+    calib = reader.calibration()
+    piv = selfcal._pivots(c)
+    gap, Jg = selfcal._gaps(c, calib.lasers, piv)
+    i = c.names.index("horizontal_2")
+    J = selfcal._jacobian(c, calib.lasers, piv)
+    start = np.zeros(J.shape[1])
+    start[3 + 3 * i: 6 + 3 * i] = [1e-3, 2e-3, 0.4]
+    step = selfcal._solve(c, J, gap, Jg, c.laser != i, c.cross[:, 2] != i, selfcal._ties(c, p), start, p)
+    assert np.allclose(step[3 + 3 * i: 6 + 3 * i], 0.0)
+    step = selfcal._solve(c, J, gap, Jg, c.laser == i, c.cross[:, 2] == i, selfcal._ties(c, p), start, p)
+    assert np.abs(step[3 + 3 * i: 6 + 3 * i]).max() > 0.05  # seen again: its correction is fitted again
+
+
+def test_short_scan_says_so(reader):
+    calib = wrong(reader.calibration(), turn=(0.0, -1.0 * PX, 0.0))
+    out, rep = self_calibrate(reader, calib, SelfCalParams(block_s=1e6))
+    assert out is calib and rep["used"] is False and "too short" in rep["reason"] and rep["judged_px"] is None
+
+
+def test_widening_crossings_refuse_the_correction(reader, monkeypatch):
+    calib = wrong(reader.calibration(), turn=(0.0, -1.0 * PX, 0.0))
+    real = selfcal.fit_corrections
+
+    def widening(c, planes, params=None):
+        v, judged = real(c, planes, params)
+        return v, {**judged, "gap_before_mm": 0.5, "gap_after_mm": 0.4, "gaps_narrower": 0.3}
+
+    monkeypatch.setattr(selfcal, "fit_corrections", widening)
+    out, rep = self_calibrate(reader, calib, SelfCalParams(min_crossings=1))
+    assert out is calib and rep["used"] is False and "apart where they cross" in rep["reason"]
+
+
+def test_mended_calibration_has_its_own_name(reader):
+    stored = replace(wrong(reader.calibration(), turn=(0.0, -1.0 * PX, 0.0)), id="abc", created="2026-12-16T21:04:20+00:00",
+                     steps={"lasers": {"created": "2026-12-16T21:02:19+00:00", "temperature_c": 22.4}})
+    out, rep = self_calibrate(reader, stored)
+    assert rep["used"] is True and rep["stored_id"] == "abc" == stored.id
+    assert out.id not in (None, "abc") and out.created != stored.created
+    out.steps["lasers"]["temperature_c"] = 0.0
+    assert stored.steps["lasers"]["temperature_c"] == 22.4
+
+
+def test_same_result_with_one_worker(reader):
+    calib = reader.calibration()
+    a, b = (line_closures(reader, calib, SelfCalParams(max_frames=6, workers=n)) for n in (1, 4))
+    assert np.array_equal(a.error, b.error) and np.array_equal(a.cross, b.cross)
+
+
+def test_picture_that_cannot_be_read(reader):
+    class Broken:
+        def __getattr__(self, k):
+            return getattr(reader, k)
+
+        def __len__(self):
+            return len(reader)
+
+        def frame(self, i):
+            raise OSError("gone")
+
+    with pytest.raises(OSError):
+        line_closures(Broken(), reader.calibration())

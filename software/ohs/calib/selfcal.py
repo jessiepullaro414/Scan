@@ -23,21 +23,28 @@ the difference (mm, level minus upright) is fitted with the closures.
 **The ties (why this is not a free fit).** A wrong camera angle can be hidden by wrong sheets: every line then closes
 and every depth is wrong. Two scans 3 minutes apart with one calibration, fitted freely, moved the depth by 3.6 mm and
 0.6 mm. So every correction is tied to the calibration (:class:`SelfCalParams`, ``tie_*``), which closes the lines as
-well and keeps the change to what the lines really ask for. What the lines cannot see at all (the distance between
+well and keeps the change to what the lines really ask for. They cannot tell the two apart fully: with only the
+camera turned by 1 px (2 mm of stereo depth at 300 mm) and every sheet right, the sheets still follow by 0.1 to 0.6 mm
+of depth (simulator). What the lines cannot see at all (the distance between
 the cameras, so the size of everything) is never touched.
 
 **When it is used.** Fitted on every other second of the scan and judged on the seconds between: only when the lines
-there close clearly better (``min_gain``, ``min_gain_px``), and the crossings there do not part, is the correction,
+there close clearly better (``min_gain``, ``min_gain_px``), and the crossings there do not part (their typical gap is
+no larger and no more of them widen than narrow: a few false crossings cannot decide it), is the correction,
 fitted again on everything, given back.
-Otherwise the calibration comes back as it was, with the reason in the report. The stored file is never changed.
+Otherwise the calibration comes back as it was, with the reason in the report. The stored file is never changed, and a
+mended calibration has its own ``id`` and ``created`` (``report["stored_id"]`` names the one it came from).
 """
 
 from __future__ import annotations
 
+import copy
 import logging
+import uuid
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
+from datetime import datetime, timezone
 from typing import Any
 
 import numpy as np
@@ -237,11 +244,15 @@ def line_closures(reader: Any, calib: ScannerCalibration, params: SelfCalParams 
     crossings: list[tuple[float, ...]] = []
     if names and len(lit):
         with ThreadPoolExecutor(max_workers=max(1, int(p.workers)), thread_name_prefix="ohs-selfcal") as pool:
-            for done, part in enumerate(pool.map(one, lit)):
-                rows += part[0]
-                crossings += part[1]
-                if progress is not None:
-                    progress((done + 1) / len(lit))
+            try:
+                for done, part in enumerate(pool.map(one, lit)):
+                    rows += part[0]
+                    crossings += part[1]
+                    if progress is not None:
+                        progress((done + 1) / len(lit))
+            except BaseException:  # a picture that cannot be read: the ones still waiting are not read first
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
     if cancelled is not None and cancelled():
         raise InterruptedError("cancelled")
     a = np.vstack(rows) if rows else np.zeros((0, 11))
@@ -317,7 +328,7 @@ def _ties(c: Closures, p: SelfCalParams) -> np.ndarray:
 def _solve(c: Closures, J: np.ndarray, gap: np.ndarray, Jg: np.ndarray, use: np.ndarray, use_x: np.ndarray,
            ties: np.ndarray, start: np.ndarray, p: SelfCalParams) -> np.ndarray:
     """The correction to add to ``start`` (what was already applied): robust least squares on the points ``use`` and
-    the crossings ``use_x``, ``start`` + it tied to 0."""
+    the crossings ``use_x``, ``start`` + it tied to 0. A laser none of them is on keeps its ``start``."""
     _, inv, n = np.unique(c.lines[use], return_inverse=True, return_counts=True)
     use_x = use_x & np.isfinite(gap)
     A, e = np.vstack([J[use], Jg[use_x]]), np.r_[c.error[use], gap[use_x]]
@@ -325,10 +336,14 @@ def _solve(c: Closures, J: np.ndarray, gap: np.ndarray, Jg: np.ndarray, use: np.
                np.full(int(use_x.sum()), 1.0 / (p.crossings_alike * p.cross_sigma_mm ** 2))]
     far = np.r_[np.full(int(use.sum()), 0.3), np.full(int(use_x.sum()), 0.5)]  # beyond this (px, mm) it counts less
     prior = 1.0 / ties ** 2
+    pull = prior * start
+    for k in range(3, A.shape[1], 3):
+        if not A[:, k: k + 3].any():
+            pull[k: k + 3] = 0.0
     w, sol = np.ones(len(e)), np.zeros(A.shape[1])
     for _ in range(15):
         Aw = A * (w0 * w)[:, None]
-        sol = np.linalg.solve(A.T @ Aw + np.diag(prior), Aw.T @ e - prior * start)
+        sol = np.linalg.solve(A.T @ Aw + np.diag(prior), Aw.T @ e - pull)
         w = 1.0 / (1.0 + ((e - A @ sol) / far) ** 2)
     return sol
 
@@ -339,7 +354,8 @@ def _typical(x: np.ndarray) -> float:
 
 def fit_corrections(c: Closures, planes: dict[str, LaserPlane], params: SelfCalParams | None = None
                     ) -> tuple[np.ndarray, dict]:
-    """``(correction vector, {"judged_before_px", "judged_after_px", "gap_before_mm", "gap_after_mm"})`` from the
+    """``(correction vector, {"judged_before_px", "judged_after_px", "gap_before_mm", "gap_after_mm",
+    "gaps_narrower"})`` (the last: the share of the crossings whose gap narrows) from the
     closures ``c``: the vector (:func:`_jacobian`'s unknowns) fitted on everything, and the typical error of a whole
     line and the typical gap at a crossing on the blocks of time a fit on the other blocks never saw, without and
     with that fit (both halves judged by each other)."""
@@ -359,10 +375,12 @@ def fit_corrections(c: Closures, planes: dict[str, LaserPlane], params: SelfCalP
             left_x[half_x] = gap[half_x] - Jg[half_x] @ v
     ok = np.isfinite(left)
     sub = replace(c, **{k: getattr(c, k)[ok] for k in ("frame", "t", "laser", "level", "P", "x", "y", "slope", "error")})
+    seen = np.isfinite(left_x)
+    narrower = float(np.mean(np.abs(left_x[seen]) < np.abs(gap[seen]))) if seen.any() else float("nan")
     every, every_x = np.ones(len(c), dtype=bool), np.ones(len(gap), dtype=bool)
     return _solve(c, J, gap, Jg, every, every_x, ties, zero, p), {
         "judged_before_px": _line_error(sub, sub.error), "judged_after_px": _line_error(sub, left[ok]),
-        "gap_before_mm": _typical(gap[np.isfinite(left_x)]), "gap_after_mm": _typical(left_x)}
+        "gap_before_mm": _typical(gap[seen]), "gap_after_mm": _typical(left_x), "gaps_narrower": narrower}
 
 
 def apply_corrections(calib: ScannerCalibration, names: Sequence[str], pivots: dict[int, np.ndarray], v: np.ndarray
@@ -417,11 +435,17 @@ def self_calibrate(reader: Any, calib: ScannerCalibration, params: SelfCalParams
     rep["judged_px"] = {"before": round(before, 3), "after": round(after, 3)}
     rep["crossings"] = len(c0.cross)
     if len(c0.cross):
-        rep["judged_gap_mm"] = {"before": round(judged["gap_before_mm"], 3), "after": round(judged["gap_after_mm"], 3)}
-    if not (np.isfinite(after) and before - after >= max(p.min_gain * before, p.min_gain_px)):
+        rep["judged_gap_mm"] = {"before": round(judged["gap_before_mm"], 3), "after": round(judged["gap_after_mm"], 3),
+                                "narrower": round(judged["gaps_narrower"], 3)}
+    if not np.isfinite(after):
+        rep["judged_px"] = None
+        rep["reason"] = "the scan is too short to check a mended calibration on a part it was not fitted to"
+        return calib, rep
+    if not ( before - after >= max(p.min_gain * before, p.min_gain_px)):
         rep["reason"] = f"the calibration fits this scan as well as a mended one would ({before:.2f} px, {after:.2f} px)"
         return calib, rep
-    if len(c0.cross) >= p.min_crossings and not judged["gap_after_mm"] <= judged["gap_before_mm"]:
+    if len(c0.cross) >= p.min_crossings and not (judged["gap_after_mm"] <= judged["gap_before_mm"]
+                                                 and judged["gaps_narrower"] >= 0.5):
         rep["reason"] = ("a mended calibration would move the lasers apart where they cross "
                          f"({judged['gap_before_mm']:.2f} mm, {judged['gap_after_mm']:.2f} mm)")
         return calib, rep
@@ -443,7 +467,9 @@ def self_calibrate(reader: Any, calib: ScannerCalibration, params: SelfCalParams
     if not (np.isfinite(a) and b - a >= max(p.min_gain * b, p.min_gain_px)):  # measured again: it must really hold
         rep["reason"] = f"the mended calibration did not close the lines better when measured again ({b:.2f} px, {a:.2f} px)"
         return calib, rep
-    rep["used"] = True
+    out = replace(out, id=uuid.uuid4().hex, created=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                  steps=copy.deepcopy(calib.steps))
+    rep["used"], rep["stored_id"] = True, calib.id
     log.info("calibration mended from the scan's laser lines: %.2f -> %.2f px (%d lines), %s", b, a, rep["lines"],
              rep["corrections"])
     return out, rep
