@@ -11072,11 +11072,17 @@ laser map could have read another mesh's points. It is removed now.
 **Tests:** `tests/test_keep_measured_pieces.py` (16), and 201 more in the files round it; 8 of 9 deliberate faults were
 caught (the ninth gives the same result). The page: 103.
 
-**Not mended:** real surface no laser line crossed still goes (on the dark brackets 4.5 to 6.4 cm2 a scan). Measured, not
-built: counting, in the kept depth maps, the pictures that show a piece at its place against those that see through it.
-Over the same 72 meshes "seen once or more per point, seen through in under a tenth, 50 mm2 or more" keeps 30.1 of the
-33.5 cm2 of real part surface, where the laser rule keeps 8.5, and nothing wrong by more than 1 mm. The limits were
-chosen on these same meshes, so it needs scans it has not seen before it can be used.
+**Not mended:** real surface no laser line crossed still goes (on the dark brackets 4.5 to 6.4 cm2 a scan).
+
+**Tried and not built: counting who sees through a piece** (2026-12-17). In the depth maps, count for each point of a
+piece the pictures that show it at its place and those that see something farther there. Over the same 72 simulated
+meshes "seen once or more per point, seen through in under a tenth, 50 mm2 or more" keeps 30.1 of the 33.5 cm2 of real
+part surface, where the laser rule keeps 8.5, and nothing wrong by more than 1 mm. On three real scans (600 pictures
+each, the processor's matcher) it does nothing useful: it keeps 1, 0 and 2 pieces, and none of the 33 the lasers confirm.
+There is too little depth on bare metal to count: a point of the main surface that is in view and faces the camera has a
+depth that agrees in only 2 to 4 % of the pictures, a point of a loose piece mostly in none, and almost nothing is seen
+through either. Where the lasers can judge a piece, the count says nothing about it (rank correlation -0.06 to 0.15).
+Try it again only if bare metal gets much more depth.
 
 ## What the metrics mean
 
