@@ -701,6 +701,12 @@ _KEY_DOCS = {
     "camera.gain": "Raw driver gain value, or leave it out.",
     "camera.swap_lr": "true if the camera sends right|left. Check with `ohs preview` (key s).",
     "camera.second_index": "Fallback only: right camera of two separate UVC cameras (NOT synchronised).",
+    "camera.upside_down": (
+        "true if the cameras sit upside down inside the scanner (turned half a turn in the housing), so every\n"
+        "picture is upside down although the scanner is held the right way up. The app then shows the\n"
+        "pictures upright, left and right as you see them, and the 3D view upright. Display only: the\n"
+        "recordings, the calibration and the measuring are the same either way; no need to calibrate again."
+    ),
     "pico.port": 'Serial port, e.g. "COM5" or "/dev/ttyACM0". Leave it out to auto-detect (USB VID 0x2E8A).',
     "pico.imu_rate_hz": "IMU rate: 104, 208, 416 or 833 Hz.",
     "pico.heartbeat_s": (

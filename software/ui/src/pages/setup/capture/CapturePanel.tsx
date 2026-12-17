@@ -16,6 +16,8 @@ import { asPercent, gridPercent, KIND_META } from "../../../lib/setup";
 import { unlockAudio } from "../../../lib/sound";
 import { cn, clamp } from "../../../lib/util";
 import { useCalib } from "../../../store/calib";
+import { useUpsideDown } from "../../../store/device";
+import { turnCells } from "../../../lib/upsideDown";
 import { useUi } from "../../../store/ui";
 
 function Block({ title, children, aside, icon: Icon }: { title: string; children: ReactNode; aside?: ReactNode; icon?: typeof Camera }) {
@@ -75,6 +77,7 @@ export function CoverageStat({ kind }: { kind: CalibKind }) {
   const cols = useCalib((s) => s.live?.coverage?.cols ?? 8);
   const lp = useCalib((s) => (s.live?.kind === kind ? (s.live.coverage?.left_pct ?? null) : null));
   const rp = useCalib((s) => (s.live?.kind === kind ? (s.live.coverage?.right_pct ?? null) : null));
+  const turned = useUpsideDown();
   if (left === null) return null;
   const lc = left ? left.split(",").map(Number) : [];
   const rc = right ? right.split(",").map(Number) : null;
@@ -103,8 +106,18 @@ export function CoverageStat({ kind }: { kind: CalibKind }) {
       }
     >
       <div className="flex gap-3">
-        {one(rc ? "Left" : "Image", L, lc)}
-        {rc && R !== null ? one("Right", R, rc) : null}
+        {/* cameras mounted upside down: the maps turn with the pictures, the engine's right camera is on the left */}
+        {turned && rc && R !== null ? (
+          <>
+            {one("Left", R, turnCells(rc))}
+            {one("Right", L, turnCells(lc))}
+          </>
+        ) : (
+          <>
+            {one(rc ? "Left" : "Image", L, turned ? turnCells(lc) : lc)}
+            {rc && R !== null ? one("Right", R, rc) : null}
+          </>
+        )}
       </div>
     </Block>
   );
@@ -146,8 +159,11 @@ export function DiversityChips({ kind }: { kind: CalibKind }) {
     return d ? [d.flat, d.tilt_left, d.tilt_right, d.tilt_up, d.tilt_down, d.near, d.mid, d.far].join(",") : null;
   });
   const perLaser = useCalib((s) => kind === "lasers" && s.live?.kind === kind && !!s.live.lasers); // LaserEndsStat says it
+  const turned = useUpsideDown();
   if (!div) return null;
-  const v = div.split(",").map(Number);
+  const raw = div.split(",").map(Number);
+  // cameras mounted upside down: the camera's left tilt is the person's right, its up their down
+  const v = turned ? [raw[0], raw[2], raw[1], raw[4], raw[3], ...raw.slice(5)] : raw;
   const needTilt = kind !== "check";
   return (
     <Block title="Variety" icon={Sparkles}>

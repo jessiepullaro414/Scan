@@ -31,7 +31,8 @@ import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
 import type { HoleOutline, TrajectoryView } from "../../api/types";
 import { CameraRig } from "../../three/CameraRig";
-import { CV_TO_THREE_ROTATION, cvToThree } from "../../three/coords";
+import { cvMatrix, cvRotation, cvToThree, gridYUnder } from "../../three/coords";
+import { useUpsideDown } from "../../store/device";
 import { deviationOf } from "../../three/deviation";
 import { laserValuesOf } from "../../three/lasers";
 import { AxisGizmo, SceneGrid, StudioEnvironment, StudioLights, useThemeColors } from "../../three/Studio";
@@ -46,8 +47,8 @@ import { buildGrid, buildScreenMap, polygonMask, type DepthImage, type ScreenMap
 export type CompareMode = "now" | "before" | "overlay";
 export type SelectTool = "navigate" | "box" | "lasso" | "brush" | "connected";
 
-/** World frame (OpenCV) → three.js: 180° about X, as the scene group. */
-const CV_MATRIX = new Matrix4().makeRotationX(Math.PI);
+/** World frame (OpenCV) → three.js, as the scene group: 180° about X (about Y for cameras mounted upside down). */
+const CV_MATRIX = (): Matrix4 => cvMatrix();
 
 const HOLE_RGB = [0.95, 0.34, 0.29]; // #f2564b
 const FILL_RGB = [0.25, 0.73, 0.31]; // #3fb950: holes the fill would close
@@ -88,7 +89,7 @@ class DepthProbe {
 
   constructor() {
     this.mesh.matrixAutoUpdate = false;
-    this.mesh.matrix.copy(CV_MATRIX);
+    this.mesh.matrix.copy(CV_MATRIX());
     this.mesh.frustumCulled = false;
     this.scene.add(this.mesh);
   }
@@ -99,6 +100,7 @@ class DepthProbe {
       this.rt = new WebGLRenderTarget(W, H, { depthBuffer: true, stencilBuffer: false });
     }
     this.mesh.geometry = geometry;
+    this.mesh.matrix.copy(CV_MATRIX()); // the scene group's turn now
     this.mesh.matrixWorldNeedsUpdate = true;
     const s = geometry.boundingSphere!;
     const { c, p, f, color } = this.tmp;
@@ -365,7 +367,7 @@ function HoleHover({ holes, label, onHover }: { holes: HoleOutline[]; label: Ref
         y = e.clientY - r.top;
       if (e.buttons !== 0) return show(null, x, y);
       camera.updateMatrixWorld();
-      m.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).multiply(CV_MATRIX);
+      m.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).multiply(CV_MATRIX());
       const k = m.elements;
       const W = r.width,
         H = r.height;
@@ -557,7 +559,7 @@ function SelectionController({
         const H = Math.max(1, Math.round(size.height));
         const depth = through ? null : probe.read(gl, camera, mesh.geometry, W, H);
         const t1 = performance.now();
-        const mvp = new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).multiply(CV_MATRIX);
+        const mvp = new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse).multiply(CV_MATRIX());
         map = buildScreenMap(sel, mvp.elements, W, H, depth);
         cache.current = map;
         if (import.meta.env.DEV)
@@ -791,12 +793,13 @@ export function ProcessCanvas({
   // R23: the history's view of a removal: its own pair of meshes, no overlays of the mesh on screen
   const plain = !!before || !!removed;
 
+  const turned = useUpsideDown(); // cameras mounted upside down: the view turns about its line of sight
   const bounds = useMemo(() => {
     const g = mesh.geometry;
     const s = g.boundingSphere!;
     return { sphere: new Sphere(cvToThree(s.center), s.radius) };
-  }, [mesh]);
-  const gridY = useMemo(() => -(shown.geometry.boundingBox?.max.y ?? 0) - 0.5, [shown]);
+  }, [mesh, turned]);
+  const gridY = useMemo(() => gridYUnder(shown.geometry.boundingBox?.min.y ?? 0, shown.geometry.boundingBox?.max.y ?? 0, 0.5), [shown, turned]);
 
   // The deviation map's and the Lasers shading's readout under the cursor need raycasting: the tree is
   // built on first use only (indirect, so the mesh's triangle order, which the selection relies on, stays).
@@ -834,8 +837,8 @@ export function ProcessCanvas({
           // A selection tool takes the left button: then the right button orbits and the middle pans.
           mouseButtons={selecting ? { LEFT: -1 as MOUSE, MIDDLE: MOUSE.PAN, RIGHT: MOUSE.ROTATE } : { LEFT: MOUSE.ROTATE, MIDDLE: MOUSE.DOLLY, RIGHT: MOUSE.PAN }}
         />
-        <CameraRig getBounds={() => bounds.sphere} defaultDirection={VIEW_DIR} autoFrameKey={frameKey} />
-        <group rotation={CV_TO_THREE_ROTATION}>
+        <CameraRig getBounds={() => bounds.sphere} defaultDirection={VIEW_DIR} autoFrameKey={`${frameKey}:${turned}`} />
+        <group rotation={cvRotation(turned)}>
           {bvh ? (
             <Bvh firstHitOnly strategy={BVH_SPLIT_CENTER} indirect>
               {model}
@@ -854,6 +857,7 @@ export function ProcessCanvas({
         </group>
         {holes && holes.length && !plain ? <HoleHover holes={holes} label={holeLabel} onHover={setHoverHole} /> : null}
         <SelectionController
+          key={String(turned)}
           mesh={mesh}
           tool={tool}
           through={through}

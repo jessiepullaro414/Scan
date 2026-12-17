@@ -26,7 +26,8 @@ import { cn, storage, useHotkeys } from "../../lib/util";
 import { endingNotice } from "../../lib/focusStop";
 import { isSessionActive, useCalib } from "../../store/calib";
 import { useConnection } from "../../store/connection";
-import { useDevice } from "../../store/device";
+import { useDevice, useUpsideDown } from "../../store/device";
+import { seenSide, TURN_CLASS } from "../../lib/upsideDown";
 import { isLive, useSession } from "../../store/session";
 import { useSetup } from "../../store/setup";
 import { ErrorCallout, SimChip, StepFooter, StepHeader, StepPage } from "./common";
@@ -208,10 +209,11 @@ function useToneSetting(): [boolean, (on: boolean) => void] {
 
 function Preview() {
   const frame = useCalib((s) => s.previews.calib_left);
+  const turned = useUpsideDown(); // cameras mounted upside down: the picture turns, and that camera is the right one
   return (
     <div className="relative grid min-h-0 flex-1 place-items-center overflow-hidden rounded-xl border border-line bg-black">
       {frame ? (
-        <img src={frame.url} alt="The left camera's picture" className="h-full w-full object-contain" draggable={false} />
+        <img src={frame.url} alt={`The ${seenSide("left", turned)} camera's picture`} className={cn("h-full w-full object-contain", turned && TURN_CLASS)} draggable={false} />
       ) : (
         <span className="text-sm text-muted">Waiting for the camera…</span>
       )}

@@ -170,7 +170,9 @@ def _laser_per_view(report: dict, view_ids: Sequence[int]) -> list[dict]:
 
 
 # --------------------------------------------------------------------------- stereo
-def _stereo(value: Any, report: dict, view_ids: Sequence[int], truth: tuple | None) -> dict:
+def _stereo(value: Any, report: dict, view_ids: Sequence[int], truth: tuple | None, turned: bool = False) -> dict:
+    # [camera] upside_down: the engine's left camera is the person's right one (the words only)
+    lw, rw = ("right", "left") if turned else ("left", "right")
     rms = float(report.get("rms", float("nan")))
     cov_l, cov_r = float(report.get("coverage_left", 0.0)), float(report.get("coverage_right", 0.0))
     used, total = int(report.get("views_used", 0)), int(report.get("views_total", len(view_ids)))
@@ -186,10 +188,10 @@ def _stereo(value: Any, report: dict, view_ids: Sequence[int], truth: tuple | No
     metrics = [
         metric("How well the corners fit", f"{rms:.2f} px (want < 0.5 px)", rms < 0.5,
                "How far the detected corners are from where the calibration puts them. Lower is better."),
-        metric("Coverage, left camera", f"{100 * cov_l:.0f} % of the image (want > 60 %)", cov_l > 0.6,
+        metric(f"Coverage, {lw} camera", f"{100 * cov_l:.0f} % of the image (want > 60 %)", cov_l > 0.6,
                "How much of the picture the board corners reached. The image corners and edges pin down the lens."),
-        metric("Coverage, right camera", f"{100 * cov_r:.0f} % of the image (want > 60 %)", cov_r > 0.6,
-               "The same for the right camera."),
+        metric(f"Coverage, {rw} camera", f"{100 * cov_r:.0f} % of the image (want > 60 %)", cov_r > 0.6,
+               f"The same for the {rw} camera."),
         metric("Views used", f"{used} of {total} (aim for 15–25)", used >= 12,
                "Views where both cameras saw enough of the board."),
         metric("Views rejected", f"{rejected}", rejected == 0,
@@ -229,7 +231,7 @@ def _stereo(value: Any, report: dict, view_ids: Sequence[int], truth: tuple | No
     if n_bad:
         adv.append(advice(f"Drop the {n_bad} worst view{'s' if n_bad != 1 else ''} and calibrate again.", "remove_bad_views"))
     if cov <= 0.6:
-        side = "left" if cov_l <= cov_r else "right"
+        side = lw if cov_l <= cov_r else rw
         adv.append(advice(f"Add views with the board near the corners and edges of the {side} picture.", "add_views"))
     if tilt < 20.0:
         adv.append(advice("Add views with the board tilted 20–45° in different directions.", "add_views"))
@@ -399,7 +401,7 @@ def _planes_list(names: Sequence[str], planes: dict, report: dict) -> list[dict]
 
 
 def _lasers(planes: dict, report: dict, view_ids: Sequence[int], truth: tuple | None,
-            lines: Sequence[str] | None = None) -> dict:
+            lines: Sequence[str] | None = None, turned: bool = False) -> dict:
     lasers = report.get("lasers") or {}
     res = report.get("residuals") or {}
     region = report.get("region_used") or {}
@@ -546,7 +548,7 @@ def _lasers(planes: dict, report: dict, view_ids: Sequence[int], truth: tuple | 
             verdict = f"The laser points scatter around the lines ({fit} median): the laser points would be inaccurate."
     r = _result("lasers", grade, headline, verdict, metrics, adv, per_view, truth)
     r["planes"] = _planes_list(names, planes, report)
-    notes = [_renamed_words(fam) for fam, f in (report.get("families") or {}).items() if (f or {}).get("renamed")]
+    notes = [_renamed_words(fam) for fam, f in (report.get("families") or {}).items() if _wired_other_way(f or {}, turned)]
     if notes:  # information, not advice: the planes are right either way
         r["notes"] = notes
     return r
@@ -558,6 +560,22 @@ def _renamed_words(fam: str) -> str:
     return (f"The two {fam} lasers are wired the other way round from what their names say. The calibration allows "
             "for it. To make the brightness sliders and the self-test name the right one, choose their wires under "
             "Settings › Line lasers › Wiring.")
+
+
+def _wired_other_way(f: dict, turned: bool = False) -> bool:
+    """Are a family's lasers lit from each other's wire (``ohs.calib.laser_planes._name_by_geometry``)? With the
+    cameras mounted upside down (``turned``, [camera] upside_down) the planes' names by geometry come out in the
+    opposite order (x and y of the cameras are turned over, so is every sheet's intercept): a family renamed exactly
+    in reverse is wired as its names say, and one lit one at a time, every plane found and not renamed, is not.
+    This holds only while the setting is true to the housing: set by mistake, the note says the opposite."""
+    renamed = f.get("renamed") or {}
+    if not turned:
+        return bool(renamed)
+    names = list(f.get("names") or [])
+    if not f.get("one_at_a_time") or len(names) < 2 or int(f.get("planes_found", 0)) < len(names):
+        return False
+    reverse = {n: m for n, m in zip(names, reversed(names)) if n != m}
+    return renamed != reverse
 
 
 def _family_of(name: str) -> str | None:
@@ -905,18 +923,20 @@ def sim_truth(kind: str, value: Any, target: Any, truth: Any) -> tuple[list, dic
 
 # --------------------------------------------------------------------------- entry points
 def build_result(kind: str, value: Any, report: dict, *, view_ids: Sequence[int] = (), target: Any = None,
-                 truth: Any = None, sim: bool | None = None, lines: Sequence[str] | None = None) -> dict:
+                 truth: Any = None, sim: bool | None = None, lines: Sequence[str] | None = None,
+                 turned: bool = False) -> dict:
     """``CalibResult`` of a successful flow (``value``, ``report`` from ``capture.run_flow``).
 
     ``sim`` (default: a ``truth`` was given) marks a simulator session: its check ignores the
     engine's IMU part, which assumes a still board. ``lines``: the configured lasers, for a laser
-    report without ``names`` (default the two standard lasers).
+    report without ``names`` (default the two standard lasers). ``turned``: [camera] upside_down (the laser
+    result's note on the wiring, :func:`_wired_other_way`).
     """
     tr = sim_truth(kind, value, target, truth)
     if kind == "stereo":
-        return _stereo(value, report, view_ids, tr)
+        return _stereo(value, report, view_ids, tr, turned)
     if kind == "lasers":
-        return _lasers(value or {}, report, view_ids, tr, lines)
+        return _lasers(value or {}, report, view_ids, tr, lines, turned)
     if kind == "imu":
         return _imu(value, report, tr)
     if kind == "check":

@@ -27,6 +27,10 @@ class CameraParams:
     # the lasers / check calibration steps' exposure while they run (DirectShow / MSMF units, log2 s:
     # -6 = 15.6 ms), stepped by the paper's level within [-8, -4]; None = leave the camera alone
     calib_exposure: float | None = -6.0
+    # both cameras turned 180 degrees in the housing, as one unit: the app shows the pictures turned upright, the
+    # two panes swapped and the 3D view upright, and says left / right / up / down as the person sees them.
+    # Display and words only: the camera, the recordings, the calibration and every computation are unchanged.
+    upside_down: bool = False
 
 
 @dataclass

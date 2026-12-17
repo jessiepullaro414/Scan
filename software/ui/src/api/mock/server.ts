@@ -230,7 +230,15 @@ type JobMeta =
 class MockBackend {
   private opts: MockOptions;
   private clients = new Set<MockSocket>();
-  private device: DeviceState = {
+  /** The device state as sent: with `upside_down: true` while the demo's `[camera] upside_down` is on (as the engine). */
+  private get device(): DeviceState {
+    return (SETTINGS.camera as Record<string, unknown>).upside_down === true ? { ...this.deviceBase, upside_down: true } : this.deviceBase;
+  }
+  private set device(d: DeviceState) {
+    const { upside_down: _turned, ...rest } = d;
+    this.deviceBase = rest;
+  }
+  private deviceBase: DeviceState = {
     source: "none",
     connected: false,
     busy: null,

@@ -627,6 +627,12 @@ export class MockCalib {
     return null;
   }
 
+  /** [camera] upside_down (the demo's setting): the words say places and directions as the turned picture shows them. */
+  private seen(dir: "left" | "right" | "up" | "down"): string {
+    if (this.host.settings.camera.upside_down !== true) return dir;
+    return { left: "right", right: "left", up: "down", down: "up" }[dir];
+  }
+
   // ---------------------------------------------------------------- the simulated person
   private plan(): Plan {
     const kind = this.kind();
@@ -643,8 +649,8 @@ export class MockCalib {
     };
     if (kind === "stereo") {
       const { best, counts } = leastRegion();
-      if (counts[best] === 0) return plan(`Move the board to the ${REGION_NAMES[best]}`, { region: best });
-      for (const dir of TILT_DIRS) if (div[`tilt_${dir}` as const] === 0) return plan(`Tilt the board ${dir}, 20–45°`, { tilt: dir, region: best });
+      if (counts[best] === 0) return plan(`Move the board to the ${REGION_NAMES[this.host.settings.camera.upside_down === true ? 8 - best : best]}`, { region: best });
+      for (const dir of TILT_DIRS) if (div[`tilt_${dir}` as const] === 0) return plan(`Tilt the board ${this.seen(dir)}, 20–45°`, { tilt: dir, region: best });
       if (div.near === 0) return plan("Bring the board closer: about 230 mm", { distance: "closer" });
       if (div.far === 0) return plan("Move the board farther away: about 450 mm", { distance: "farther" });
       if (n < tmin) return plan(`Good: ${tmin - n} more view${tmin - n === 1 ? "" : "s"}, at new spots and tilts`, { region: best });
@@ -657,7 +663,7 @@ export class MockCalib {
       if (e && e.mid < 1) return plan("Hold the board: about 300 mm (12 in) from the scanner", { bin: "mid" });
       if (e && e.near < 2) return plan(`Move the board closer: about 200 mm (8 in) from the scanner${e.near ? again : ""}`, { distance: "closer", bin: "near" });
       if (e && e.far < 2) return plan(`Move the board farther away: about 420 mm (16 in) from the scanner${e.far ? again : ""}`, { distance: "farther", bin: "far" });
-      for (const dir of TILT_DIRS) if (div[`tilt_${dir}` as const] === 0) return plan(`Tilt the board ${dir}, up to 30°`, { tilt: dir });
+      for (const dir of TILT_DIRS) if (div[`tilt_${dir}` as const] === 0) return plan(`Tilt the board ${this.seen(dir)}, up to 30°`, { tilt: dir });
       return plan("That's enough: press Enter to calibrate");
     }
     // check
@@ -676,9 +682,9 @@ export class MockCalib {
     if (f.lines && f.distance !== null && f.centre && isStandard(this.lasers())) {
       const [lu, lv] = laserCross(f.distance);
       if (f.lines.vertical.count < LINE_MIN)
-        return { text: `The vertical line misses the white margin: move the board ${f.centre[0] < lu ? "right" : "left"}`, region: null, tilt: null, distance: null };
+        return { text: `The vertical line misses the white margin: move the board ${this.seen(f.centre[0] < lu ? "right" : "left")}`, region: null, tilt: null, distance: null };
       if (f.lines.horizontal.count < LINE_MIN)
-        return { text: `The horizontal line misses the white margin: move the board ${f.centre[1] < lv ? "down" : "up"}`, region: null, tilt: null, distance: null };
+        return { text: `The horizontal line misses the white margin: move the board ${this.seen(f.centre[1] < lv ? "down" : "up")}`, region: null, tilt: null, distance: null };
     } else if (f.lines && f.found) {
       const miss = this.counts(f.lines).missing[0];
       if (miss) {

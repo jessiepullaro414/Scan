@@ -17,6 +17,8 @@ import type { CheckPose } from "../../api/types";
 import { fmtAreaSize, kindName } from "../../lib/check";
 import { poseShort, scannerLines } from "../../lib/checkWhy";
 import { viewBus } from "../../three/viewBus";
+import { worldTurned } from "../../three/coords";
+import { fromUprightView } from "../../lib/upsideDown";
 import { overlayMaterial, RegionOverlay } from "./FitTool";
 import { CHECK_COLOR, type CheckLit } from "./useCheck";
 
@@ -76,7 +78,11 @@ export function CheckMark({ lit, geometry }: { lit: CheckLit; geometry: BufferGe
   useEffect(() => {
     if (!live || flown.has(lit)) return;
     flown.add(lit);
-    viewBus.emit({ type: "frame", animate: true, sphere: lit.view.sphere, direction: lit.view.direction, margin: 1.7 });
+    // worked out in the upright view's axes: turned with the view for cameras mounted upside down
+    const t = worldTurned();
+    const sphere = { ...lit.view.sphere, center: fromUprightView(lit.view.sphere.center, t) };
+    const direction = lit.view.direction ? fromUprightView(lit.view.direction, t) : undefined;
+    viewBus.emit({ type: "frame", animate: true, sphere, direction, margin: 1.7 });
   }, [live, lit]);
   return (
     <group>

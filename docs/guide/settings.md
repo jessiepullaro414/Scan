@@ -75,6 +75,12 @@ It needs a graphics card. Without one it has no effect, and thin walls can come 
 
 It is saved in the settings file as `[process] thin_walls`.
 
+## Cameras
+
+**The cameras are mounted upside down** (off): turn it on if the cameras sit upside down inside your scanner, so that every camera picture is upside down although you hold the scanner the right way up. The app then shows the pictures and the 3D view upright, with left and right as you see them. This holds for every scan you open, also for those you already have. Measuring, scans and the calibration stay as they are; there is no need to calibrate again. It takes effect at once.
+
+It is saved in the settings file as `[camera] upside_down`. After a scan or a calibration step the app may notice that the cameras are upside down and offer **Show them upright**, which turns this setting on. If you only held the scanner upside down (to reach under a part, for example), close the offer: the setting is about how the cameras are mounted.
+
 ## Line lasers
 
 **Line lasers**: how many line lasers your scanner has.
@@ -133,7 +139,7 @@ Open this box to see everything in the settings file, read only, with plain labe
 
 The engine reads the settings file once, when the app starts. The engine's code does not read it again while it runs, so **Read the file again** shows the settings the running engine holds, not your new edits:
 
-- A setting of the file that you change in the app (**Thin walls and edges** and **Line lasers** on this page, the camera and **Swap left and right** in Setup) is saved to the file and used by the running engine at once, from the next scan or mesh on. The camera choice and **Swap left and right** take effect when the camera connects again.
+- A setting of the file that you change in the app (**Thin walls and edges**, **Line lasers** and **The cameras are mounted upside down** on this page, the camera and **Swap left and right** in Setup) is saved to the file and used by the running engine at once, from the next scan or mesh on. The camera choice and **Swap left and right** take effect when the camera connects again.
 - A setting you change by editing the file takes effect only after you restart the app: close its window (or press Ctrl-C in the terminal) and run `ohs app` again.
 
 To edit the file:
@@ -153,7 +159,7 @@ The sections and their main values, with the defaults:
 |---|---|---|
 | **Folders and files** | not a section of the file | **Source**: the settings file the engine read (when there is no file and every value is its default, it shows *auto*); **Warnings**: what the engine found wrong in it. (The demo shows **Projects folder** and **Settings file** here instead.) |
 | **Folders** | `[paths]` | **Calibration file** (`~/.ohs/calibration.json`), **Recordings folder** (`~/OpenHandScan/scans`): where calibration recordings and command-line scans go; with the real engine also **Projects folder** (`~/OpenHandScan/projects`), the data folder (`~/.ohs/studio`) and the printables folder (`~/OpenHandScan/printables`) |
-| **Cameras** | `[camera]` | which camera (counted from 0), width and height (2560 × 800), **Camera format** (MJPG), exposure and gain (the camera's own), **Swap left and right** (off) |
+| **Cameras** | `[camera]` | which camera (counted from 0), width and height (2560 × 800), **Camera format** (MJPG), exposure and gain (the camera's own), **Swap left and right** (off); **The cameras are mounted upside down** is listed while it is on |
 | **Control board (Pico or ESP32)** | `[pico]` | serial port (automatic), **Motion sensor (IMU) rate** (416 Hz) |
 | **Lasers and dots** | `[emitters]` | **Dots in markers mode** (25 %), and the levels of the vertical laser, horizontal laser and dots for each use |
 | **Live preview** | `[live]` | scale (0.5), **Nearest depth** (150 mm), **Farthest depth** (450 mm), **Preview mesh detail** (automatic: 2 mm), **Most memory waiting for the disk** (1024 MB) and **Most time waiting for the disk** (20 s): while you record, frames wait in memory until they are saved to the disk. If the disk is too slow and more than this waits, the recording stops and keeps every frame saved so far. The smallest values allowed are 64 MB and 1 second. |
@@ -177,6 +183,7 @@ The full list of settings, with what each one does, is in [software/README.md](.
 | **Show the tracking numbers** | Settings, While scanning | Shows the match numbers beside the tracking state. | Off |
 | **Assistant** | Settings, Assistant | Who explains a scan's report: nobody, a local model, Claude or ChatGPT. | Off |
 | **Thin walls and edges** | Settings, Making the mesh | Keeps thin walls, ribs and edges from coming out too thick. Needs a graphics card. | Automatic |
+| **The cameras are mounted upside down** | Settings, Cameras | Shows the camera pictures and the 3D view upright when both cameras are upside down in the scanner. Measuring does not change. | Off |
 | **Line lasers** | Settings, Line lasers | Two or four line lasers. | Two (standard) |
 | **Stress check and lighter parts** | Settings, For 3D printing | Shows the viewer's stress check and "Make it lighter" for 3D printing. See [Stress check and lighter parts](stress-check.md). | Off |
 | **Each laser has its own wire** | Settings, Line lasers (4 lasers) | Each laser gets its own brightness; the laser calibration lights them one at a time. | On |

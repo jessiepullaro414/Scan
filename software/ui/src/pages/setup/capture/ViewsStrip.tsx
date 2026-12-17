@@ -6,6 +6,8 @@ import { focusAfterDelete } from "../../../lib/focusAfter";
 import { TWO_LASERS, viewLaserSummary } from "../../../lib/laserSet";
 import { cn } from "../../../lib/util";
 import { useCalib } from "../../../store/calib";
+import { useUpsideDown } from "../../../store/device";
+import { TURN_CLASS } from "../../../lib/upsideDown";
 
 function errTone(v: CalibView) {
   if (v.error_px === null) return null;
@@ -30,6 +32,7 @@ function Thumb({
 }) {
   const busy = useCalib((s) => s.action === "delete");
   const [failed, setFailed] = useState(false);
+  const turned = useUpsideDown(); // cameras mounted upside down: the thumbnail turns like the live picture
   const tone = errTone(v);
   const label = `View ${v.index + 1}${v.auto ? ", auto" : ", by hand"}${v.distance_mm !== null ? `, ${Math.round(v.distance_mm)}\u202fmm` : ""}${
     v.error_px !== null ? `, error ${v.error_px.toFixed(2)}\u202fpx${v.bad ? ", flagged bad" : ""}` : ""
@@ -48,7 +51,7 @@ function Thumb({
     >
       <div className="relative aspect-[1.6] w-full">
         {v.thumb_url && !failed ? (
-          <img src={v.thumb_url} alt="" className="absolute inset-0 h-full w-full object-cover" onError={() => setFailed(true)} draggable={false} loading="lazy" />
+          <img src={v.thumb_url} alt="" className={cn("absolute inset-0 h-full w-full object-cover", turned && TURN_CLASS)} onError={() => setFailed(true)} draggable={false} loading="lazy" />
         ) : (
           <div className="absolute inset-0 grid place-items-center text-white/40">
             <ImageOff size={16} aria-hidden />

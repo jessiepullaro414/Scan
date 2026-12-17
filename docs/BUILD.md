@@ -310,6 +310,10 @@ the back cover goes on.
    that opening and push it up into the socket from behind, holding it by its narrow sides with
    long-nose pliers. The plug's hard body may be up to about 26 mm long; a longer one touches the
    grip's front wall. Not tried on a build yet.
+4. **Which way up.** Before you close the head, look at the picture in the app (or `ohs preview`). If it
+   shows the room upside down, you can leave the board as it is: the scanner measures just as well, and
+   **The cameras are mounted upside down** in Settings, Cameras, shows everything upright. Turning the
+   board instead means calibrating the cameras, the lasers and the motion sensor again.
 
 ---
 

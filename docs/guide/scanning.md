@@ -140,6 +140,8 @@ Click the small picture to swap the two. Click the section's title to fold it aw
 
 The depth picture is empty where the scanner cannot measure: too close, too far, a shiny or dark surface, or no dots on it.
 
+If the pictures and the 3D view are upside down, the app may offer to show them upright after a scan: choose **Show them upright** if the cameras sit upside down inside your scanner, or turn on the setting in [Settings, Cameras](settings.md#cameras).
+
 ## The distance gauge
 
 The gauge on the right of the view shows the distance to the surface while you record. The bar runs from 150 mm (bottom) to 450 mm (top); the green band is 200 to 350 mm.
@@ -152,6 +154,10 @@ The gauge on the right of the view shows the distance to the surface while you r
 | **Move closer** | 350 to 450 mm | Move closer. |
 | **Too far** | over 450 mm | Move closer. |
 | **No surface** | none | Point the scanner at the part. |
+
+The cameras measure depth from 150 to 450 mm. Nearer than 150 mm the part drops out of the depth, so the scanner checks for that separately a few times a second. When a real part of the middle of the view is nearer than 150 mm, the gauge turns red and says **Too close**, and shows how near it is. If tracking is lost at that moment, the tracking badge says **Too close** and the banner says to move the scanner back. It clears about half a second after you move back.
+
+A dark, shiny or empty middle shows **No surface**, not "Too close". A finger or cable at the edge of the view does not set it off.
 
 Before a scan and while paused, the gauge says **While scanning**.
 

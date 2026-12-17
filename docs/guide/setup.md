@@ -92,6 +92,8 @@ Under **Cameras found** the app lists every camera of the computer. The scanner'
 
 **Swap left and right**: turn this on only if the camera calibration says left and right are swapped. It takes effect on the next connect.
 
+**Pictures upside down?** If both cameras sit upside down in your scanner, turn on **The cameras are mounted upside down** in [Settings, Cameras](settings.md#cameras). The two pictures then swap places and are shown upright, and the hints of the calibration steps say left, right, up and down as you see them. Do not use **Swap left and right** for this.
+
 Studio saves the camera you pick and the swap setting to the settings file (`~/.ohs/config.toml` by default). After a change, a box says **Reconnect to use the new camera settings**.
 
 Under **Control board (Pico or ESP32)** you see the serial port and the firmware. If the board is missing or answers with the wrong firmware, open **Flash or update the firmware**. It explains how to install MicroPython, copy the two firmware files with `mpremote`, and connect again. The full guide is [firmware/README.md](../../firmware/README.md).

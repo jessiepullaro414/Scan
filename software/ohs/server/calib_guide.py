@@ -1412,14 +1412,20 @@ def _distance_hint(kind: str, d: Detection | None, div: dict) -> dict | None:
     return None
 
 
-def _tilt_hint(div: dict, deg: str = "20–45°") -> dict | None:
+#: [camera] upside_down: the picture is shown turned 180 degrees, so a direction in the camera's picture is the
+#: opposite one as the person sees it (the words only; the counts and the hint's ``tilt`` stay the camera's)
+TURNED = {"left": "right", "right": "left", "up": "down", "down": "up"}
+
+
+def _tilt_hint(div: dict, deg: str = "20–45°", turned: bool = False) -> dict | None:
     words = {"left": "toward the left", "right": "toward the right", "up": "back, top edge away from you",
              "down": "forward, bottom edge away from you"}
     for t in TILT_NAMES:
         if div[f"tilt_{t}"] == 0:
+            w = words[TURNED[t] if turned else t]
             if t in ("left", "right"):
-                return _hint(f"Turn the board {deg} so it faces {words[t]}", tilt=t)
-            return _hint(f"Tip the board {deg} {words[t]}", tilt=t)
+                return _hint(f"Turn the board {deg} so it faces {w}", tilt=t)
+            return _hint(f"Tip the board {deg} {w}", tilt=t)
     return None
 
 
@@ -1472,8 +1478,10 @@ def _view_names(views: Sequence[Any]) -> tuple:
 
 
 def next_hint(kind: str, d: Detection | None, views: Sequence[Any], image_size: tuple[int, int],
-              target_views: tuple[int, int]) -> dict | None:
-    """What to do next (CalibHint), or None for the IMU."""
+              target_views: tuple[int, int], turned: bool = False) -> dict | None:
+    """What to do next (CalibHint), or None for the IMU. ``turned`` ([camera] upside_down): the words name places and
+    tilts as the person sees the turned picture; the hint's ``region`` stays in the camera's picture (the app turns
+    it with the picture)."""
     if kind == "imu":
         return None
     div = diversity(kind, views)
@@ -1490,8 +1498,9 @@ def next_hint(kind: str, d: Detection | None, views: Sequence[Any], image_size: 
         fewest = min(counts.values())
         if fewest == 0:
             r = min(REGION_ORDER, key=lambda k: (counts[k], REGION_ORDER.index(k)))
-            return _hint(f"Move the board to {REGION_NAMES[r]} of the picture", region=r)
-        h = _tilt_hint(div)
+            seen = (2 - r[0], 2 - r[1]) if turned else r
+            return _hint(f"Move the board to {REGION_NAMES[seen]} of the picture", region=r)
+        h = _tilt_hint(div, turned=turned)
         if h is not None:
             return h
         h = _distance_hint(kind, d, div)
@@ -1509,7 +1518,7 @@ def next_hint(kind: str, d: Detection | None, views: Sequence[Any], image_size: 
             labels = [line_label(n) for n in unseen]
             who = labels[0] if len(labels) == 1 else ", ".join(labels[:-1]) + " and " + labels[-1]
             return _hint(UNSEEN_HINT.format(who=who, s="s" if len(unseen) > 1 else "", finish=finish_label(kind)))
-        h = _tilt_hint(div, "15–30°")
+        h = _tilt_hint(div, "15–30°", turned=turned)
         if h is not None:
             return h
     elif kind == "check":

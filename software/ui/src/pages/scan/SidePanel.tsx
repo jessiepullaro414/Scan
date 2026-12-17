@@ -33,7 +33,8 @@ import { useSetup } from "../../store/setup";
 import { setupTimeText } from "../../lib/setup";
 import { navigate, paths } from "../../lib/router";
 import { cn, useTicker } from "../../lib/util";
-import { SOURCE_LABEL, useDevice } from "../../store/device";
+import { SOURCE_LABEL, useDevice, useUpsideDown } from "../../store/device";
+import { seenSide, sideWord, TURN_CLASS } from "../../lib/upsideDown";
 import { useLive } from "../../store/live";
 import { useProjects } from "../../store/projects";
 import { isLive, useSession } from "../../store/session";
@@ -92,12 +93,16 @@ export function CameraPreviews() {
   const depth = useLive((s) => s.previews.depth);
   const connected = useDevice((s) => !!s.device?.connected);
   const [swap, setSwap] = useState(false);
+  // cameras mounted upside down: both pictures turn (a transform, nothing per frame), and the engine's left camera
+  // is the person's right one
+  const turned = useUpsideDown();
+  const side = seenSide("left", turned);
   useTicker(1000);
   const main = swap ? depth : left;
   const inset = swap ? left : depth;
   const stale = !!main && performance.now() - main.at > 2500;
-  const mainLabel = swap ? "Depth" : "Left · lasers";
-  const insetLabel = swap ? "left camera" : "depth";
+  const mainLabel = swap ? "Depth" : `${sideWord("left", turned)} · lasers`;
+  const insetLabel = swap ? `${side} camera` : "depth";
 
   return (
     <PanelSection
@@ -110,7 +115,12 @@ export function CameraPreviews() {
     >
       <div className="relative aspect-[16/10] w-full overflow-hidden rounded-lg border border-line bg-black">
         {main ? (
-          <img src={main.url} alt={swap ? "Colourised depth map" : "Left camera with the laser overlay"} className="absolute inset-0 h-full w-full object-contain" draggable={false} />
+          <img
+            src={main.url}
+            alt={swap ? "Colourised depth map" : `${sideWord("left", turned)} camera with the laser overlay`}
+            className={cn("absolute inset-0 h-full w-full object-contain", turned && TURN_CLASS)}
+            draggable={false}
+          />
         ) : (
           <div className="absolute inset-0 grid place-items-center text-center">
             <div className="flex flex-col items-center gap-1.5 px-6 text-xs text-white/50">
@@ -133,7 +143,7 @@ export function CameraPreviews() {
             aria-label={`Swap: show the ${insetLabel} large`}
             title={`Show the ${insetLabel} large`}
           >
-            <img src={inset.url} alt="" className="h-full w-full object-contain" draggable={false} />
+            <img src={inset.url} alt="" className={cn("h-full w-full object-contain", turned && TURN_CLASS)} draggable={false} />
           </button>
         ) : null}
       </div>

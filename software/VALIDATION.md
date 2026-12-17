@@ -11206,6 +11206,15 @@ of the box nearer than 150 mm and a quarter of what is measured there, until und
 Its near distances agree with the live-size matcher searching from 90 mm within 3 mm. A dark, empty or plain middle
 gives no reading (texture under 2 grey levels, matches at the end of the range are not counted).
 
+## Cameras mounted upside down (FEATURE_PLAN X4u, 2026-12-16)
+
+The owner's scanner has both cameras turned by half a turn. `[camera] upside_down` turns what is shown, nothing that is
+measured: `tests/test_upside_down.py` compares the settings, the device answer and the engine's words with the switch
+off and on, and with the switch off nothing that is sent changes. The offer to turn it on votes with the motion
+sensor's gravity over the scan (400 samples or more). On the simulator's hand-held motion: no offer for a scanner held
+upright, pointed 45 or 80 degrees down, on its side or on its back, nor for hand-held scans (3 seeds); an offer when
+turned level, turned and pointed 45 degrees down, and rolled by 150 degrees.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

@@ -40,15 +40,23 @@ import { useProjects } from "../../store/projects";
 import { useSession } from "../../store/session";
 import { toast } from "../../store/toasts";
 import { CameraRig } from "../../three/CameraRig";
-import { boundsOf, CV_TO_THREE_ROTATION, cvToThree, matrixFromRowMajor } from "../../three/coords";
+import { boundsOf, cvRotation, cvToThree, gridYUnder, matrixFromRowMajor } from "../../three/coords";
+import { useUpsideDown } from "../../store/device";
 import { clayMatcap, liveMeshMaterial, SRGB_TO_LINEAR } from "../../three/materials";
 import { vertexNormals } from "../../three/normals";
 import { ScannerGlyph } from "../../three/ScannerGlyph";
 import { AxisGizmo, SceneGrid, StudioEnvironment, StudioLights, useThemeColors } from "../../three/Studio";
 import { viewBus, type FrameSphere } from "../../three/viewBus";
 
-/** Bounds of the current live model, shared with the camera rig (three.js coordinates). */
-const liveModel: { sphere: Sphere | null; boxCv: Box3 | null } = { sphere: null, boxCv: null };
+/** Bounds of the current live model, shared with the camera rig (`sphere` in three.js coordinates; `sphereCv` and
+ * `boxCv` in the world frame, kept so that the three.js ones follow when the cameras' setting is switched). */
+const liveModel: { sphere: Sphere | null; sphereCv: Sphere | null; boxCv: Box3 | null } = { sphere: null, sphereCv: null, boxCv: null };
+
+/** Sets the live model's bounds from its world-frame sphere (three.js's sphere follows the world group's turn). */
+function setLiveSphere(s: Sphere | null): void {
+  liveModel.sphereCv = s ? s.clone() : null;
+  liveModel.sphere = s ? new Sphere(cvToThree(s.center), s.radius) : null;
+}
 
 /** Default view before any data: behind and above the first scanner pose, looking at the working range. */
 const HOME_TARGET = new Vector3(0, 0, -260);
@@ -156,7 +164,7 @@ function LiveMesh({ onBounds }: { onBounds: (boxCv: Box3 | null) => void }) {
       const pose = useLive.getState().pose;
       const c = cvToThree(s.center);
       if (!pose) return { center: [c.x, c.y, c.z], radius: s.radius };
-      const p = new Vector3(pose.T[3], -pose.T[7], -pose.T[11]);
+      const p = cvToThree(new Vector3(pose.T[3], pose.T[7], pose.T[11]));
       const d = p.distanceTo(c);
       if (d + 60 <= s.radius) return { center: [c.x, c.y, c.z], radius: s.radius };
       const r = (d + 60 + s.radius) / 2;
@@ -170,7 +178,7 @@ function LiveMesh({ onBounds }: { onBounds: (boxCv: Box3 | null) => void }) {
       if (!m || m.header.triangles === 0 || count === 0) {
         obj.visible = false;
         if (count === 0) {
-          liveModel.sphere = null;
+          setLiveSphere(null);
           liveModel.boxCv = null;
           framed = false;
           follow = true;
@@ -183,7 +191,7 @@ function LiveMesh({ onBounds }: { onBounds: (boxCv: Box3 | null) => void }) {
       if (obj.geometry !== g) obj.geometry = g;
       obj.visible = true;
       const s = g.boundingSphere!;
-      liveModel.sphere = new Sphere(cvToThree(s.center), s.radius);
+      setLiveSphere(s);
       liveModel.boxCv = g.boundingBox!.clone();
       onBoundsRef.current(liveModel.boxCv);
       if (!framed) {
@@ -292,6 +300,8 @@ function GhostScanner() {
   const group = useRef<Group>(null);
   const mats = useRef<Array<Material & { opacity: number }>>([]);
   const c = useThemeColors();
+  // the label above the ghost as the view shows it: the scanner's -y is up, or down when the view is turned
+  const turned = useUpsideDown();
   const matrix = useMemo(() => (ghost ? matrixFromRowMajor(ghost.T) : null), [ghost]);
   const visible = !!matrix && lost && live;
 
@@ -316,7 +326,7 @@ function GhostScanner() {
   return (
     <group ref={group} matrix={matrix} matrixAutoUpdate={false}>
       <ScannerGlyph color={c.ghost} opacity={0.9} dashed fillOpacity={0.12} />
-      <Html position={[30, -58, 0]} center zIndexRange={[20, 0]} className="html-label">
+      <Html position={turned ? [-30, 58, 0] : [30, -58, 0]} center zIndexRange={[20, 0]} className="html-label">
         <div className="flex animate-pop-in items-center gap-1.5 rounded-full border border-white/20 bg-[rgb(242_86_75/0.92)] px-3 py-1 text-xs font-semibold text-white shadow-lg">
           <RotateCcw size={13} strokeWidth={2.4} aria-hidden /> Return here
         </div>
@@ -477,7 +487,7 @@ function FinishedMesh({ geometry, onBounds }: { geometry: BufferGeometry; onBoun
   useEffect(() => {
     // "F" frames this mesh now; the grid moves under it; the camera stays where it is
     const s = geometry.boundingSphere;
-    if (s) liveModel.sphere = new Sphere(cvToThree(s.center), s.radius);
+    if (s) setLiveSphere(s);
     liveModel.boxCv = geometry.boundingBox?.clone() ?? null;
     onBounds(liveModel.boxCv);
   }, [geometry]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -489,14 +499,26 @@ function Scene({ showGrid, showTrail }: { showGrid: boolean; showTrail: boolean 
   const [gridY, setGridY] = useState(-110);
   const lastGrid = useRef(-110);
   const finished = useFinishedMesh();
+  const turned = useUpsideDown(); // cameras mounted upside down: the view turns about its line of sight
   const onBounds = (boxCv: Box3 | null) => {
-    // Grid just under the model: three.js min y = −(OpenCV max y).
-    const y = boxCv ? -boxCv.max.y - 1 : -110;
+    // Grid just under the model: three.js min y = −(OpenCV max y) (OpenCV min y for cameras mounted upside down).
+    const y = boxCv ? gridYUnder(boxCv.min.y, boxCv.max.y, 1) : -110;
     if (Math.abs(y - lastGrid.current) > 3) {
       lastGrid.current = y;
       setGridY(y);
     }
   };
+  // the setting switched with a model shown: the floor and the sphere "F" frames follow the turned world at once,
+  // and the view frames the model from the usual side, as the viewer pages do (not on the first render)
+  const lastTurned = useRef(turned);
+  useEffect(() => {
+    if (lastTurned.current === turned) return;
+    lastTurned.current = turned;
+    setLiveSphere(liveModel.sphereCv);
+    onBounds(liveModel.boxCv);
+    const s = liveModel.sphere;
+    if (s) viewBus.emit({ type: "frame", animate: false, direction: HOME_DIR, sphere: { center: [s.center.x, s.center.y, s.center.z], radius: s.radius }, margin: 0.92 });
+  }, [turned]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <>
       <StudioEnvironment intensity={0.5} />
@@ -512,7 +534,7 @@ function Scene({ showGrid, showTrail }: { showGrid: boolean; showTrail: boolean 
         maxDistance={9000}
       />
       <CameraRig getBounds={() => liveModel.sphere ?? HOME_SPHERE} defaultDirection={HOME_DIR} />
-      <group rotation={CV_TO_THREE_ROTATION}>
+      <group rotation={cvRotation(turned)}>
         <group visible={!finished}>
           <LiveMesh onBounds={onBounds} />
         </group>

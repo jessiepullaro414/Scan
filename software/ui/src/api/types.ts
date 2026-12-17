@@ -53,6 +53,12 @@ export type DeviceState = {
   /** The IMU chip's temperature in °C: live from firmware 1.1+ (about once a second while the IMU
    * streams), or as recorded for a replay. Null when unknown. */
   imu_temp_c?: number | null;
+  /** `[camera] upside_down`: present (true) only while the cameras are set as mounted upside down; the app turns its
+   * pictures, swaps the two panes and turns the 3D views (lib/upsideDown.ts). Display only. */
+  upside_down?: true;
+  /** Only while offered: the motion sensor says the pictures were upside down for most of a scan or a calibration's
+   * views, and the setting is off. The app offers to switch it on; it never switches by itself. */
+  upside_down_hint?: { source: "scan" | "calibration"; share: number };
 };
 
 export type ScanMode = "markerless" | "markers";
@@ -733,7 +739,8 @@ export type CalibLive = {
 };
 
 // ------------------------------------------------------------------ M2 request / reply bodies
-export type CameraSettingsBody = { index?: number; swap_lr?: boolean };
+/** `upside_down`: the cameras are mounted upside down (display only; holds at once, also during a scan). */
+export type CameraSettingsBody = { index?: number; swap_lr?: boolean; upside_down?: boolean };
 /** `[process] thin_walls`: keep thin walls and edges from swelling in the mesh. "auto" turns it on for scans
  * without markers and leaves marker mode as it was; "on" and "off" force it. */
 export type ThinWalls = "auto" | "on" | "off";

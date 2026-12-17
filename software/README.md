@@ -447,6 +447,10 @@ exposures avoid motion blur but darken the image. Try values live with `+`/`-` i
 then write the one you like into `[camera] exposure = -8`. On Linux (V4L2) the unit is 100 us
 (`50` = 5 ms). Leave `exposure` out to keep the camera's automatic setting.
 
+**Pictures upside down (`upside_down`).** If both cameras sit upside down in the scanner, set `[camera] upside_down = true` (or
+the switch in Settings, Cameras). Only the app's display turns: measuring, recordings and the calibration stay as they are. `ohs preview`
+still shows the pictures as the cameras send them.
+
 **Left and right swapped (`swap_lr`).** Symptoms: no depth at all in `ohs preview` (key `d`),
 nothing tracks, or stereo calibration fails or gives a strange baseline. In the raw preview, a
 near object must appear further *right* in the left half than in the right half. Press `s` in

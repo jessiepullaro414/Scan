@@ -773,6 +773,10 @@ class Studio:
                                   emitters_on=lambda: dev.scan_emitters_on(mode), emitters_off=dev.emitters_off,
                                   notify=self.notify, has_emitters=dev.has_pico,
                                   on_record_stopped=lambda sid, why: self._events.put(("record_stopped", sid, why)))
+            if not self.cfg.camera.upside_down and (calib.imu is not None or dev.imu_available()):
+                from ohs.server.upright import UprightVote  # the notice "the cameras seem upside down" (display only)
+
+                session.upright = UprightVote(R_ci=calib.imu.R_ci if calib.imu is not None else None)
             # Make mesh, align and the like wait while the scan runs, from before its start: it needs every frame (a
             # second start was refused above, so this never touches a running scan's hold)
             self.jobs.hold()
@@ -873,6 +877,7 @@ class Studio:
             scan = {"id": s.scan_id, "status": "recorded", **fields}
         self.last_session = s
         self.session = None
+        self.offer_upside_down("scan", getattr(s, "upright", None), publish=False)
         self.publish_session()
         self.publish_device()
         msg = f"Scan saved: {fields['n_frames']} frames, {fields['duration_s']:.1f} s"
@@ -994,6 +999,8 @@ class Studio:
             out[f.name] = jsonable(dataclasses.asdict(getattr(cfg, f.name)))
         if isinstance(out.get("lasers"), dict) and not out["lasers"].get("channels"):
             out["lasers"].pop("channels", None)  # no wiring set: the lasers section as before
+        if isinstance(out.get("camera"), dict) and not out["camera"].get("upside_down"):
+            out["camera"].pop("upside_down", None)  # cameras the right way up: the camera section as before
         out["source"] = str(cfg.source) if cfg.source else None
         out["warnings"] = list(cfg.warnings)
         out["effective"] = {"projects_dir": str(self.projects_dir), "demo_dir": str(self.demo_dir),
@@ -1009,8 +1016,10 @@ class Studio:
         return out
 
     # ------------------------------------------------------------------ settings (M2)
-    def set_camera_settings(self, index: int | None = None, swap_lr: bool | None = None) -> dict:
-        """Save ``camera.index`` / ``camera.swap_lr`` to the config file; used on the next connect."""
+    def set_camera_settings(self, index: int | None = None, swap_lr: bool | None = None,
+                            upside_down: bool | None = None) -> dict:
+        """Save ``camera.index`` / ``camera.swap_lr`` to the config file; used on the next connect.
+        ``camera.upside_down`` (display and words only) holds at once, also during a scan or a calibration."""
         from ohs.app.config import ConfigError, set_config_values
 
         updates: dict[str, Any] = {}
@@ -1018,11 +1027,15 @@ class Studio:
             updates["index"] = int(index)
         if swap_lr is not None:
             updates["swap_lr"] = bool(swap_lr)
+        turn = upside_down is not None and bool(upside_down) != bool(self.cfg.camera.upside_down)
+        only_turn = upside_down is not None and index is None and swap_lr is None  # display only: any time
         with self._lock:
-            if self.session is not None and self.session.active:
+            if not only_turn and self.session is not None and self.session.active:
                 raise ApiError(409, "A scan is running.", "Stop the scan before changing the camera settings.")
-            if self.calibration.active:
+            if not only_turn and self.calibration.active:
                 raise self.calibration.busy("Finish or cancel it before changing the camera settings.")
+            if turn:
+                updates["upside_down"] = bool(upside_down)
             if updates:
                 try:
                     set_config_values({"camera": updates}, self.config_path, cfg=self.cfg)
@@ -1030,10 +1043,35 @@ class Studio:
                     log.warning("the camera settings could not be saved to %s: %s", self.config_path, e)
                     raise ApiError(500, f"The camera settings could not be saved to the settings file "
                                         f"{self.config_path}.", SETTINGS_FILE_HINT) from e
-        if updates:
+        if turn:
+            if upside_down:
+                self.devices.upside_down_hint = None  # switched on: nothing left to offer
+            self.publish_device()  # the app turns its pictures and its 3D view at once
+        if set(updates) - {"upside_down"}:
             self.notify("info", "Camera settings saved"
                         + (". Connect the camera again to use them." if self.devices.source == "camera" else "."))
+        elif turn:
+            self.notify("info", "The pictures are now shown upright for cameras mounted upside down." if upside_down
+                        else "The pictures are now shown as the cameras send them.")
         return self.settings()
+
+    def offer_upside_down(self, source: str, vote: Any, publish: bool = True) -> None:
+        """The notice "the cameras seem to be mounted upside down" (``source``: "scan" or "calibration"), offered
+        when the setting is off and the motion sensor's ``vote`` (:class:`ohs.server.upright.UprightVote`) says so.
+        Never switches the setting: the device state carries the offer until the setting is switched on."""
+        if vote is None or self.cfg.camera.upside_down or self.devices.upside_down_hint is not None:
+            return
+        try:
+            if not vote.says_turned():
+                return
+            c = vote.counts()
+        except Exception:  # a notice only: never at the cost of the scan or the calibration
+            log.exception("reading the motion sensor's vote failed")
+            return
+        log.info("the cameras seem to be mounted upside down (%s): %s", source, c)
+        self.devices.upside_down_hint = {"source": str(source), "share": round(c["turned"] / max(c["counted"], 1), 2)}
+        if publish:
+            self.publish_device()
 
     def set_process_settings(self, thin_walls: str | None = None, stress_check: bool | None = None) -> dict:
         """Save ``process.thin_walls`` ("auto", "on" or "off") and ``process.stress_check`` (the viewer's stress

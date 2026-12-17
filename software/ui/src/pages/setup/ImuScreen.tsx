@@ -22,6 +22,8 @@ import { cn, clamp, useHotkeys } from "../../lib/util";
 import { SHEETS } from "../../lib/shortcuts";
 import { ShortcutButton, ShortcutSheet } from "../../components/ShortcutSheet";
 import { useCalib } from "../../store/calib";
+import { useUpsideDown } from "../../store/device";
+import { sideWord } from "../../lib/upsideDown";
 import { useJobs } from "../../store/jobs";
 import { SoundToggle } from "./capture/CapturePanel";
 import { CalibImage } from "./capture/LiveView";
@@ -152,6 +154,7 @@ function Axes({ active }: { active: number | null }) {
 
 function SmallPreview() {
   const ref = useRef<HTMLDivElement>(null);
+  const turned = useUpsideDown();
   const [w, setW] = useState(0);
   useEffect(() => {
     const el = ref.current;
@@ -162,7 +165,7 @@ function SmallPreview() {
   }, []);
   return (
     <div ref={ref} className="w-full">
-      {w > 40 ? <CalibImage camera="calib_left" kind="imu" label="Left camera" primary={false} size={{ w, h: Math.round(w / 1.6) }} heatmap={false} /> : null}
+      {w > 40 ? <CalibImage camera="calib_left" kind="imu" label={`${sideWord("left", turned)} camera`} primary={false} size={{ w, h: Math.round(w / 1.6) }} heatmap={false} /> : null}
     </div>
   );
 }

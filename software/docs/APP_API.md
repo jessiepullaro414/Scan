@@ -136,6 +136,8 @@ Everything above is implemented as written. Where the contract was silent or amb
   - Sliding counts even with the gyro, which holds rotations only; turning counts only without the gyro.
   - The processing report has the share of tracked frames with each, in `frames.weak`.
 - `DeviceState`: `error` (the last device failure), `warnings` (strings), `imu_stream` (bool), `camera.info.measured_fps` / `frames` / `frame_size`, `pico.imu` / `port` / `error`.
+- `DeviceState.upside_down?: true` while the setting is on; `DeviceState.upside_down_hint?: {source: "scan"|"calibration", share: number}` when the motion sensor says the cameras look at the world upside down and the setting is off (`share`: the part of the frames that say so). The UI offers **Show them upright** once.
+- `status.distance_mm`: the median valid live depth in the middle 40 % of the picture. While the part is nearer than `live.depth_min_mm`, it is instead the median distance of the near part (a value under `depth_min_mm`; from a small separate stereo match, 5 per second, held 0.6 s). Clients treat anything under 150 as "too close". `null`: no surface measured.
 - `DeviceState.imu_temp_c` (number or null): the IMU chip's temperature in °C, rounded to 0.1. It is live from firmware 1.1+ (about once a second while the IMU streams), or as recorded for a replay or the simulator, and null when there has been no reading for 10 s. A `device` message goes out when it has moved 0.5 °C. Recordings store every reading as a `temperature` event, and a scan starts with the latest one.
 - `SessionState`: `name` (the scan name) while a scan is active. The `POST /api/scan/rewind` reply also has `rewind: {t0, t1, seconds, dropped_frames, kept_frames, rebuilt_keyframes, rebuild_s}`.
 - `POST /api/scan/rewind`, since FEATURE_PLAN D2 (2026-12-15): 503 "The rewind did not start in time, so nothing was rewound." means the command was cancelled before the scan thread took it (it will not run later); 503 "The rewind is taking long. It goes on: the scan goes back N s when it ends." means it is running and will finish; 409 while the live preview is off after repeated errors says when it tries again. The route no longer holds the app's lock while it waits, so `POST /api/scan/stop` is not held behind a rewind.
@@ -312,7 +314,7 @@ type CalibLive = {
 | `POST /api/setup/dismiss` | `{dismissed: bool}` | `SetupState` |
 | `POST /api/setup/selftest` | | `Job` (kind `selftest`, result `SelfTestResult`). While it runs, `job.message` is the instruction for the user (e.g. "Press and release the trigger now"). |
 | `GET /api/setup/devices` | | `DevicesProbe` (cameras found, the Pico's serial port) |
-| `POST /api/settings/camera` | `{index?: int, swap_lr?: bool}` | `Settings`. Written to the config file; takes effect on the next connect. |
+| `POST /api/settings/camera` | `{index?: int, swap_lr?: bool, upside_down?: bool}` | `Settings`. Written to the config file; `index` and `swap_lr` take effect on the next connect, `upside_down` at once. |
 | `POST /api/settings/process` | `{thin_walls?: "auto" \| "on" \| "off"}` | `Settings`. Written to the config file (`[process] thin_walls`); the next mesh uses it. |
 | `POST /api/settings/lasers` | `{lines?: string[], own_channels?: boolean, brightness?: Record<string, number>, channels?: Record<string, string>}` (at least one) | `Settings`. The build's line lasers, their wiring and each laser's brightness, written to the config file (`[lasers] lines`, `own_channels`, `brightness`, `channels`). See "Line lasers" below. |
 | `GET /api/setup/printables` | | `Printables` (what was generated last; `files` empty before) |
@@ -423,7 +425,8 @@ Everything in the M2 section is implemented as written, with these clarification
 - `POST /api/settings/camera` returns the same object as `GET /api/settings`.
 - `POST /api/settings/process` (added 2026-11-14) returns it too. `thin_walls` is the mesh model's short band behind the surface (`VALIDATION.md`, "A band that is short only behind the surface"): `"auto"` turns it on for scans without markers and leaves marker mode as it was, `"on"` and `"off"` force it. A job reads the setting when it starts, so a mesh that is being made is not affected. An engine without this route answers 404 or 405, and its `settings.process` has no `thin_walls`: the UI then hides the control.
   - Errors: 422 for any other value; 500 when the config file cannot be written.
-  - Errors: 422 for an index outside 0–63; 409 during a scan or a calibration.
+  - Errors: 422 for an index outside 0–63; 409 during a scan or a calibration (not for `upside_down` alone, which only changes what is shown).
+  - `upside_down` (added 2026-12-17): both cameras are mounted upside down as one unit. Only the display changes: the client turns the pictures and the 3D view by half a turn and swaps the two panes. Pictures, poses, recordings and calibrations on the wire stay as the cameras made them. `Settings.camera.upside_down` is present only while it is true.
   - It updates the running config too and takes effect on the next connect.
   - The file written is `Settings.effective.config_path` (*extra*, along with `data_dir`, `printables_dir` and `sim_calibration`). When there is no file, the commented template is written first. Comments and other lines are kept.
 

@@ -349,7 +349,17 @@ export class MockSetup {
       cam.index = i;
     }
     if (body.swap_lr !== undefined) cam.swap_lr = !!body.swap_lr;
-    this.host.log("info", "Camera settings saved to ~/.ohs/config.toml: they take effect on the next connect");
+    // [camera] upside_down (display only, holds at once): absent while off, as the engine sends it
+    const turn = body.upside_down !== undefined && !!body.upside_down !== (cam.upside_down === true);
+    if (turn) {
+      if (body.upside_down) cam.upside_down = true;
+      else delete cam.upside_down;
+      this.host.patchDevice({}); // the device state says it at once
+    }
+    if (body.index !== undefined || body.swap_lr !== undefined)
+      this.host.log("info", "Camera settings saved to ~/.ohs/config.toml: they take effect on the next connect");
+    else if (turn)
+      this.host.log("info", body.upside_down ? "The pictures are now shown upright for cameras mounted upside down." : "The pictures are now shown as the cameras send them.");
     return this.host.settings;
   }
 

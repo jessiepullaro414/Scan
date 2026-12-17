@@ -1,5 +1,7 @@
 import { useState } from "react";
 import { cn, hashString } from "../lib/util";
+import { TURN_CLASS } from "../lib/upsideDown";
+import { useUpsideDown } from "../store/device";
 
 /**
  * Project thumbnail: the engine's image when there is one, otherwise a generated
@@ -19,6 +21,7 @@ export function ProjectThumb({
   className?: string;
 }) {
   const [failed, setFailed] = useState(false);
+  const turned = useUpsideDown(); // the engine's image is a camera picture: turned like the others
   const h = hashString(id);
   const hue = (h % 360 + 360) % 360;
   const tilt = (h >> 9) % 30 - 15;
@@ -32,7 +35,7 @@ export function ProjectThumb({
   if (url && !failed) {
     return (
       <div className={cn("relative overflow-hidden bg-surface-3", className)}>
-        <img src={url} alt="" className="h-full w-full object-cover" onError={() => setFailed(true)} loading="lazy" />
+        <img src={url} alt="" className={cn("h-full w-full object-cover", turned && TURN_CLASS)} onError={() => setFailed(true)} loading="lazy" />
       </div>
     );
   }

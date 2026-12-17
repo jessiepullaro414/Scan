@@ -3,6 +3,7 @@ import { create } from "zustand";
 import { ApiError, api } from "../api/http";
 import type { ConnectBody, ConnectSource, DeviceState, Emitters } from "../api/types";
 import { storage } from "../lib/util";
+import { setWorldTurned } from "../three/coords";
 import { isActive, isDemoJob, useJobs } from "./jobs";
 import { toast } from "./toasts";
 
@@ -141,3 +142,10 @@ useJobs.subscribe((s, prev) => {
   else if (job.state === "failed")
     toast.error("Couldn't prepare the simulator", { detail: job.error || job.message || "The job failed.", hint: "Check the engine log, then try again." });
 });
+
+/** `[camera] upside_down` (lib/upsideDown.ts): the cameras are mounted upside down, so the app shows its pictures
+ * turned, the two panes swapped and its 3D views turned. False until the engine says so. */
+export const useUpsideDown = (): boolean => useDevice((s) => s.device?.upside_down === true);
+
+// the 3D views' conversions (three/coords.ts) read it outside React
+useDevice.subscribe((s) => setWorldTurned(s.device?.upside_down === true));

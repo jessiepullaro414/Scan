@@ -17,6 +17,7 @@ const SPECIAL: Record<string, string> = {
   poisson: "Watertight surface (Poisson)",
   dictionary: "Marker pattern",
   swap_lr: "Swap left and right",
+  upside_down: "The cameras are mounted upside down",
   second_index: "Second camera",
   config_file: "Settings file",
   projects_dir: "Projects folder",

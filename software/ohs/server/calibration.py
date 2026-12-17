@@ -594,6 +594,12 @@ class CalibrationSession:
             self._depth = safe_call("starting the laser depth refit",
                                     lambda: LiveDepth(calib, spec, paper, tuple(lines) if lines else guide.STANDARD_LINES))
         self._weak_told: int | None = None
+        # [camera] upside_down (display and words only): the hints say where in the picture as the person sees the
+        # turned picture; set by the manager, read live. ``upright``: the notice's vote (ohs.server.upright), one
+        # reading per captured view, told to ``on_upright`` (None: no motion sensor, or the setting is on)
+        self.turned: Callable[[], bool] = lambda: False
+        self.upright: Any = None
+        self.on_upright: Callable[[Any], None] | None = None
         self.id = f"cal-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}"
         self.started = now_iso()
         self.state = "armed" if kind == "imu" else "capturing"
@@ -1384,7 +1390,7 @@ class CalibrationSession:
             "board_found": bool(d.board_found), "distance_mm": _r(d.distance_mm), "tilt_deg": _r(d.tilt_deg),
             "outline": _flat(d.outline), "page": _flat(d.page), "lines": lines,
             "ready": bool(ready), "reason": reason, "steady": round(float(steady), 3), "auto": self.auto,
-            "hint": guide.next_hint(self.kind, d, views, d.image_size, (lo, hi)),
+            "hint": guide.next_hint(self.kind, d, views, d.image_size, (lo, hi), turned=bool(self.turned())),
             "coverage": guide.coverage(views, d.image_size, self.stereo) if self.kind != "imu" else None,
             "diversity": guide.diversity(self.kind, views) if self.kind != "imu" else None,
             "views": len(views), "target_views": [lo, hi], "imu": imu, "frame_t": round(d.t, 4),
@@ -1516,10 +1522,21 @@ class CalibrationSession:
                 self.views.append(view)
                 self._last_capture_frame = int(frame.index)
                 self._t_last_capture = float(d.t)
+                hist = list(self._imu_hist) if self.upright is not None else None
+            if hist is not None:  # the notice's reading of this view (reads only; never at the cost of the view)
+                safe_call("reading gravity for the upside-down notice", lambda: self._upright_view(hist, frame.t_host))
             if self._depth is not None:  # the refit runs in its own thread, outside this session's locks
                 self._depth.add(idx, frame, lit)
         log.info("calibration view %d captured (%s, %s)", idx, self.kind, "auto" if auto else "manual")
         return view
+
+    def _upright_view(self, hist: list, t: float) -> None:
+        vote, tell = self.upright, self.on_upright
+        if vote is None:
+            return
+        vote.add_view(hist, float(t))
+        if tell is not None and vote.says_turned():
+            tell(vote)
 
     def capture(self) -> _View:
         """A manual capture of the newest processed frame (409 with the plain reason if it cannot be used)."""
@@ -2052,6 +2069,13 @@ class CalibrationManager:
                     set_exposure=dev.set_camera_exposure if exposure is not None else None, exposure=exposure,
                     channel_of=channel_of)
                 box["s"] = s
+                s.turned = lambda: bool(getattr(st.cfg.camera, "upside_down", False))
+                if (kind in ("stereo", "lasers", "check") and not s.turned()
+                        and (getattr(calib, "imu", None) is not None or dev.imu_available())):
+                    from ohs.server.upright import UprightVote
+
+                    s.upright = UprightVote(R_ci=getattr(getattr(calib, "imu", None), "R_ci", None), per_view=True)
+                    s.on_upright = lambda vote: st.offer_upside_down("calibration", vote)
                 s.start()
                 self._emitters_on(s)
                 dev.attach(s)  # first: it tries again an earlier step's exposure restore that had failed
@@ -2306,7 +2330,7 @@ class CalibrationManager:
             ctx.progress(0.93, "Checking the result…", force=True)
             res = calib_results.build_result(kind, value, report if isinstance(report, dict) else {"report": report},
                                              view_ids=snap["views"], target=s.calib, truth=s.truth, sim=s.sim,
-                                             lines=s.lines)
+                                             lines=s.lines, turned=bool(s.turned()))
             if snap.get("note"):  # the recording stopped early (the recorder's budget): said first
                 res["advice"].insert(0, calib_results.advice(snap["note"], "start_over"))
             full = jsonable(report if isinstance(report, dict) else {"report": report})

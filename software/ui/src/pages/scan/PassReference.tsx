@@ -14,7 +14,8 @@ import type { CheckPose } from "../../api/types";
 import { Spinner } from "../../components/ui/Feedback";
 import { decodeFaces, regionTriangles } from "../../lib/fits";
 import { CameraRig } from "../../three/CameraRig";
-import { CV_TO_THREE_ROTATION, cvToThree } from "../../three/coords";
+import { cvRotation, cvToThree } from "../../three/coords";
+import { useUpsideDown } from "../../store/device";
 import { StudioEnvironment, StudioLights } from "../../three/Studio";
 import { useScanMeshes } from "../align/useScanMeshes";
 import { overlayMaterial, RegionOverlay } from "../viewer/FitTool";
@@ -47,6 +48,7 @@ export function PassReference({ meshUrl, firstId, faces, poses, label }: { meshU
   const { loads, retry } = useScanMeshes(meshUrl ? [{ id: firstId, url: meshUrl }] : []);
   const load = loads[firstId];
   const geometry = load?.phase === "ready" ? load.geometry : null;
+  const turned = useUpsideDown(); // cameras mounted upside down: the view turns about its line of sight
   const bounds = useMemo(() => {
     if (!geometry) return new Sphere();
     if (!geometry.boundingSphere) geometry.computeBoundingSphere();
@@ -55,7 +57,7 @@ export function PassReference({ meshUrl, firstId, faces, poses, label }: { meshU
     // the places to scan from in the picture too (they lie a working distance off the part)
     for (const p of poses) out.expandByPoint(cvToThree(new Vector3(...p.position_mm)));
     return out;
-  }, [geometry, poses]);
+  }, [geometry, poses, turned]);
   return (
     <div className="relative h-[210px] overflow-hidden rounded-lg border border-line viewport-bg" role="img" aria-label={label}>
       {geometry ? (
@@ -72,8 +74,8 @@ export function PassReference({ meshUrl, firstId, faces, poses, label }: { meshU
           <StudioEnvironment intensity={0.45} />
           <StudioLights strength={0.65} />
           <OrbitControls makeDefault enableDamping dampingFactor={0.12} screenSpacePanning minDistance={5} maxDistance={20000} />
-          <CameraRig getBounds={() => bounds} defaultDirection={VIEW_DIR} autoFrameKey={geometry.uuid} />
-          <group rotation={CV_TO_THREE_ROTATION}>
+          <CameraRig getBounds={() => bounds} defaultDirection={VIEW_DIR} autoFrameKey={`${geometry.uuid}:${turned}`} />
+          <group rotation={cvRotation(turned)}>
             <Faint geometry={geometry} />
             {faces?.length ? <Lit geometry={geometry} faces={faces} /> : null}
             {poses.map((p, i) => (

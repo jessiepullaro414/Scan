@@ -40,7 +40,9 @@ import { laserReadout } from "../../lib/lasers";
 import { referenceReadout, stateAt, STATE_OFF_REFERENCE } from "../../lib/reference";
 import { stressReadout, type PickRole, type StressPaint } from "../../lib/stress";
 import { applyConfidenceColors, confidenceMaterial, filledGeometry, filledMaterial, SIGMA_NONE_MM, sigmaOf } from "../../three/confidence";
-import { CV_TO_THREE_ROTATION, cvToThree, matrixFromRowMajor } from "../../three/coords";
+import { cvRotation, cvToThree, gridYUnder, matrixFromRowMajor } from "../../three/coords";
+import { clipNormal } from "../../lib/upsideDown";
+import { useUpsideDown } from "../../store/device";
 import { applyDeviationColors, deviationOf } from "../../three/deviation";
 import { applyLaserColors, laserValuesOf } from "../../three/lasers";
 import { applyStressColors } from "../../three/stress";
@@ -162,18 +164,20 @@ export function Model({
     [wireColor, shading],
   );
   useEffect(() => () => wire.dispose(), [wire]);
-  // the clipping plane in three.js's world: the model sits under a group turned 180° about X, (x, y, z) -> (x, -y, -z);
-  // three.js keeps what has normal . x + constant >= 0, so the plane's normal is turned over to hide its + side
+  // the clipping plane in three.js's world: the model sits under a group turned 180° about X, (x, y, z) -> (x, -y, -z)
+  // (about Y, (-x, y, -z), for cameras mounted upside down: lib/upsideDown.ts); three.js keeps what has
+  // normal . x + constant >= 0, so the plane's normal is turned over to hide its + side
+  const turned = useUpsideDown();
   const clipPlane = useMemo(() => new Plane(), []);
   useEffect(() => {
     if (clip) {
       const n = clip.normal,
         p = clip.point;
-      clipPlane.normal.set(-n[0], n[1], n[2]);
+      clipPlane.normal.set(...clipNormal([n[0], n[1], n[2]], turned));
       clipPlane.constant = n[0] * p[0] + n[1] * p[1] + n[2] * p[2];
     }
     invalidate();
-  }, [clip, clipPlane, invalidate]);
+  }, [clip, clipPlane, invalidate, turned]);
   const clipping = !!clip;
   useEffect(() => {
     for (const m of [mat, filledMat, wire]) {
@@ -525,17 +529,18 @@ export function ViewerCanvas({
     if (measure || fit || picking || sigma || moves || gaps || refDev || stressPaint) setBvh(true); // build the raycast acceleration on first use only
   }, [measure, fit, picking, sigma, moves, gaps, refDev, stressPaint]);
 
+  const turned = useUpsideDown(); // cameras mounted upside down: the view turns about its line of sight
   const bounds = useMemo(() => {
     if (!geometry.boundingSphere) geometry.computeBoundingSphere();
     if (!geometry.boundingBox) geometry.computeBoundingBox();
     const s = geometry.boundingSphere!;
     return {
       sphere: new Sphere(cvToThree(s.center), s.radius),
-      gridY: -geometry.boundingBox!.max.y - 0.5,
+      gridY: gridYUnder(geometry.boundingBox!.min.y, geometry.boundingBox!.max.y, 0.5),
       radius: s.radius,
       centre: [s.center.x, s.center.y, s.center.z] as Vec3,
     };
-  }, [geometry]);
+  }, [geometry, turned]);
 
   const markerRadius = Math.max(0.6, bounds.radius * 0.007);
   const clip = section?.hideFront && section.plane ? section.plane : null;
@@ -557,8 +562,8 @@ export function ViewerCanvas({
         <StudioEnvironment intensity={shading === "studio" ? 0.55 : 0.4} />
         <StudioLights strength={shading === "studio" ? 0.75 : 0.6} />
         <OrbitControls makeDefault enableDamping dampingFactor={0.12} zoomToCursor screenSpacePanning minDistance={5} maxDistance={20000} />
-        <CameraRig getBounds={() => bounds.sphere} defaultDirection={VIEW_DIR} autoFrameKey={frameKey} />
-        <group rotation={CV_TO_THREE_ROTATION}>
+        <CameraRig getBounds={() => bounds.sphere} defaultDirection={VIEW_DIR} autoFrameKey={`${frameKey}:${turned}`} />
+        <group rotation={cvRotation(turned)}>
           {bvh ? (
             <Bvh firstHitOnly strategy={BVH_SPLIT_CENTER} indirect>
               {model}

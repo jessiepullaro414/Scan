@@ -13,6 +13,8 @@ import { Spinner } from "../../../components/ui/Feedback";
 import { KIND_META } from "../../../lib/setup";
 import { cn, useTicker } from "../../../lib/util";
 import { useCalib, type CalibCamera } from "../../../store/calib";
+import { useUpsideDown } from "../../../store/device";
+import { paneOrder, sideWord, TURN_CLASS, turnCalibLive, turnRegion } from "../../../lib/upsideDown";
 import { drawOverlay, type OverlayAnim } from "./overlay";
 
 /** The latest CalibLive, unless it is stale or for another kind. */
@@ -70,8 +72,11 @@ function HintLabel({ kind }: { kind: CalibKind }) {
   const region = useCalib((s) => (s.live?.kind === kind ? (s.live.hint?.region?.join(",") ?? null) : null));
   const tilt = useCalib((s) => (s.live?.kind === kind ? (s.live.hint?.tilt ?? null) : null));
   const distance = useCalib((s) => (s.live?.kind === kind ? (s.live.hint?.distance ?? null) : null));
+  const turned = useUpsideDown();
   if (!text) return null;
-  const r = region ? region.split(",").map(Number) : null;
+  const raw = region ? region.split(",").map(Number) : null;
+  // cameras mounted upside down: the region turns with the picture (the words say it as seen already)
+  const r = raw && raw.length === 4 && turned ? turnRegion(raw as [number, number, number, number]) : raw;
   const Icon = distance === "closer" ? Maximize2 : distance === "farther" ? Minimize2 : tilt ? Rotate3d : r ? Move : ScanEye;
   // Keep the label inside the image: hug the region's outer edge on the sides, centre it in the middle.
   let style: CSSProperties;
@@ -115,6 +120,8 @@ export function CalibImage({
   const flashRef = useRef<HTMLDivElement>(null);
   const has = useCalib((s) => !!s.previews[camera]);
   const active = useCalib((s) => s.session?.state === "capturing" || s.session?.state === "armed" || s.session?.state === "recording");
+  // cameras mounted upside down: the picture turns (a transform, nothing per frame), the overlay's points with it
+  const turned = useUpsideDown();
 
   // The JPEG: set straight on the element, ~10 times a second.
   useEffect(() => {
@@ -157,6 +164,8 @@ export function CalibImage({
     let last = performance.now();
     const t0 = last;
     let raf = 0;
+    let seen: ReturnType<typeof liveFor> = null;
+    let shown: ReturnType<typeof liveFor> = null;
     const loop = (now: number) => {
       raf = requestAnimationFrame(loop);
       const dt = Math.min(0.1, (now - last) / 1000);
@@ -168,7 +177,12 @@ export function CalibImage({
         anim.steady = 1;
       }
       anim.sinceCapture = (now - capAt) / 1000;
-      const live = liveFor(kind);
+      const fresh = liveFor(kind);
+      if (fresh !== seen) {
+        seen = fresh; // turned once per message (about 10 a second), not per frame
+        shown = turnCalibLive(fresh, turned);
+      }
+      const live = shown;
       const target = live?.ready ? live.steady : 0;
       const k = target < anim.steady ? 1 - Math.exp(-dt * 30) : 1 - Math.exp(-dt * 14);
       anim.steady += (target - anim.steady) * k;
@@ -177,7 +191,7 @@ export function CalibImage({
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [size.w, size.h, camera, kind, primary, heatmap]);
+  }, [size.w, size.h, camera, kind, primary, heatmap, turned]);
 
   return (
     <figure
@@ -185,7 +199,7 @@ export function CalibImage({
       style={{ width: size.w, height: size.h }}
       aria-label={`${label}: live view with the detected corners${primary ? ", the coverage map and where to put the board next" : ""}`}
     >
-      <img ref={imgRef} alt="" draggable={false} className={cn("absolute inset-0 h-full w-full object-fill transition-opacity duration-200", has ? "opacity-100" : "opacity-0")} />
+      <img ref={imgRef} alt="" draggable={false} className={cn("absolute inset-0 h-full w-full object-fill transition-opacity duration-200", has ? "opacity-100" : "opacity-0", turned && TURN_CLASS)} />
       <canvas ref={canvasRef} className="absolute inset-0 h-full w-full" aria-hidden />
       <div ref={flashRef} className="pointer-events-none absolute inset-0 bg-white opacity-0" aria-hidden />
       {!has ? (
@@ -232,13 +246,26 @@ export function Stage({ kind, heatmap }: { kind: CalibKind; heatmap: boolean }) 
   const [iw, ih] = size.split("x").map(Number);
   const ar = iw > 0 && ih > 0 ? iw / ih : 1.6;
   const box = useFit(ref, ar, stereo ? 2 : 1, 12, 56);
+  const turned = useUpsideDown();
+  // cameras mounted upside down: the engine's right camera is on the person's left, so its pane comes first; the
+  // engine's left camera (with the board outline, the laser lines and the hint) keeps the hint, wherever it sits
+  const panes = stereo ? paneOrder(turned) : (["calib_left"] as const);
   return (
     <div ref={ref} className="relative min-h-0 min-w-0 flex-1">
       <div className="absolute inset-0 flex flex-col items-center justify-center">
         {box.w > 40 ? (
           <div className="flex gap-3">
-            <CalibImage camera="calib_left" kind={kind} label="Left camera" primary size={box} heatmap={heatmap} />
-            {stereo ? <CalibImage camera="calib_right" kind={kind} label="Right camera" primary={false} size={box} heatmap={heatmap} /> : null}
+            {panes.map((cam) => (
+              <CalibImage
+                key={cam}
+                camera={cam}
+                kind={kind}
+                label={`${sideWord(cam === "calib_left" ? "left" : "right", turned)} camera`}
+                primary={cam === "calib_left"}
+                size={box}
+                heatmap={heatmap}
+              />
+            ))}
           </div>
         ) : null}
         <StatusBar kind={kind} />

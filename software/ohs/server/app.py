@@ -130,6 +130,7 @@ class DismissBody(BaseModel):
 class CameraSettingsBody(BaseModel):
     index: Optional[int] = Field(None, ge=0, le=63)
     swap_lr: Optional[bool] = None
+    upside_down: Optional[bool] = None  # display only: the cameras are mounted upside down
 
 
 class ProcessSettingsBody(BaseModel):
@@ -1333,7 +1334,7 @@ def create_app(config: Any = None, *, projects_dir: Any = None, static_dir: Any 
 
     @app.post("/api/settings/camera")
     def settings_camera(body: CameraSettingsBody) -> JSONResponse:
-        return _json(st.set_camera_settings(body.index, body.swap_lr))
+        return _json(st.set_camera_settings(body.index, body.swap_lr, body.upside_down))
 
     @app.post("/api/settings/process")
     def settings_process(body: ProcessSettingsBody) -> JSONResponse:

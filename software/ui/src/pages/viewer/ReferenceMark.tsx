@@ -9,6 +9,8 @@ import { useEffect, useMemo, useState } from "react";
 import type { BufferGeometry } from "three";
 import { DEVIATION_RAMPS } from "../../lib/deviation";
 import { viewBus, type FrameSphere } from "../../three/viewBus";
+import { worldTurned } from "../../three/coords";
+import { fromUprightView } from "../../lib/upsideDown";
 import { overlayMaterial, RegionOverlay } from "./FitTool";
 
 /** The area lit on the mesh. */
@@ -41,7 +43,11 @@ export function ReferenceMark({ lit, geometry }: { lit: ReferenceLit; geometry: 
   useEffect(() => {
     if (!live || flown.has(lit)) return;
     flown.add(lit);
-    viewBus.emit({ type: "frame", animate: true, sphere: lit.view.sphere, direction: lit.view.direction, margin: 1.7 });
+    // worked out in the upright view's axes: turned with the view for cameras mounted upside down
+    const t = worldTurned();
+    const sphere = { ...lit.view.sphere, center: fromUprightView(lit.view.sphere.center, t) };
+    const direction = lit.view.direction ? fromUprightView(lit.view.direction, t) : undefined;
+    viewBus.emit({ type: "frame", animate: true, sphere, direction, margin: 1.7 });
   }, [live, lit]);
   if (lit.meshId !== geometry.uuid) return null;
   return (

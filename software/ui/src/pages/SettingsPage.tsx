@@ -36,6 +36,7 @@ import { WIRES, chooseWire, isWire, wiringRows } from "../lib/laserWiring";
 import { Disclosure } from "./setup/common";
 import { FOUR_LASERS, TWO_LASERS, laserChoice, laserColor, laserLabel, type LaserChoice } from "../lib/laserSet";
 import { useConnection } from "../store/connection";
+import { useDevice } from "../store/device";
 import { configPathOf } from "../store/setup";
 import { useUi } from "../store/ui";
 import { cn } from "../lib/util";
@@ -276,6 +277,50 @@ function StressSection({ settings, onSaved }: { settings: Settings; onSaved: (s:
       <Switch
         label="Stress check and lighter parts"
         description="A stress estimate for 3D printing in the viewer, and a lighter version with a lattice inside. Off: not shown."
+        checked={value}
+        disabled={saving}
+        onChange={(v) => void save(v)}
+      />
+      {error ? (
+        <div className="mt-2 text-xs text-danger" role="alert">
+          Couldn't save the setting: {error.detail}
+          {error.hint ? <span className="text-subtle"> {error.hint}</span> : null}
+        </div>
+      ) : null}
+    </Section>
+  );
+}
+
+/** `camera.upside_down` of the engine's settings: absent while off (and from an older engine). */
+function upsideDownOf(settings: Settings | null): boolean {
+  const c = settings?.camera;
+  return !!c && typeof c === "object" && (c as Record<string, unknown>).upside_down === true;
+}
+
+/** `[camera] upside_down`: both cameras mounted upside down. The app shows the pictures, left and right and the 3D view
+ * as the person sees them (lib/upsideDown.ts); nothing measured changes. Holds at once. */
+function CamerasSection({ settings, onSaved }: { settings: Settings; onSaved: (s: Settings) => void }) {
+  const value = upsideDownOf(settings);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<ApiError | null>(null);
+  const save = async (v: boolean) => {
+    if (v === value || saving) return;
+    setSaving(true);
+    try {
+      onSaved(await api.setCamera({ upside_down: v }));
+      void useDevice.getState().fetch(); // the pictures and the 3D views turn at once
+      setError(null);
+    } catch (e) {
+      setError(e instanceof ApiError ? e : new ApiError(0, String(e), null, "/api/settings/camera"));
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <Section title="Cameras" icon={Camera}>
+      <Switch
+        label="The cameras are mounted upside down"
+        description="Turn this on if the cameras sit upside down inside the scanner: every camera picture is upside down although you hold the scanner the right way up. The pictures and the 3D view, also of scans you already have, are then shown upright. Measuring and the calibration do not change."
         checked={value}
         disabled={saving}
         onChange={(v) => void save(v)}
@@ -558,6 +603,7 @@ export function SettingsPage() {
         <AssistSection />
         {settings ? (
           <>
+            <CamerasSection settings={settings} onSaved={setSettings} />
             <MeshingSection settings={settings} onSaved={setSettings} />
             <LasersSection settings={settings} onSaved={setSettings} />
             <StressSection settings={settings} onSaved={setSettings} />

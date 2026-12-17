@@ -17,7 +17,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 import { DoubleSide, MeshStandardMaterial, NeutralToneMapping, Sphere, Vector3, type BufferGeometry, type Group, type Mesh } from "three";
 import { applyPose, SCAN_PALETTE, type Vec3 } from "../../lib/align";
 import { CameraRig } from "../../three/CameraRig";
-import { CV_TO_THREE_ROTATION, cvToThree, matrixFromRowMajor } from "../../three/coords";
+import { cvRotation, cvToThree, gridYUnder, matrixFromRowMajor } from "../../three/coords";
+import { useUpsideDown } from "../../store/device";
 import { AxisGizmo, SceneGrid, StudioEnvironment, StudioLights } from "../../three/Studio";
 import { useSurfacePick } from "../viewer/picking";
 import { BVH_SPLIT_CENTER, Model, VIEW_DIR } from "../viewer/ViewerCanvas";
@@ -40,6 +41,7 @@ function Stage({
   onPointerEnter?: () => void;
   children: ReactNode;
 }) {
+  const turned = useUpsideDown(); // cameras mounted upside down: the view turns about its line of sight
   return (
     <div className="absolute inset-0" role="img" aria-label={label} onPointerEnter={onPointerEnter}>
       <Canvas
@@ -55,8 +57,8 @@ function Stage({
         <StudioEnvironment intensity={0.45} />
         <StudioLights strength={0.65} />
         <OrbitControls makeDefault enableDamping dampingFactor={0.12} zoomToCursor screenSpacePanning minDistance={5} maxDistance={20000} />
-        <CameraRig getBounds={() => bounds} defaultDirection={VIEW_DIR} autoFrameKey={frameKey} />
-        <group rotation={CV_TO_THREE_ROTATION}>{children}</group>
+        <CameraRig getBounds={() => bounds} defaultDirection={VIEW_DIR} autoFrameKey={`${frameKey}:${turned}`} />
+        <group rotation={cvRotation(turned)}>{children}</group>
         <SceneGrid y={gridY} />
         <AxisGizmo margin={[54, 54]} />
       </Canvas>
@@ -68,7 +70,7 @@ function boundsOf(geometry: BufferGeometry): { sphere: Sphere; gridY: number } {
   if (!geometry.boundingSphere) geometry.computeBoundingSphere();
   if (!geometry.boundingBox) geometry.computeBoundingBox();
   const s = geometry.boundingSphere!;
-  return { sphere: new Sphere(cvToThree(s.center), s.radius), gridY: -geometry.boundingBox!.max.y - 0.5 };
+  return { sphere: new Sphere(cvToThree(s.center), s.radius), gridY: gridYUnder(geometry.boundingBox!.min.y, geometry.boundingBox!.max.y, 0.5) };
 }
 
 // ------------------------------------------------------------------ picking
@@ -167,7 +169,8 @@ export function PickView({
   listen?: boolean;
   onPick: (p: Vec3) => void;
 }) {
-  const b = useMemo(() => boundsOf(geometry), [geometry]);
+  const turned = useUpsideDown();
+  const b = useMemo(() => boundsOf(geometry), [geometry, turned]);
   const [armed, setArmed] = useState(false);
   return (
     <Stage label={label} bounds={b.sphere} gridY={b.gridY} frameKey={geometry.uuid} onPointerEnter={armed ? undefined : () => setArmed(true)}>
@@ -218,6 +221,7 @@ export type PlacedMesh = { id: string; geometry: BufferGeometry; pose: number[] 
  * first scan (the one with no pose).
  */
 export function TogetherView({ items, label, frameKey }: { items: PlacedMesh[]; label: string; frameKey: string | number }) {
+  const turned = useUpsideDown();
   const b = useMemo(() => {
     let sphere: Sphere | null = null;
     let gridY = 0;
@@ -236,7 +240,7 @@ export function TogetherView({ items, label, frameKey }: { items: PlacedMesh[]; 
       sphere = sphere ? sphere.union(moved) : moved;
     }
     return { sphere: sphere ?? new Sphere(new Vector3(), 100), gridY };
-  }, [items]);
+  }, [items, turned]);
   return (
     <Stage label={label} bounds={b.sphere} gridY={b.gridY} frameKey={frameKey}>
       {items.map((it) => (

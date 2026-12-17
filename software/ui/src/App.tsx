@@ -4,6 +4,7 @@ import { ConnectionBanner, EngineUnreachable } from "./components/shell/Connecti
 import { ErrorBoundary } from "./components/shell/ErrorBoundary";
 import { Sidebar } from "./components/shell/Sidebar";
 import { Toaster } from "./components/shell/Toaster";
+import { UpsideDownNotice } from "./components/UpsideDownNotice";
 import { TopBar } from "./components/shell/TopBar";
 import { Spinner } from "./components/ui/Feedback";
 import { reconnectLive } from "./api/live";
@@ -160,6 +161,7 @@ export function App() {
       <div className="flex min-w-0 flex-1 flex-col">
         <TopBar route={route} />
         <ConnectionBanner />
+        <UpsideDownNotice />
         <main className="relative min-h-0 flex-1" id="main">
           {unreachable ? (
             <EngineUnreachable

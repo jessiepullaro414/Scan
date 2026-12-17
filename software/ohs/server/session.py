@@ -293,6 +293,8 @@ class ScanSession:
         self.cfg = cfg
         self.hub = hub
         self.use_imu = bool(use_imu)
+        # the notice "the cameras seem upside down" (ohs.server.upright.UprightVote, set by Studio; None: none)
+        self.upright: Any = None
         self.use_lasers = bool(use_lasers)
         self.source_name = source_name
         self.meta = dict(meta or {})
@@ -746,6 +748,9 @@ class ScanSession:
         with self._lock:
             if self._recorder is not None and self._state in ("scanning", "paused"):
                 self._recorder.put_imu(samples)
+            vote = self.upright if self._state == "scanning" else None
+        if vote is not None:  # reads the samples only; never at the cost of the scan
+            safe_call("reading gravity for the upside-down notice", lambda: vote.add(samples))
         with self._imu_lock:
             self._imu_pending.extend(samples)
             if len(self._imu_pending) > 50000:

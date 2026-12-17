@@ -319,6 +319,8 @@ class DeviceManager:
         self.cfg = cfg
         self.hub = hub
         self.jobs = jobs
+        # the offer "the cameras seem to be mounted upside down" (Studio.offer_upside_down), until switched on
+        self.upside_down_hint: dict | None = None
         self.demo_dir = Path(demo_dir).expanduser()
         self.demo_params = demo_params
         self._notify = notify or (lambda level, msg: None)
@@ -576,7 +578,7 @@ class DeviceManager:
             return {"source": "none", "connected": False, "busy": self.busy, "camera": None, "pico": None,
                     "calibration": _calib_summary(calib, path), "replay": None, "error": self.last_error,
                     "warnings": [], "imu_stream": False, "launch_check": None, "sim_scene": None,
-                    "sim_demo_ready": self.sim_demo_ready(), "imu_temp_c": None}
+                    "sim_demo_ready": self.sim_demo_ready(), "imu_temp_c": None, **self._turn_fields()}
         info = dict(safe_call("reading the camera info", lambda: dict(getattr(c.camera, "info", {}) or {})) or {})
         info["measured_fps"] = round(c.cam_rate.value(), 2)
         info["frames"] = c.n_frames
@@ -614,7 +616,18 @@ class DeviceManager:
             "sim_demo_ready": self.sim_demo_ready(),
             "imu_temp_c": (round(c.temp_c, 1) if c.temp_c is not None and time.monotonic() - c.temp_t < TEMP_STALE_S
                            else None),
+            **self._turn_fields(),
         }
+
+    def _turn_fields(self) -> dict:
+        """``upside_down`` (true only while ``[camera] upside_down`` is on) and ``upside_down_hint`` (only while it is
+        offered): absent otherwise, so that the device state is as before for cameras the right way up."""
+        out: dict[str, Any] = {}
+        if getattr(self.cfg.camera, "upside_down", False):
+            out["upside_down"] = True
+        elif self.upside_down_hint is not None:
+            out["upside_down_hint"] = dict(self.upside_down_hint)
+        return out
 
     def _config_calibration(self) -> tuple[Any, str | None]:
         p = self.cfg.paths.calibration_path
