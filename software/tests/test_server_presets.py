@@ -103,7 +103,13 @@ def calls(monkeypatch, env):
             kept = Path(given.depth_cache_dir)
             assert kept.parent == env["root"] / "projects" and kept.name.startswith(".depth_cache."), kept
             given = dataclasses.replace(given, depth_cache_dir=None)
-        seen.append({"params": given, "given_poses": poses is not None})
+        mends = given is not None and given.self_calibrate
+        if given is not None:
+            # the tracked pass checks the calibration (FEATURE_PLAN X4s); this recording's is right and is left alone, so
+            # the mesh is the one of the settings without it
+            assert given.self_calibration is None
+            given = dataclasses.replace(given, self_calibrate=False)
+        seen.append({"params": given, "given_poses": poses is not None, "mends": mends})
         return real(rec, out, calib, params=params, progress=progress, poses=poses, **kw)
 
     monkeypatch.setattr(P, "process_recording", spy)
@@ -135,6 +141,7 @@ def test_general_is_todays_mesh_bit_for_bit(env, calls, tmp_path):
         assert calls, "no stage ran"
         for c in calls:  # every stage (track, straighten's fuses) got exactly today's settings
             assert c["params"] == todays_params(env), c
+            assert c["mends"] is (not c["given_poses"]), c  # the check of the calibration: the tracked pass only
     # the engine run directly with today's settings: the same mesh, every value bit for bit
     from ohs.app.process import process_recording
 
