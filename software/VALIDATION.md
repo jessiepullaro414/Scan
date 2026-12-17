@@ -11056,6 +11056,42 @@ stay 8 to 9 mm apart where they cross in one picture. The correction of the othe
 once (0.33 to 0.39 px, 1.6 to 2.0 mm). The check that refuses a correction accepted every one of these short fits: it
 judges on the same few seconds, so it must not be used for a correction while scanning.
 
+## A second fusion pass that keeps only the agreeing readings: measured, not built (2026-12-17)
+
+The idea: fuse once, then fuse again with only the readings that agree with the first surface, so that outliers no longer
+pull on it. Tested without building it. At 40,000 places on the finished mesh, half of them more than 3 mm off the cloth,
+every picture's own depth reading was taken along the normal and averaged in several ways. Each scan was split into two
+halves (every other block of 3 s, with 1 s left out between them). A better average should bring the halves closer together,
+and closer to the laser points. Graphics card's matcher, mended calibration, every picture of 16:11, every second one of the
+other two.
+
+Median distance in mm / share of the surface over 1 mm, for everything more than 3 mm off the cloth (background included):
+
+| average | 16:11 halves | 16:08 halves | scan 10 halves | 16:11 laser | 16:08 laser | scan 10 laser |
+|---|---|---|---|---|---|---|
+| mean | 0.37 / 22 % | 0.27 / 16 % | 0.45 / 20 % | 0.32 / 17 % | 0.49 / 26 % | 0.60 / 30 % |
+| mean, readings clipped at 3 mm | 0.35 / 20 % | 0.26 / 13 % | 0.43 / 18 % | 0.31 / 15 % | 0.50 / 26 % | 0.59 / 29 % |
+| median | 0.33 / 22 % | 0.28 / 18 % | 0.45 / 23 % | 0.30 / 15 % | 0.50 / 27 % | 0.56 / 29 % |
+| trimmed mean | 0.34 / 23 % | 0.28 / 18 % | 0.45 / 22 % | 0.30 / 15 % | 0.51 / 26 % | 0.57 / 29 % |
+| majority, 0.4 mm wide | 0.34 / 24 % | 0.33 / 23 % | 0.50 / 28 % | 0.31 / 16 % | 0.53 / 29 % | 0.60 / 32 % |
+| majority, 0.25 mm wide | 0.38 / 26 % | 0.38 / 25 % | 0.54 / 29 % | 0.32 / 17 % | 0.55 / 30 % | 0.63 / 32 % |
+
+No average lowers the share over 1 mm on all three scans except clipping, which limits how far apart two halves can get by
+its construction; against the laser points it gains 0 to 2 points. The majority has the larger share between the halves on
+all three. The median and the trimmed mean gain a few hundredths of a mm in places and lose as much in others.
+
+On the simulator, against the truth, dropping outliers does help a little on the part: on bracket240-s0 (tracked path) the
+mean is 0.094 mm in the median and 0.328 at p90, the trimmed mean 0.080 / 0.281, the majority 0.076 / 0.268; on the cloth
+the mean is best. On holes-high-s0 the median stays 0.07 mm for all of them. Real scans do not repeat that gain.
+
+Not tested: thin fins. The simulated fins scan lasts 4 s, too short to split this way, so nothing here says that such a
+pass would be safe for thin parts.
+
+The same test asked whether the halves differ because whole stretches of the path are off. A rigid move per block of 3 s,
+fitted on half of the surface and judged on the other half, changes the share over 1 mm from 22 to 22 % (16:11), 16 to 16 %
+(16:08) and 21 to 18 % (scan 10). The test does find such errors: with 0.7 mm and 0.14 degrees planted per block in the
+simulated bracket, the halves were 0.577 mm apart and a rigid move per block of up to 3 s brought them back to 0.103 mm.
+
 ## Which sign shows where a real scan is wrong? None of the three tried (2026-12-17)
 
 In the simulator, surface that no depth map confirms (none within 1 mm + 2 sigma, seen from its front) is where the large
