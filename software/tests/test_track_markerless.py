@@ -340,6 +340,37 @@ def test_integrate_external_poses_and_reset():
     assert tracker.n_integrated == 0 and tracker.trajectory == [] and len(tracker.extract_mesh()[0]) == 0
 
 
+@pytest.mark.parametrize("what", ["empty", "beyond", "specks"])
+def test_a_frame_with_nothing_to_fuse_is_no_error(what):
+    """A depth map with no pixel to fuse (nothing in view, everything beyond the far limit) at a given pose, or a few
+    specks between the pixels Open3D looks at. Open3D's fusion raised "No block is touched"; on the graphics card the
+    frame was counted, the ray cast asked for one more look than the young model had, and the next frames were lost.
+    Now the scan goes on as if that frame had not been there."""
+    poses = arc_trajectory(12)
+    none = np.zeros((H, W), np.float32)
+    if what == "beyond":
+        none[:] = FusionParams().depth_max_mm + 200.0
+    elif what == "specks":
+        none[1::40, 1::40] = 300.0
+    out = []
+    for with_it in (False, True):
+        trk = MarkerlessTracker(K, (W, H), FusionParams())
+        if with_it:
+            trk.integrate(none, None, poses[1], t=0.0)
+        for k in range(1, 4):
+            trk.integrate(render_depth(poses[k]), None, poses[k], t=0.1 * k)
+            if with_it:
+                trk.integrate(none, None, poses[k], t=0.1 * k + 0.05)
+        if what == "specks":  # a few specks are a frame on the graphics card: only that nothing raises
+            continue
+        assert trk.n_integrated == 3
+        res = trk.track(render_depth(poses[4]), t=0.5)
+        assert res.ok, res.info.get("reason")
+        out.append(res.T_wc)
+    if out:
+        np.testing.assert_allclose(out[1], out[0], atol=1e-6)
+
+
 def test_one_open3d_thread_makes_the_open3d_model_repeatable(monkeypatch):
     """Open3D's ray cast of its voxel grid gives slightly different answers from call to call
     when it runs on several threads, so two runs of the same frames end in different poses (A6).

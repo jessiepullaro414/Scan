@@ -11084,6 +11084,19 @@ depth that agrees in only 2 to 4 % of the pictures, a point of a loose piece mos
 through either. Where the lasers can judge a piece, the count says nothing about it (rank correlation -0.06 to 0.15).
 Try it again only if bare metal gets much more depth.
 
+## A picture with nothing to fuse is no picture of the model (2026-12-17)
+
+Found by a review of something else. `MarkerlessTracker.integrate` at a given pose (a marker scan, a pass at known
+poses) with a depth map that holds nothing (nothing in view, everything beyond the far limit):
+
+- on the processor Open3D raised "No block is touched" out of the frame;
+- on the graphics card the frame was counted. The ray cast shows only surface seen a number of times, capped by the
+  frames fused, so one empty frame at the start asked for one look more than the model had. Simulated sphere, one empty
+  frame and then 1, 3 or 6 good ones: the model was not visible and the next frame was lost, each time.
+
+Such a frame is now skipped and not counted; the next frame's pose is the same as without it, on both compute paths
+(`test_a_frame_with_nothing_to_fuse_is_no_error`). `track()` already refused a frame without depth and has not changed.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

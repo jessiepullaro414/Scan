@@ -1212,6 +1212,11 @@ class MarkerlessTracker:
         return hm.key_tensor()[hm.active_buf_indices().to(self._o3c.int64)]
 
     def _integrate_cleaned(self, depth: np.ndarray, T_wc: np.ndarray) -> None:
+        # a frame with nothing to fuse (nothing in view, all beyond the limits) is no frame of the model: counted, it
+        # would raise the ray cast's weight threshold (capped by the count) over what a young model's surface has, and
+        # the model could not be seen; Open3D's fusion raises on it
+        if not depth.any():
+            return
         if self._gpu is not None:
             # the GPU kernel rounds to the nearest pixel itself: no +0.5 px shift (that is Open3D's quirk)
             self._gpu.integrate(depth, self.K, np.asarray(T_wc, dtype=np.float64))
@@ -1221,7 +1226,13 @@ class MarkerlessTracker:
         p = self.params
         img = o3d.t.geometry.Image(o3c.Tensor(np.ascontiguousarray(depth))).to(self.device)
         ext = o3c.Tensor(invert_se3(np.asarray(T_wc, dtype=np.float64)), o3c.float64)
-        blocks = self._vbg.compute_unique_block_coordinates(img, self._K_int_t, ext, 1.0, p.depth_max_mm, p.trunc_mult)
+        try:
+            blocks = self._vbg.compute_unique_block_coordinates(img, self._K_int_t, ext, 1.0, p.depth_max_mm,
+                                                                p.trunc_mult)
+        except RuntimeError as exc:
+            if "No block is touched" in str(exc):  # it looks at every 4th pixel only: a few specks between them
+                return
+            raise
         self._vbg.integrate(blocks, img, self._K_int_t, ext, 1.0, p.depth_max_mm, p.trunc_mult)
         self._n_integrated += 1
 
