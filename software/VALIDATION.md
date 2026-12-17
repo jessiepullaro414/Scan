@@ -11056,6 +11056,37 @@ stay 8 to 9 mm apart where they cross in one picture. The correction of the othe
 once (0.33 to 0.39 px, 1.6 to 2.0 mm). The check that refuses a correction accepted every one of these short fits: it
 judges on the same few seconds, so it must not be used for a correction while scanning.
 
+## Lining up all moments of a scan by its laser lines: better on one scan, worse on two, not built (2026-12-17)
+
+**What was wrong.** On the 16:11 scan of the piston, the surface seen after 51 s lies 0.6 to 1.4 mm inside the surface seen
+before. At the same 3,065 places the depth is off by 0.76 mm and the laser lines by 0.71 mm (median), so it is the camera
+path: an error of the depth would leave the laser lines where they are. Straighten (as of 442c88c, mended calibration) does
+not mend it. Its 14 loops end at 50 s, its laser step finds that the crossings of the whole scan already meet, and the share
+of the piston on which two halves of the scan differ by over 1 mm goes from 11 to 12 %.
+
+**What was tried.** Every second of the scan gets its own small motion, so that laser lines of moments at least 2 s apart
+meet where they cross. Each laser's own constant offset is taken off first, and a sudden slip costs its size, not its square.
+The check: solve without every other second, and the lines of the seconds left out must meet clearly better (0.85). Lasers
+only, so that the depth could judge the result.
+
+| scan | laser lines of the seconds left out, median miss | its own check | depth: halves of the scan over 1 mm apart | p90 |
+|---|---|---|---|---|
+| 16:11, the piston alone | 0.62 to 0.43, 0.55 to 0.34 mm | passed (0.70) | 11 to 9 % | 1.04 to 0.93 mm |
+| 16:08, seen from under 300 mm | 0.73 to 0.50, 0.75 to 0.49 mm | passed (0.68) | **2 to 22 %** | 0.56 to 1.70 mm |
+| scan 10, seen from under 300 mm | 0.74 to 0.65, 0.68 to 0.66 mm | refused (0.98) | 19 to 34 % (if taken) | 1.40 to 1.97 mm |
+
+On the piston the late surface then lies 0.29 mm outside instead of 0.76 mm inside at the same places. On the 16:08 scan the
+path was good (0.18 mm between the halves by depth), and the lines moved it by up to several mm and about 3 degrees.
+
+**What follows.** Laser lines of one scan that meet better, held-out seconds included, do not prove a better camera path.
+Seconds left out do not guard against an error that the laser lines share. One such error is known in these recordings: the
+two upright laser sheets drift together during a scan ("A calibration that moves during the scan", this file). Whether that
+is what misled it on the 16:08 scan was not tested. Any step that moves the path by the laser lines has to be confirmed by
+the depth.
+
+In the simulator the check refused two scans at their true path, and accepted a planted step and a planted drift. That did
+not show the fault, because the simulated laser sheets do not move. Not tested: thin walls and fins.
+
 ## A second fusion pass that keeps only the agreeing readings: measured, not built (2026-12-17)
 
 The idea: fuse once, then fuse again with only the readings that agree with the first surface, so that outliers no longer
