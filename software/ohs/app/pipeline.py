@@ -327,7 +327,7 @@ from ohs.track.recon_tsdf import (BACK_VOXELS, GUARD_PX_1280, OPPOSITE_VOXELS, S
 from ohs.types import ImuSample, LaserPlane, ScannerCalibration, StereoFrame, TrackResult
 from ohs.vision.depth import SIGMA_MODELS, DepthEstimator, DepthParams
 from ohs.vision.laser import (LEVER_CANNOT_MM, LaserLines, LaserParams, compiled_link_rows, extract_laser_lines,
-                              is_line_name, laser_points, lines_per_family, measuring_planes, LEFT_OUT_COUNTS)
+                              is_line_name, laser_points, lines_per_family, measuring_planes, native, LEFT_OUT_COUNTS)
 from ohs.vision.near_depth import NEAR_VERSION, NearDepth, near_limit_mm
 from ohs.vision.rectify import Rectifier
 
@@ -532,6 +532,10 @@ def with_raw_depth(filtered: np.ndarray, raw: np.ndarray) -> np.ndarray:
     dropped a pixel that has depth: the tracker's input for detailed parts (module docstring)."""
     f = np.asarray(filtered, dtype=np.float32)
     r = np.asarray(raw, dtype=np.float32)
+    nat = native()  # the compiled module (software/native): one pass instead of five, the same pixels
+    if nat is not None and f.ndim == 2 and f.shape == r.shape and f.flags.c_contiguous and r.flags.c_contiguous:
+        out = nat.with_raw_depth(f, r)
+        return f if out is None else out
     m = (f <= 0) & np.isfinite(r) & (r > 0)
     if not m.any():
         return f
