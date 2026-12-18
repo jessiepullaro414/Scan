@@ -1217,6 +1217,22 @@ def _move_dir(src: Path, dst: Path) -> None:
         _rmtree(old)
 
 
+def measured_depth_range(report: dict) -> tuple[float, float] | None:
+    """The depth range a scan's frames measured, from its ``report.json``: the matcher's (``params.depth``), its near
+    end lowered to the near search's limit when frames were searched down to it (``params.near_depth``;
+    ``ohs.app.pipeline``, "Near depth"), so that where the frames looked from (``ohs.mesh.check.ScanViews``) counts the
+    near views whose surface is in the mesh. None when the report does not say."""
+    d = (report.get("params") or {}).get("depth") or {}
+    lo, hi = d.get("min_depth_mm"), d.get("max_depth_mm")
+    if not (isinstance(lo, (int, float)) and isinstance(hi, (int, float)) and 0 < lo < hi):
+        return None
+    nd = (report.get("params") or {}).get("near_depth") or {}
+    z = nd.get("near_limit_mm")
+    if nd.get("on") and int(nd.get("frames_wide") or 0) > 0 and isinstance(z, (int, float)) and 0 < z < lo:
+        lo = z
+    return float(lo), float(hi)
+
+
 #: a Make mesh (or a recipe on everything) builds in ``<scan>/.remake-<job id>/`` beside the scan's result
 REMAKE_PREFIX = ".remake-"
 #: the depth a Make mesh keeps for its later passes (FEATURE_PLAN X4q-6, ``[process] keep_depth``): one folder per job in
@@ -3835,8 +3851,9 @@ class ProcessManager:
 
     def _frames_inputs(self, sp: ScanProcess, rep: dict) -> tuple[dict | None, str | None]:
         """What a reading from the scan's camera frames needs (the wall's, the hole's): ``({calib, depth_range,
-        trajectory}, None)``, or ``(None, why)``: the recording's calibration, the depth range in the report and the
-        base stage's camera path."""
+        trajectory}, None)``, or ``(None, why)``: the recording's calibration, the depth range the report says its
+        frames measured (:func:`measured_depth_range`: down to the near search's limit when frames were searched there)
+        and the base stage's camera path."""
         from ohs.calib.selfcal import scan_calibration
 
         if rep.get("calibration") not in (None, "recording"):
@@ -3847,10 +3864,12 @@ class ProcessManager:
             cal = None
         if cal is None or not (sp.recording_dir / "frames").is_dir():
             return None, "Not offered: the scan's recording or its calibration is no longer here."
-        d = (rep.get("params") or {}).get("depth") or {}
-        lo, hi = d.get("min_depth_mm"), d.get("max_depth_mm")
-        if not (isinstance(lo, (int, float)) and isinstance(hi, (int, float)) and 0 < lo < hi):
+        # the near end the scan's own frames reached (ohs.app.pipeline, "Near depth"): a scan whose frames were searched
+        # down to about 104 mm has its walls there in the range, and the frames are matched again down to it
+        rng = measured_depth_range(rep)
+        if rng is None:
             return None, "Not offered: the scan's report does not say the depth range it measured."
+        lo, hi = rng
         with sp.lock:
             stage = str((sp.state.get("base") or {}).get("stage") or "track")
         traj = next((q for q in (sp.dir / stage / "trajectory.csv", sp.result_dir / "trajectory.csv",
@@ -4229,12 +4248,7 @@ class ProcessManager:
         def none(why: str) -> tuple[None, dict]:
             return None, {"available": False, "why": why, "scans": []}
 
-        def depth_range(report: dict) -> tuple[float, float] | None:
-            d = (report.get("params") or {}).get("depth") or {}
-            lo, hi = d.get("min_depth_mm"), d.get("max_depth_mm")
-            if isinstance(lo, (int, float)) and isinstance(hi, (int, float)) and 0 < lo < hi:
-                return float(lo), float(hi)
-            return None
+        depth_range = measured_depth_range
 
         def calibration(recording: Path, report: dict | None) -> Any:
             try:

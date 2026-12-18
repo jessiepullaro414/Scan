@@ -195,6 +195,29 @@ with the stereo check but without the depth check (it has no depth of its own), 
 caller places its pose between the dot frames beside it and adds its points with
 :meth:`FramePipeline.add_laser_frame`. Neither changes anything for a frame that holds both lights.
 
+**Near depth** (``PipelineParams.near_depth``; :mod:`ohs.vision.near_depth`; owner's scan 14, 2026-12-16). The matcher
+searches ``DepthParams.min_depth_mm`` (150 mm) and beyond. A quarter-size check on every frame (a few ms on the
+processor) finds the share of the view nearer than that; on a frame where it is real (with a small hysteresis from the
+frame before, forgotten at :meth:`FramePipeline.reset`, :meth:`~FramePipeline.mark_lost`,
+:meth:`~FramePipeline.forget_near` and after an untracked frame, which a pass at given poses never sees: it forgets after
+a selected frame without a pose, so both passes switch each frame alike) the frame's depth comes from the same matcher searching down to the near limit
+``2 f B / W`` (104 mm on the owner's scanner; the check counts textured pixels only, so a plain wall or a laser line
+on it never switches it on): a second estimator with only ``min_depth_mm`` changed, made at the first such frame (on the graphics card about ``W H (2 ND + 64)`` bytes more, 1.1 GB at 1280x800 with 512 disparities); its
+sigma and hole factor are its own. Both models take depth down to the near limit; the tracking models' ray cast starts
+there on such frames only (and while the scan's start, if one of its frames was, is registered again), on every other
+frame where it starts without this, and the GPU volume is centred as without it: a scan the check never switches on is
+tracked and fused exactly as with ``"off"`` (near6). The check searches out to the matcher's far end, so a part
+farther than twice the cut has its true match in range. Every other frame's depth is made exactly as without this.
+Nothing is merged. When the wide matcher cannot be made or fails on the graphics card, the frames keep the ordinary
+depth (logged once; :meth:`near_report`); :meth:`~FramePipeline.free_near` gives its
+memory back after a pass's last frame. With a depth begun ahead the check runs before the
+job starts, on the next frame, so that the job runs on the matcher that frame needs. A depth kept between passes is
+kept under a key that names the wide search. ``"auto"`` is on in a markerless pipeline (tracked or fused at given
+poses) whose near limit is the default; positioning on targets (``ohs.app.process`` mode ``"dots"``) turns it off.
+``FrameResult.extra["near"]`` (share, wide or not) and ``timings_ms["near_check"]`` say what it did and cost. On scan
+14 the part came nearer than 150 mm, dropped out of the depth, and the tracker slid along the cloth and lost the scan
+for good; with the matcher searching from about 100 mm the same replay tracked every frame.
+
 **Feature odometry** (ENGINE_PLAN X4i; :mod:`ohs.track.feature_odometry`; ``PipelineParams.feature_odometry``,
 off by default: off, none of this runs, not even the dormant checks). Without the dot pattern, in a dim room,
 the filtered depth can cover so little of the picture that ICP loses the scan for good. The pictures' own detail
@@ -305,6 +328,7 @@ from ohs.types import ImuSample, LaserPlane, ScannerCalibration, StereoFrame, Tr
 from ohs.vision.depth import SIGMA_MODELS, DepthEstimator, DepthParams
 from ohs.vision.laser import (LEVER_CANNOT_MM, LaserLines, LaserParams, compiled_link_rows, extract_laser_lines,
                               is_line_name, laser_points, lines_per_family, measuring_planes, LEFT_OUT_COUNTS)
+from ohs.vision.near_depth import NEAR_VERSION, NearDepth, near_limit_mm
 from ohs.vision.rectify import Rectifier
 
 __all__ = [
@@ -539,10 +563,22 @@ def _cache_key(index: int, frame_digest: bytes, settings: bytes) -> str:
     return h.hexdigest()
 
 
-def depth_cache_key(pipe: "FramePipeline", frame: Any) -> str:
+def near_search_wanted(p: "PipelineParams", min_depth_mm: float) -> bool:
+    """Whether a pipeline with ``p`` (its matcher's near limit ``min_depth_mm``) searches nearer than that on the frames
+    that need it (module docstring, "Near depth"): "on", or "auto" in markerless mode with the default near limit; and
+    only where depth is fused (markerless, or ``integrate_depth``)."""
+    on = p.near_depth == "on" or (p.near_depth == "auto" and p.mode == "markerless"
+                                  and float(min_depth_mm) == DepthParams().min_depth_mm)
+    return on and (p.mode == "markerless" or bool(p.integrate_depth))
+
+
+def depth_cache_key(pipe: "FramePipeline", frame: Any, wide: bool = False) -> str:
     """The key a frame's depth is kept under by ``pipe`` now: the frame's index and pictures, the matcher's settings, its
-    backend and device, whether it makes a sigma, the rectification (maps) and the stereo calibration."""
-    return _cache_key(int(frame.index), _frame_digest(frame), pipe._depth_settings_digest())
+    backend and device, whether it makes a sigma, the rectification (maps) and the stereo calibration. ``wide``: the
+    key of the frame searched down to the near limit (module docstring, "Near depth"; without making that matcher)."""
+    if wide and (pipe.near is None or pipe._wide_why is not None):
+        raise ValueError(f"this pipeline has no near search ({pipe.near_report().get('why_not')})")
+    return _cache_key(int(frame.index), _frame_digest(frame), pipe._depth_settings_digest(wide=wide))
 
 
 def without_hole_borders(depth: np.ndarray, radius_px: int) -> np.ndarray:
@@ -651,8 +687,14 @@ class PipelineParams:
     # docstring, "Feature odometry"). Off by default (a developer switch: what is open before it can be on is in
     # the module docstring); off, the hook is not entered at all and the scan is as without it
     feature_odometry: bool = False
+    # depth nearer than the matcher's cut on frames a quick check finds near (module docstring, "Near depth";
+    # ohs.vision.near_depth): "auto" = on in markerless mode while the depth's near limit is the default (a limit a
+    # person set keeps its meaning; marker mode and positioning on targets stay as they were), "on", "off"
+    near_depth: str = "auto"
 
     def __post_init__(self) -> None:
+        if self.near_depth not in ("auto", "on", "off"):
+            raise ValueError(f"near_depth must be 'auto', 'on' or 'off', got {self.near_depth!r}")
         if self.mode not in MODES:
             raise ValueError(f"mode must be one of {MODES}, got {self.mode!r}")
         if not (np.isfinite(self.scale) and 0.0 < float(self.scale) <= 1.0):
@@ -723,6 +765,8 @@ class _Ahead:
     right_r: np.ndarray
     job: Any  # ohs.vision.depth.DepthJob
     rectify_ms: float
+    est: Any = None  # the estimator the job runs on (the ordinary one, or the near search's: "Near depth")
+    near: Any = None  # the near check of that frame (ohs.vision.near_depth.NearCheck), made before the job began
 
 
 @dataclass
@@ -811,6 +855,25 @@ class FramePipeline:
         self.depth_params = p.depth if p.depth is not None else default_depth_params(s_eff)
         self.laser_params = p.laser if p.laser is not None else default_laser_params(s_eff)
         fusion = p.fusion if p.fusion is not None else default_fusion_params(s_eff)
+        # depth nearer than the matcher's cut, on demand (module docstring, "Near depth"): with it both models take
+        # depth down to its limit; without it (off, or a near limit a person set) everything is as before
+        self.near: NearDepth | None = None
+        self._wide: DepthEstimator | None = None  # the matcher searching down to the near limit, made when first needed
+        self._wide_why: str | None = None  # why it cannot be used (then near frames keep the ordinary depth)
+        self._wide_info: dict | None = None  # where it ran (near_report)
+        self._near_on = False  # the previous frame's switch (the hysteresis; forget_near)
+        self._near_frames = [0, 0]  # frames checked, frames searched down to the near limit
+        self._ray_start: float | None = None  # where the tracking models' ray cast starts now (_near_ray_start)
+        self._start_wide = False  # a frame of the scan's start was searched wide (finish_start)
+        if near_search_wanted(p, self.depth_params.min_depth_mm):
+            z_near = near_limit_mm(self.K[0, 0], self.baseline, self.image_size[0])
+            if z_near < self.depth_params.min_depth_mm:
+                self.near = NearDepth(self.K, self.baseline, self.image_size, self.depth_params.min_depth_mm, z_near,
+                                      far_mm=self.depth_params.max_depth_mm)
+                # the models take depth down to the near limit; the tracking models' ray cast starts there on frames
+                # searched wide only, on every other frame where it starts without the near depth (_near_ray_start)
+                self._ray_start_ordinary = float(fusion.depth_min_mm)
+                fusion = replace(fusion, depth_min_mm=min(float(fusion.depth_min_mm), self.near.z_min))
         # the reconstruction model keeps the whole scan and makes the mesh: always Open3D
         self.fusion_params = replace(fusion, model_backend="open3d")
         self.marker_params = p.markers if p.markers is not None else MarkerParams()
@@ -831,6 +894,7 @@ class FramePipeline:
         if p.mode == "markerless" and not p.integrate_depth:
             log.info("integrate_depth=False has no effect in markerless mode (the fused model is the tracking reference)")
         self.depth_estimator = DepthEstimator(self.K, self.baseline, self.depth_params) if self._need_depth else None
+        self._depth_maker = self.depth_estimator  # the estimator that made the current frame's depth ("Near depth")
         self.cpu_defaults_full = s_eff >= CPU_DEFAULTS_MIN_SCALE  # "The CPU path's defaults" (module docstring)
 
         planes: dict[str, LaserPlane] = {}
@@ -1067,7 +1131,8 @@ class FramePipeline:
         if not f:
             return
         try:
-            on_dev = self.depth_estimator.device_depth() if self.depth_estimator is not None else None
+            maker = self._depth_maker  # the frame's own matcher: its device buffer holds this frame's depth
+            on_dev = maker.device_depth() if maker is not None else None
             src = on_dev[1] if on_dev is not None and on_dev[0] is f.dev else depth
             self._filter_pending = (depth, f.start(src))
         except Exception as exc:  # noqa: BLE001
@@ -1085,10 +1150,14 @@ class FramePipeline:
         later = bool(given) if given is not None else False
         return bool(self.depth_estimator.params.flip_average) == later
 
-    def _depth_settings_digest(self) -> bytes:
+    def _depth_settings_digest(self, est: DepthEstimator | None = None, wide: bool = False) -> bytes:
         """What makes a frame's depth besides its pictures (module docstring, "Depth kept between passes"), digested:
         the matcher's settings, backend and device now, sigma or not; the rectification's maps and the stereo
-        calibration (made once)."""
+        calibration (made once). ``est``: the matcher that makes the frame (None: the ordinary one), ``wide``: the near
+        search's, described from the ordinary one without making it (a pass that finds every frame kept never makes
+        it). The near search ("Near depth") adds its own entry, so that no depth kept under another key (an ordinary search, the first form
+        of the near depth) is used for a frame searched down to the near limit, and an ordinary frame's key is the same
+        as without the near depth."""
         # taken once, at the first frame: the rectifier and the calibration do not change in a pass. Code that changed
         # them in place would have to set self._calib_digest = None, or a kept depth could be used for the old ones
         if self._calib_digest is None:
@@ -1104,9 +1173,14 @@ class FramePipeline:
             for name in ("K1", "D1", "K2", "D2", "R", "T", "R1", "R2", "P1", "P2", "Q"):
                 h.update(np.asarray(getattr(st, name), dtype=np.float64).tobytes())
             self._calib_digest = h.digest()
-        est = self.depth_estimator
-        what = json.dumps({"params": asdict(est.params), "backend": est.backend, "device": est.device,
-                           "sigma": bool(self.has_confidence), "type": type(est).__name__}, sort_keys=True, default=str)
+        wide = wide or (est is not None and est is not self.depth_estimator)
+        main = self.depth_estimator
+        params = self._wide_params() if wide else main.params  # the near search: the ordinary one's, its near end
+        what = {"params": asdict(params), "backend": main.backend, "device": main.device,
+                "sigma": bool(self.has_confidence), "type": type(main).__name__}
+        if wide:  # searched down to the near limit ("Near depth"); an ordinary frame: the key as before
+            what["near"] = ["wide", self.near.cut, self.near.z_min, NEAR_VERSION]
+        what = json.dumps(what, sort_keys=True, default=str)
         return self._calib_digest + hashlib.blake2b(what.encode(), digest_size=16).digest()
 
     def _settle_filter(self) -> None:
@@ -1132,12 +1206,16 @@ class FramePipeline:
     def drop_ahead(self) -> None:
         """Collect the depth begun ahead and drop it (it is used for no frame)."""
         a, self._ahead = self._ahead, None
-        if a is not None and self.depth_estimator is not None:
-            self.depth_estimator.drop()
+        if a is not None:
+            est = a.est if a.est is not None else self.depth_estimator
+            if est is not None:
+                est.drop()
 
     def _start_ahead(self, ahead: Callable[[], Any], tim: dict[str, float]) -> None:
         """Ask ``ahead`` for the next frame and begin its depth. Whatever goes wrong here leaves the next frame to
-        be made in its own ``process`` (where it fails, if it does, on its own), never this frame."""
+        be made in its own ``process`` (where it fails, if it does, on its own), never this frame. The near check of
+        that frame runs first ("Near depth"; the switch's memory is this frame's, as in that frame's own ``process``),
+        so that the job runs on the matcher the frame needs."""
         t0 = time.perf_counter()
         try:
             nxt = ahead()
@@ -1147,12 +1225,132 @@ class FramePipeline:
             self._settle_filter()
             left_r, right_r = self.rectifier.rectify(nxt.left, nxt.right)
             rect_ms = _ms(t0)
-            job = self.depth_estimator.start(left_r, right_r, sigma=self.has_confidence)
+            nc = self.near.check(left_r, right_r, self._near_on) if self.near is not None else None
+            est = self._estimator_for(nc)
+            job = est.start(left_r, right_r, sigma=self.has_confidence)
         except Exception as exc:  # noqa: BLE001
             log.debug("the next frame's depth could not be begun ahead (%s)", exc)
             return
-        self._ahead = _Ahead(nxt, left_r, right_r, job, rect_ms)
+        self._ahead = _Ahead(nxt, left_r, right_r, job, rect_ms, est, nc)
         tim["depth_ahead_start"] = _ms(t0)
+
+    # ------------------------------------------------------------------ near depth (module docstring)
+    def _match(self, est: DepthEstimator, mine: _Ahead | None, left_r: np.ndarray, right_r: np.ndarray
+               ) -> tuple[np.ndarray, np.ndarray | None]:
+        """A frame's depth (and sigma with the confidence model, else None) from ``est``: the job begun ahead
+        (``mine``), or matched now."""
+        if mine is not None:
+            return est.collect(mine.job)
+        if self.has_confidence:
+            return est.compute_with_sigma(left_r, right_r)
+        return est.compute(left_r, right_r), None
+
+    def _estimator_for(self, nc: Any) -> DepthEstimator:
+        """The matcher for a frame whose near check is ``nc``: the near search when it is switched on and can be had,
+        else the ordinary one."""
+        if nc is not None and nc.on:
+            wide = self._wide_matcher()
+            if wide is not None:
+                return wide
+        return self.depth_estimator
+
+    def _wide_matcher(self) -> DepthEstimator | None:
+        """The ordinary matcher's twin searching down to the near limit, made at the first frame that needs it, on
+        the ordinary one's processor or graphics card (never the processor when that one is on the card); None when
+        it cannot be had (logged once, :meth:`near_report`)."""
+        if self._wide is not None or self._wide_why is not None:
+            return self._wide
+        main = self.depth_estimator
+        if self.near is None or main is None:
+            return None
+        try:
+            est = DepthEstimator(self.K, self.baseline, self._wide_params())
+        except Exception as exc:  # noqa: BLE001
+            return self._no_wide(f"it could not be made ({exc})")
+        if est.backend != main.backend:
+            est.close()
+            return self._no_wide(f"it cannot run on the graphics card ({est.backend_note})")
+        est.cpu_fallback = main.backend == "cpu"
+        self._wide = est
+        self._wide_info = {"backend": est.backend, "device": est.device, "disparities": int(est.num_disparities)}
+        return est
+
+    def _wide_params(self) -> DepthParams:
+        """The near search's settings: the ordinary matcher's, searching down to the near limit, on its backend."""
+        main = self.depth_estimator
+        return replace(main.params, min_depth_mm=float(self.near.z_min), backend=main.backend)
+
+    def _no_wide(self, why: str, est: DepthEstimator | None = None) -> None:
+        """The near search cannot be used: near frames keep the ordinary depth from now on (logged once)."""
+        if est is not None:
+            try:
+                est.close()
+            except Exception:  # noqa: BLE001 - it failed already; nothing of it is used again
+                pass
+        self._wide, self._wide_why = None, str(why)
+        log.warning("depth nearer than %.0f mm: the matcher's search down to %.0f mm %s; frames seen that near keep "
+                    "the ordinary depth", self.near.cut, self.near.z_min, why)
+        return None
+
+    def forget_near(self) -> None:
+        """Forget the previous frame's near switch (module docstring, "Near depth"): the next frame is no ordinary
+        successor of the last one (a rewind, a cut in the recording; :meth:`reset` and :meth:`mark_lost` do it too)."""
+        self._near_on = False
+
+    def free_near(self) -> None:
+        """Give back the near search's matcher (its memory on the graphics card) when no frame follows; a frame that
+        needs it later makes it again."""
+        self.drop_ahead()
+        if self._wide is not None:
+            self._wide.close()
+            self._wide = None
+        self._depth_maker = self.depth_estimator
+
+    @property
+    def near_end_mm(self) -> float:
+        """The nearest depth this pipeline's frames reach (mm): the near search's limit while it can be had ("Near
+        depth"), else the matcher's own near limit (near search off, marker mode, a limit a person set, or the near
+        search's matcher could not be had: ``near_report()["why_not"]``). The live gauge's "too close" follows it."""
+        if self.near is not None and self._wide_why is None:
+            return float(self.near.z_min)
+        return float(self.depth_params.min_depth_mm)
+
+    def near_report(self) -> dict:
+        """What the near depth did in this scan: on or off, the cut and the effective near limit (mm), frames checked
+        and searched down to it, where that search ran, and why it could not, if so."""
+        if self.near is None:
+            return {"on": False, "near_limit_mm": self.near_end_mm}
+        out = {"on": True, "cut_mm": self.near.cut, "near_limit_mm": round(self.near_end_mm, 2),
+               "frames_checked": self._near_frames[0], "frames_wide": self._near_frames[1]}
+        if self._wide_info is not None:
+            out["wide_matcher"] = dict(self._wide_info)
+        if self._wide_why is not None:
+            out["why_not"] = self._wide_why  # near_limit_mm is then the matcher's own: what the frames reached
+        return out
+
+    def _near_ray_start(self, wide: bool | None = None) -> None:
+        """Where the tracking models' ray cast starts (module docstring, "Near depth"; near6): at the near limit on a
+        frame searched down to it (``wide``), else where it starts without the near depth, so that a frame with
+        ordinary depth is tracked exactly as with the near depth off. ``None``: the current start again, for a tracker
+        made during the frame. The models' other depth limits stay the near limit's: they mask depth values, and an
+        ordinary frame has none nearer than the matcher's cut. The GPU volume is centred as without the near depth."""
+        if self.near is None:
+            return
+        if wide is not None:
+            self._ray_start = float(self.near.z_min) if wide else self._ray_start_ordinary
+        z = self._ray_start
+        if z is None:
+            return
+        for trk in (self.tracker, self._probe):
+            p = getattr(trk, "params", None)
+            if p is None or not hasattr(p, "depth_min_mm"):
+                continue
+            if float(p.depth_min_mm) != z:
+                trk.params = replace(p, depth_min_mm=z)  # the Open3D ray cast's start (and its depth mask)
+            g = getattr(trk, "_gpu", None)
+            if g is not None:  # our own GPU volume: only the limit its ray cast is given changes
+                g.depth_min_mm = z
+                g.center_depth_mm = 0.5 * (self._ray_start_ordinary + float(g.depth_max_mm))
 
     def _make_track_filter_gpu(self, shape: tuple[int, ...]) -> TrackingFilterGpu | bool:
         """The GPU tracking filter for depth maps of ``shape``, or ``False`` (no GPU, or sizes it can't do)."""
@@ -1242,7 +1440,9 @@ class FramePipeline:
         if mine is not None and mine.frame is not frame:
             self.drop_ahead()
             mine = None
-        if mine is not None and (self.depth_estimator is None or self.depth_estimator.pending is not mine.job):
+        mine_near = mine.near if mine is not None else None  # its near check, made before its job began
+        mine_est = (mine.est or self.depth_estimator) if mine is not None else None
+        if mine is not None and (mine_est is None or mine_est.pending is not mine.job):
             # its depth was dropped meanwhile (another call on the estimator, e.g. the live preview's ViewTools, drops
             # a pending job): the frame is made now, as if nothing had been begun
             mine = None
@@ -1269,39 +1469,78 @@ class FramePipeline:
 
         depth = sigma = seen = None
         cache_key = kept = kept_put = None
+        near_wide: bool | None = None  # this frame searched down to the near limit (None: no near search)
         if self.depth_estimator is not None:
+            nc = None
+            if self.near is not None:  # which search this frame gets (module docstring, "Near depth")
+                if mine_near is not None:  # checked ahead; the switch from the memory as it is now (an untracked frame
+                    # since then has cleared it), so that the frame switches as in its own turn
+                    nc = replace(mine_near, on=NearDepth.wanted(mine_near.share, mine_near.picture, self._near_on))
+                else:
+                    nc = self.near.check(left_r, right_r, self._near_on)
+                tim["near_check"] = nc.ms  # with a depth begun ahead it was paid while the frame before was tracked
+                self._near_on = nc.on
+                self._near_frames[0] += 1
+            # the near search wanted (and not known to fail): a depth kept for the frame is looked up without making
+            # its matcher, so a pass at given poses that finds every frame kept never makes it
+            want_wide = nc is not None and nc.on and self._wide_why is None
+            if mine is not None and (mine_est is not self.depth_estimator) != want_wide:  # begun on the other matcher
+                mine_est.drop()
+                mine = None
             t0 = time.perf_counter()
             cache = self.depth_cache
             if cache is not None and mine is None:  # the depth kept by an earlier pass (module docstring)
-                frame_digest, settings = _frame_digest(frame), self._depth_settings_digest()
+                frame_digest, settings = _frame_digest(frame), self._depth_settings_digest(wide=want_wide)
                 cache_key = _cache_key(int(frame.index), frame_digest, settings)
                 kept = cache.get(cache_key, int(frame.index))
             if kept is not None:
                 depth, sigma = kept[0], kept[1]
-                self.depth_estimator.forget_device_depth()  # the matcher's buffer holds another frame's depth
-            elif mine is not None:  # tim["depth"] is then what is left to wait for
-                depth, sigma = self.depth_estimator.collect(mine.job)
+                est = self.depth_estimator  # its device buffer is not this frame's: the filter uploads the map
+                est.forget_device_depth()
+            else:  # with a depth begun ahead, tim["depth"] is what is left to wait for
+                est = self._estimator_for(nc)
+                if mine is not None and mine_est is not est:  # its matcher could not be had after all
+                    mine_est.drop()
+                    mine = None
+                try:
+                    depth, sigma = self._match(est, mine, left_r, right_r)
+                except Exception as exc:  # noqa: BLE001 - only the near search's own failure is caught here
+                    if est is self.depth_estimator:
+                        raise
+                    self._no_wide(f"failed ({exc})", est)
+                    est, cache_key = self.depth_estimator, None
+                    depth, sigma = self._match(est, None, left_r, right_r)
+            self._depth_maker = est
             if self.has_confidence:
-                if mine is None and kept is None:
-                    depth, sigma = self.depth_estimator.compute_with_sigma(left_r, right_r)
                 # the frame is fused with the hole factor of the matcher that made its sigma (REVIEW F7)
-                prof = (kept[2] if kept is not None else self.depth_estimator.sigma_profile) or "cpu"
+                prof = (kept[2] if kept is not None else est.sigma_profile) or "cpu"
                 extra["depth_profile"] = prof
                 sm = SIGMA_MODELS[prof]
                 self._hole_now = (sm.hole_amp, sm.hole_r_px)
-            elif mine is None and kept is None:
-                depth = self.depth_estimator.compute(left_r, right_r)
             tim["depth"] = _ms(t0)
+            if nc is not None:
+                wide = want_wide if kept is not None else est is not self.depth_estimator
+                near_wide = bool(wide)
+                self._near_frames[1] += int(wide)
+                if wide or nc.share > 0:
+                    extra["near"] = {"share": round(nc.share, 4), "wide": wide}
+                    if nc.on and not wide:
+                        extra["near"]["why_not"] = self._wide_why
             if cache_key is not None and kept is None:
                 # kept below if the frame is tracked (the later passes fuse tracked frames only); not if the matcher's
                 # settings changed while it ran (a fallback to the processor): the key then names other settings
-                if self._depth_settings_digest() != settings:
+                if self._depth_settings_digest(est, wide=est is not self.depth_estimator) != settings:
                     cache_key = None
                 else:
-                    kept_put = (depth, sigma, self.depth_estimator.sigma_profile if self.has_confidence else None)
+                    kept_put = (depth, sigma, est.sigma_profile if self.has_confidence else None)
             if self.depth_estimator.gpu_failure is not None and "depth" not in self.gpu_fallbacks:
                 self.gpu_fallbacks["depth"] = self.depth_estimator.gpu_failure
                 self._matcher_fell_back()
+                if self._wide is not None and self._wide.backend != self.depth_estimator.backend:
+                    # the near search is made again on the processor, with the settings the ordinary one now has
+                    self._wide.close()
+                    self._wide = None
+                    self._depth_maker = self.depth_estimator  # (no device buffer now: the filter uploads the map)
             if clip_plane is not None:
                 # the depth as the camera saw it stays for what judges the frame's depth as a whole: the
                 # fusion's gap guard (_fuse) and the laser points' depth check. What the clip leaves out
@@ -1334,6 +1573,10 @@ class FramePipeline:
         if ahead is not None and self.depth_estimator is not None:  # the next frame's depth, while this one is tracked
             self._start_ahead(ahead, tim)
 
+        if near_wide is not None:  # the tracking models' ray cast starts as this frame's depth reaches ("Near depth")
+            self._near_ray_start(near_wide)
+            if self._start is not None:
+                self._start_wide |= near_wide
         t0 = time.perf_counter()
         if pose is not None:
             T = np.asarray(pose, dtype=np.float64).reshape(4, 4)
@@ -1354,6 +1597,8 @@ class FramePipeline:
                 self._fuse(depth, track.T_wc, t, tim, sigma, seen=seen)
         tim["track"] = _ms(t0)
         self._t_prev = t
+        if not track.ok:  # the near switch's memory is that of tracked frames only: a pass at given poses never sees
+            self._near_on = False  # this frame, and forgets it after the gap ("Near depth"; ohs.app.process)
         if kept_put is not None and cache_key is not None and track.ok:  # handed to the cache's writer thread
             self.depth_cache.put(cache_key, int(frame.index), *kept_put)
 
@@ -1765,6 +2010,7 @@ class FramePipeline:
         frame on, takes over for the whole scan; after ``DETAIL_PROBE_FRAMES`` it is dropped."""
         if self._probe is None:
             self._probe = MarkerlessTracker(self.K, self.image_size, self.track_fusion_params)
+            self._near_ray_start()  # its ray cast starts where this frame's does ("Near depth")
         res = self.tracker.track(d_track, None, t, R_prior)
         res_p = self._probe.track(with_raw_depth(d_track, self._detail_raw(depth)) if alt is None else alt,
                                   None, t, R_prior)
@@ -1799,6 +2045,7 @@ class FramePipeline:
         if self.params.start_detail == "window" and (self._probe_left > 0 or self._probe is not None):
             if self._probe is None:
                 self._probe = probe = MarkerlessTracker(self.K, self.image_size, self.track_fusion_params)
+                self._near_ray_start()  # its ray cast starts where this frame's does ("Near depth")
             res = self.tracker.track(d_track, None, t, R_prior)
             self._probe_res = self._probe.track(alt, None, t, R_prior)
             self._probe_left = max(self._probe_left - 1, 0)
@@ -1830,8 +2077,11 @@ class FramePipeline:
         or it is over; called by the pipeline after the start's last frame and by everything that reads the whole
         scan (:meth:`mesh_with_sigma`, :meth:`points`, :meth:`laser_cloud`, :meth:`trajectory`)."""
         held, self._start, self._start_due = self._start, None, False
+        start_wide, self._start_wide = self._start_wide, False
         if not held or self.tracker is None:
             return
+        if start_wide:  # a frame of the start was searched wide: its depth is registered and fused again here
+            self._near_ray_start(True)
         t0 = time.perf_counter()
         p = self.params
         rep: dict[str, Any] = {"frames": len(held), "detail": p.start_detail}
@@ -2095,6 +2345,7 @@ class FramePipeline:
                 trk.mark_lost(reason)
                 done.append(trk)
         self._t_prev = None
+        self.forget_near()  # the near switch's memory: the next frame is no ordinary successor ("Near depth")
         if self.features is not None:
             self.features.reset()
         self._fo_awake = False
@@ -2117,6 +2368,7 @@ class FramePipeline:
         self._probe_left = DETAIL_PROBE_FRAMES
         self._start = [] if self.start_frames else None
         self._start_due = False
+        self._start_wide = False
         self._held_now = None
         self.start_report = None
         if self.markers is not None:
@@ -2131,6 +2383,8 @@ class FramePipeline:
         self._t_prev = None
         self._n_frames = 0
         self._n_ok = 0
+        self.forget_near()
+        self._near_frames = [0, 0]
         self.reset_features()
         self._fo_broken = False
 
@@ -2140,6 +2394,9 @@ class FramePipeline:
         self.drop_ahead()
         if self.depth_estimator is not None:  # its worker thread for a depth begun ahead ends
             self.depth_estimator.close()
+        if self._wide is not None:  # the near search's too (near_report keeps what it was)
+            self._wide.close()
+            self._wide = None
         self._start = None  # frames still held back are dropped
         if self._laser_pool is not None:
             self._laser_pool.shutdown(wait=True)
@@ -2156,6 +2413,7 @@ class FramePipeline:
         self.tracker = None
         self.markers = None
         self.depth_estimator = None
+        self._depth_maker = None
         self.gyro = None
 
     def __enter__(self) -> "FramePipeline":

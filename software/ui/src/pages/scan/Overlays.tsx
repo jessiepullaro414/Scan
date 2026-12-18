@@ -22,9 +22,9 @@ import { KeyCaps } from "../../components/ShortcutSheet";
 import { fmtClock, fmtFixed, fmtInt, fmtMm, withUnit } from "../../lib/format";
 import { navigate, paths } from "../../lib/router";
 import {
+  BAR_MIN,
   describeTracking,
   DIST_MAX,
-  DIST_MIN,
   distanceZone,
   SWEET_MAX,
   SWEET_MIN,
@@ -43,12 +43,13 @@ import { viewBus } from "../../three/viewBus";
 export function TrackingBadge() {
   const tracking = useSession((s) => s.status?.tracking ?? null);
   const distance = useSession((s) => s.status?.distance_mm ?? null);
+  const tooCloseMm = useSession((s) => s.status?.too_close_mm ?? null);
   const phase = useSession((s) => s.session?.state ?? "idle");
   const numbers = useUi((s) => s.trackingNumbers);
   const live = phase === "scanning" || phase === "paused";
   if (!live) return null;
   const state = tracking?.state ?? "idle";
-  const info = describeTracking(state, tracking?.reason, distance);
+  const info = describeTracking(state, tracking?.reason, distance, tooCloseMm);
   const tone =
     state === "ok"
       ? { ring: "border-ok/35", icon: <CircleCheck size={16} className="text-ok" aria-hidden />, text: "text-ok" }
@@ -155,7 +156,7 @@ export function WarnChips() {
 export function LostBanner() {
   const lost = useSession((s) => s.status?.tracking.state === "lost");
   const live = useSession((s) => s.session?.state === "scanning");
-  const tooClose = useSession((s) => distanceZone(s.status?.distance_mm) === "too-close");
+  const tooClose = useSession((s) => distanceZone(s.status?.distance_mm, s.status?.too_close_mm) === "too-close");
   if (!lost || !live) return null;
   return (
     <div
@@ -192,17 +193,18 @@ const ZONE_STYLE: Record<DistanceZone, { text: string; bg: string }> = {
 /** What the gauge says while nothing records (before Start, paused, after Stop). */
 const IDLE_TEXT = "While scanning";
 
-const span = DIST_MAX - DIST_MIN;
-const frac = (d: number) => (clamp(d, DIST_MIN, DIST_MAX) - DIST_MIN) / span;
+const span = DIST_MAX - BAR_MIN;
+const frac = (d: number) => (clamp(d, BAR_MIN, DIST_MAX) - BAR_MIN) / span;
 
-/** Vertical 150–450 mm bar, far at the top; the sweet spot 200–350 mm is highlighted. */
+/** Vertical 100–450 mm bar, far at the top; the sweet spot 200–350 mm is highlighted. */
 export function DistanceGauge() {
   // U30: only while recording; afterwards the last reading would keep saying "Move closer"
   const recording = useSession((s) => s.session?.state === "scanning");
   const d = useSession((s) => (recording ? (s.status?.distance_mm ?? null) : null));
+  const tooCloseMm = useSession((s) => s.status?.too_close_mm ?? null);
   const connected = useDevice((s) => !!s.device?.connected);
   if (!connected) return null;
-  const zone = recording ? distanceZone(d) : "none";
+  const zone = recording ? distanceZone(d, tooCloseMm) : "none";
   const st = ZONE_STYLE[zone];
   const has = zone !== "none" && d !== null;
   const f = has ? frac(d) : 0.5;
@@ -212,7 +214,7 @@ export function DistanceGauge() {
       className="glass pointer-events-none flex w-[76px] flex-col items-center rounded-2xl border border-line-strong px-2 pb-2.5 pt-2.5 shadow-md"
       role="meter"
       aria-label="Distance to the surface"
-      aria-valuemin={DIST_MIN}
+      aria-valuemin={BAR_MIN}
       aria-valuemax={DIST_MAX}
       aria-valuenow={has ? Math.round(d) : undefined}
       aria-valuetext={has ? `${withUnit(String(Math.round(d)), "mm")}, ${ZONE_TEXT[zone]}` : recording ? ZONE_TEXT.none : IDLE_TEXT}
@@ -222,7 +224,7 @@ export function DistanceGauge() {
       <div className="-mt-0.5 mb-2 text-[10px] text-subtle">mm</div>
       <div className="relative w-[60px]" style={{ height: H }}>
         {/* scale labels */}
-        {[450, 350, 200, 150].map((v) => (
+        {[450, 350, 200, 100].map((v) => (
           <span
             key={v}
             className="absolute left-0 w-[26px] -translate-y-1/2 text-right font-mono text-[9.5px] leading-none text-subtle tnum"

@@ -11268,6 +11268,63 @@ Made-up pairs of 1280x800 at 60 a second through the app's recorder for 150 s a 
 - Tried and left out: handing every picture to the drive at once (`os.fsync`). A log line then waited 0.6 s at most, but no fewer pictures were lost, and pictures wait longer for a drive that is slow to confirm a write.
 - Not explained: a hole of 0.17 s in another scan of that day, without the log line; and the scans of 14 and 15 December (still recorded as PNG), which lost 6 pictures about every 1.55 s.
 
+## Depth nearer than 150 mm (FEATURE_PLAN X4v, 2026-12-17)
+
+The matcher searches from 150 mm on. On the owner's scan 161108 the part came nearer, dropped out of the depth, and the
+tracking slid 250 mm along the cloth at 60 s. A quarter-size check on every frame now counts the textured pixels nearer
+than 150 mm; where it finds enough, 64 of them are matched again at full size, and only a frame that passes is searched
+down to 2 f B / W (103.6 mm on the owner's scanner). Every other frame's depth, and the tracking and fusing of it, is
+the same as with the search off.
+
+Frames followed in Make mesh, search off -> auto (NVIDIA laptop, stored calibration, the version before the full-size
+verification; the three paths lie within 0.1 mm (median per 5 s) of the first version's, whose later places the depth
+confirmed, below):
+
+| Scan | Followed | Frames searched closer | Time |
+|---|---|---|---|
+| 161108 (piston) | 81.8 -> 95.4 % | 1432 of 2935 | 393 -> 728 s |
+| 160833 | 98.6 -> 98.7 % | 594 of 4013 | 588 -> 758 s |
+| 2026-12-15, scan 10 | 92.9 -> 98.0 % | 1837 of 5408 | 722 -> 1208 s |
+
+On 161108 the two paths are 31.8 mm apart (median, 250 at most) at 60 to 65 s: the slide is gone. On scan 10 the path
+without the search lies 90 to 94 mm aside from 145 s on.
+
+**The share alone does not say who is right, so the depth was asked** (first version of the search): the surface from
+the frames before the paths part, and the later frames' depth put on it by each path; the share of points within 3 mm
+of it. Scan 10 after 145 s: 0.73 to 0.86 with the search, 0.11 to 0.50 without (that path lay 92 mm aside for 47 s).
+160833 live after 95 s: 0.79 to 0.92 with, 0.36 to 0.72 without (up to 340 mm off). On 161108 every path, old or new,
+is at a wrong place after about 84 s (0.10 to 0.20): the scanner was carried round over bare cloth, which this does not
+mend, and the frames followed there are followed wrongly.
+
+**A scan with nothing near is left as it was.** The first version was not: it switched on in 23 of the 36 scorecard
+recordings, none of which has anything nearer than 150 mm (rows of holes and fins matched falsely nearer at quarter
+size; holes-high seed 0: 50 of 200 frames, path error +8.7 mm), and it started the tracker's ray cast at the near
+limit on every frame, which alone moved fins seed 1 by 1.5 mm. Now the ray cast starts there on frames searched closer
+only, and:
+
+- 36 scorecard recordings, auto against off, tracked and at true poses: every row identical, 0 frames searched closer.
+- 212 rendered views (stripes and holes 1 to 25 mm apart, 110 to 800 mm, tilted, low contrast; half and full size):
+  none of the 120 with nothing near switches the search on or holds it on. An independent set of 53 (far repeats to
+  800 mm, a dark wall, a laser line on it, sparse texture): the same.
+- **What it misses:** 63 of the 92 views with a near part switch on at full size, 38 at half size. A near part with
+  fine repeating detail (stripes up to about 3 mm apart, holes 2 to 4 mm apart, at 110 to 145 mm) matches as well at a
+  far depth as at its own, so the pictures cannot tell; the frame keeps the ordinary depth, as before this change. The
+  guide says to keep such parts at 150 mm or more.
+- The check costs 8 ms a frame at 1280 x 800 on this PC, 21 ms (33 at most) on a frame that is verified.
+
+- A hand at 110 mm over 5 to 20 % of the view costs 0.3 to 0.4 % of the part's right pixels, and the pose is no worse.
+- About 1.1 GB more on the graphics card at full size while a frame is searched closer.
+- Wall and hole readings and the view check take the near end that the scan's frames really reached.
+- The gauge says "Too close" 10 mm past the nearest depth reached (about 114 mm).
+
+The three real scans above were tracked with the check as it was before its last mend (the verification at full
+size). The check as it is now, run alone on every recorded frame (processor), switches the closer search on for 1961
+of 5869 frames of 161108 (33 %), 1160 of 8025 of 160833 (14 %) and 3044 of 10815 of scan 10 (28 %), and for none of
+the 5452 frames of the 36 scorecard recordings (largest near share 0.057). The tracks above searched 1432 of 2935
+(49 %), 594 of 4013 (15 %) and 1837 of 5408 (34 %) closer. The two counts are not measured the same way (every frame
+against every second one, the check alone against the check inside the tracker), and the three tracks have not been
+repeated with the check as it is now: that run is still to come.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

@@ -144,18 +144,20 @@ If the pictures and the 3D view are upside down, the app may offer to show them 
 
 ## The distance gauge
 
-The gauge on the right of the view shows the distance to the surface while you record. The bar runs from 150 mm (bottom) to 450 mm (top); the green band is 200 to 350 mm.
+The gauge on the right of the view shows the distance to the surface while you record. The bar runs from 100 mm (bottom) to 450 mm (top); the green band is 200 to 350 mm.
 
 | Text | Distance | What to do |
 |---|---|---|
-| **Too close** | under 150 mm | Move back. |
-| **Move back a little** | 150 to 200 mm | Move back a little. |
+| **Too close** | under about 114 mm (160 mm in marker mode) | Move back. |
+| **Move back a little** | from there to 200 mm | Move back a little. |
 | **Good distance** | 200 to 350 mm | Keep going. |
 | **Move closer** | 350 to 450 mm | Move closer. |
 | **Too far** | over 450 mm | Move closer. |
 | **No surface** | none | Point the scanner at the part. |
 
-The cameras measure depth from 150 to 450 mm. Nearer than 150 mm the part drops out of the depth, so the scanner checks for that separately a few times a second. When a real part of the middle of the view is nearer than 150 mm, the gauge turns red and says **Too close**, and shows how near it is. If tracking is lost at that moment, the tracking badge says **Too close** and the banner says to move the scanner back. It clears about half a second after you move back.
+The cameras measure depth from 150 to 450 mm. When part of the view comes nearer, a scan without markers searches closer on those frames, down to about 104 mm, so the part stays measured and tracked. Very fine repeating detail (ridges, threads or rows of holes less than about 4 mm apart) is not found this way: keep such parts at 150 mm or more. **Too close** starts 10 mm past the nearest depth the scan really reaches: under about 114 mm. In marker mode, or when you set your own **Nearest depth**, the scan does not search closer, and **Too close** starts 10 mm past that depth (160 mm by default). Between about 104 and 114 mm the part is still measured, but the gauge already asks you to move back, so you stop before the part drops out. Once it says **Too close** it stays until you are a few millimetres past the line, so it does not flicker while you hold the scanner at the line.
+
+The scanner also checks a few times a second for a surface nearer than the cameras' own 150 mm, so the gauge shows the right distance there too. If tracking is lost while **Too close** shows, the tracking badge says **Too close** and the banner says to move the scanner back. It clears about half a second after you move back.
 
 A dark, shiny or empty middle shows **No surface**, not "Too close". A finger or cable at the edge of the view does not set it off.
 

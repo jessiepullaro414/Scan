@@ -68,7 +68,7 @@ import numpy as np
 
 from ohs.server.demo import DEFAULT_DEMO, DemoParams, demo_path, demo_ready, generate_demo
 from ohs.server.imaging import PreviewPublisher, ViewTools
-from ohs.server.near import LiveDistance
+from ohs.server.near import LiveDistance, scan_near_end_mm
 from ohs.server.jobs import failure_notice
 from ohs.server.protocol import ApiError, now_iso
 from ohs.server.util import RateMeter, join_thread, safe_call
@@ -1349,6 +1349,14 @@ class DeviceManager:
         except Exception:  # a jobs stand-in without active()
             return False
 
+    def _tell_near_end(self, distance: LiveDistance, calib: Any) -> None:
+        """Before recording the gauge's "Too close" is where the scan about to start will have it (ohs.server.near):
+        the default markerless scan's near end, so the words do not change when the recording starts."""
+        try:
+            distance.set_near_end(scan_near_end_mm(calib, self.cfg))
+        except Exception:  # noqa: BLE001 - no rectified geometry: the live depth's own limit
+            log.debug("the scan's near end could not be told to the preview gauge", exc_info=True)
+
     def _preview_loop(self, conn: _Connection) -> None:
         live = self.cfg.live
         rng = (float(live.depth_min_mm), float(live.depth_max_mm))
@@ -1356,6 +1364,7 @@ class DeviceManager:
         tools = ViewTools(calib, float(live.scale), rng)
         previews = PreviewPublisher(self.hub, rng)
         distance = LiveDistance(*rng)  # the gauge's number, "too close" included (ohs.server.near)
+        self._tell_near_end(distance, calib)
         t_view = 0.0
         while not conn.stop.is_set():
             f = conn.preview_slot.take(timeout=0.1)
@@ -1367,6 +1376,7 @@ class DeviceManager:
             if conn.calib is not calib:  # reloaded after a calibration was saved
                 calib = conn.calib
                 tools = ViewTools(calib, float(live.scale), rng)
+                self._tell_near_end(distance, calib)
             now = time.monotonic()
             if now - t_view < 1.0 / (IDLE_VIEW_BUSY_HZ if self._processing() else IDLE_VIEW_HZ):
                 continue
@@ -1374,7 +1384,8 @@ class DeviceManager:
             try:
                 v = tools.view(f)
                 geom = tools.geometry() or (None, None)
-                conn.idle_stats = {"distance_mm": distance(v.depth, v.left, v.right, *geom)}
+                conn.idle_stats = {"distance_mm": distance(v.depth, v.left, v.right, *geom),
+                                   "too_close_mm": distance.too_close_mm}
                 if previews.due():
                     previews.publish(v.left, v.lines, v.depth)
             except Exception:

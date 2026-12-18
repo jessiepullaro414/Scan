@@ -238,7 +238,7 @@ function LiveScanner() {
   const dot = useRef<Mesh>(null);
   const c = useThemeColors();
   const weak = useSession((s) => s.status?.tracking.state === "weak");
-  const zone = useSession((s) => distanceZone(s.status?.distance_mm));
+  const zone = useSession((s) => distanceZone(s.status?.distance_mm, s.status?.too_close_mm));
   const tmp = useMemo(() => ({ m: new Matrix4(), p: new Vector3(), q: new Quaternion(), s: new Vector3() }), []);
   const cur = useMemo(() => ({ p: new Vector3(), q: new Quaternion(), init: false }), []);
 

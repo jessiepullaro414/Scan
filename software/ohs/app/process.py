@@ -681,6 +681,8 @@ def _frame_row(res: FrameResult) -> dict:
     weak = sorted({str(w.get("kind")) for w in info.get("weak") or () if isinstance(w, dict)})
     if weak:
         row["weak"] = weak  # what the surface couldn't pin down in this frame: "slide", "turn"
+    if res.extra.get("near"):
+        row["near"] = dict(res.extra["near"])  # depth nearer than the matcher's cut (ohs.app.pipeline, "Near depth")
     if info.get("input") == "alt":
         row["raw_depth"] = True  # tracked with the raw depth where the filter dropped it (a detailed part)
     if res.laser_points:
@@ -855,7 +857,10 @@ def process_recording(
     # that tracks nothing (with given poses those are fused, as in any mode)
     dots = mode_name == "dots" and poses is None
     if mode_name == "dots":
-        p = replace(p, pipeline=replace(p.pipeline, mode="markerless", tracking=False, use_imu=False))
+        # the near depth (ohs.app.pipeline, "Near depth") stays off here unless asked for ("on"): its "auto" is for
+        # the markerless scan
+        near = "off" if p.pipeline.near_depth == "auto" else p.pipeline.near_depth
+        p = replace(p, pipeline=replace(p.pipeline, mode="markerless", tracking=False, use_imu=False, near_depth=near))
     if poses is not None:
         poses = {int(k): np.asarray(T, dtype=np.float64).reshape(4, 4) for k, T in poses.items()}
         # nothing is tracked: no tracking model and no gyro prior, only the reconstruction
@@ -1064,9 +1069,11 @@ def process_recording(
                              f"{lf['refused'] or 'none'}): are there targets in view, and the ring lights on in the "
                              "laser frames?")
     n_unposed = 0
+    after_gap: set[int] = set()  # frames after a selected frame without a pose: the near switch forgets its memory there
     if poses is not None:
         index_of = reader.indices
         kept = [pos for pos in positions if int(index_of[pos]) in poses]
+        after_gap = {b for a, b in zip(positions, positions[1:]) if int(index_of[a]) not in poses}
         n_unposed = len(positions) - len(kept)
         positions = kept
         if not positions:
@@ -1100,6 +1107,8 @@ def process_recording(
             laser_frames.known_frame(i, float(t_rec[q]), dot_pos.points.get(i, {}))
 
     frames = reader.iter_ahead(order, READ_AHEAD_FRAMES)  # a thread reads the next frames meanwhile
+    t_cut = reader.times() if cuts else None  # the near switch forgets its memory across a cut (pipeline "Near depth")
+    t_prev_frame: float | None = None
     try:
         k = -1
         for pos, frame in zip(order, frames):
@@ -1109,6 +1118,13 @@ def process_recording(
             if dots:
                 feed_known(pos)
             k += 1
+            if t_cut is not None:  # a cut (a rewind) since the frame before: this one is no ordinary successor of it
+                t_now = float(t_cut[pos])
+                if t_prev_frame is not None and any(t_prev_frame <= b < t_now for _, b in cuts):
+                    pipe.forget_near()
+                t_prev_frame = t_now
+            if pos in after_gap:  # the tracked pass forgot it after the untracked frame (pipeline "Near depth")
+                pipe.forget_near()
             if pipe.gyro_enabled and j_imu < len(imu_t):
                 j_new = int(np.searchsorted(imu_t, frame.t_host - offset + IMU_LOOKAHEAD_S, side="right"))
                 if j_new > j_imu:
@@ -1141,6 +1157,7 @@ def process_recording(
         if dots:
             feed_known(None)
         pipe.finish_start()
+        pipe.free_near()  # the near search's matcher (graphics-card memory) is not needed after the last frame
         if pipe.start_report is not None:
             traj_rows = [(i, t, ok, T) for (i, _, _, _), (t, T, ok) in zip(traj_rows, pipe.trajectory())]
         # frames in turn: each laser frame placed between the dot frames' final poses, its points into the cloud
@@ -1380,6 +1397,9 @@ def process_recording(
             "pipeline": {"mode": p.pipeline.mode, "scale": p.pipeline.scale, "use_imu": p.pipeline.use_imu,
                          "use_lasers": p.pipeline.use_lasers, "integrate_depth": p.pipeline.integrate_depth},
             "depth": asdict(pipe.depth_params), "laser": asdict(pipe.laser_params),
+            # depth nearer than the matcher's cut (ohs.app.pipeline, "Near depth"): the setting, whether it was on, the
+            # effective near limit and how many frames were searched down to it
+            "near_depth": {"setting": p.pipeline.near_depth, **pipe.near_report()},
             "fusion": asdict(pipe.fusion_params),
             # the mesh model, and how deep behind a surface it takes an observation in full (None: the truncation)
             "reconstruction": {"model": pipe.recon_status, "thin_walls": p.pipeline.thin_walls,
