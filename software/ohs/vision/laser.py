@@ -119,6 +119,7 @@ image (same row, ``u_r = u_l - f*B/z``) and requiring a right-image ridge point 
 """
 from __future__ import annotations
 
+import functools
 import logging
 import math
 import os
@@ -578,6 +579,47 @@ def native() -> Any:
     return _NATIVE or None
 
 
+_TAIL_OK: dict[tuple[int, int], bool] = {}  # (compiled module, half window): may it do the rest of the extraction
+
+
+def _native_tail_ok(nat: Any, p: "LaserParams") -> bool:
+    """May the compiled module do the extraction from the centres on (``axis_tail``) with these settings?
+
+    Its one sum that NumPy does in an order of its own is ``np.convolve``, the along-line fit: NumPy hands it to its
+    BLAS library, and the compiled code adds the taps in order, one multiply and one add each. For windows of up to
+    15 taps (``smooth_half`` up to 7) the two agree on the machines tried (the BLAS code sums a short vector in
+    order); a longer window is summed in blocks, so the Python code stays for it. The first call for a window size
+    compares the two sums on made-up data, and when they differ the Python code stays. The settings the compiled
+    code reads as whole numbers must be whole."""
+    if not hasattr(nat, "axis_tail"):
+        return False
+    for v in (p.smooth_half, p.end_trim, p.max_gap):
+        if float(v) != int(v):
+            return False
+    half = int(p.smooth_half) if p.smooth_half > 0 else 3
+    if half > 7:
+        return False
+    key = (id(nat), half)
+    ok = _TAIL_OK.get(key)
+    if ok is None:
+        ok = True
+        rng = np.random.default_rng(20261218)
+        try:
+            for n in (2 * half + 3, 57, 200, 1000):
+                for _ in range(3):
+                    x = rng.random(n) * (rng.random(n) > 0.4)
+                    for k in _fit_kernels(half):
+                        if not np.array_equal(np.convolve(x, k, "same"), nat.convolve_same(x, k)):
+                            ok = False
+        except Exception as e:  # noqa: BLE001 - the Python code is always there
+            log.warning("the compiled laser extraction could not be checked (%s): running without it", e)
+            ok = False
+        if not ok:
+            log.info("the compiled along-line fit differs from NumPy's on this machine: that step stays in Python")
+        _TAIL_OK[key] = ok
+    return ok
+
+
 _LINK_COMPILED: Any = None  # the compiled loop; False: not to be had; None: not tried yet
 _LINK_LOCK = threading.Lock()
 
@@ -732,6 +774,14 @@ def _seg_max(values: np.ndarray, seg: np.ndarray) -> np.ndarray:
     return out
 
 
+@functools.lru_cache(maxsize=32)
+def _fit_kernels(half: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The kernels of :func:`_local_linear_fit`: ``g``, ``-d * g`` and ``d * d * g`` over ``d = -half .. half``."""
+    d = np.arange(-half, half + 1, dtype=np.float64)
+    g = np.exp(-0.5 * (d / max(half / 2.0, 1.0)) ** 2)
+    return g, -d * g, d * d * g
+
+
 def _local_linear_fit(t: np.ndarray, c: np.ndarray, w: np.ndarray, seg: np.ndarray, half: int) -> tuple[np.ndarray, np.ndarray]:
     """Local-linear fit of ``c(t)`` (Gaussian weights, +-half samples): ``(value, slope)`` per point.
 
@@ -752,14 +802,13 @@ def _local_linear_fit(t: np.ndarray, c: np.ndarray, w: np.ndarray, seg: np.ndarr
     cd = np.zeros(n)
     wd[pos] = w
     cd[pos] = c * w
-    d = np.arange(-half, half + 1, dtype=np.float64)
-    g = np.exp(-0.5 * (d / max(half / 2.0, 1.0)) ** 2)
+    g, neg_dg, ddg = _fit_kernels(half)
     # np.convolve(x, k)[i] = sum_d x[i - d] k(d): neighbour offset (j - i) = -d
     S0 = np.convolve(wd, g, "same")
-    S1 = np.convolve(wd, -d * g, "same")
-    S2 = np.convolve(wd, d * d * g, "same")
+    S1 = np.convolve(wd, neg_dg, "same")
+    S2 = np.convolve(wd, ddg, "same")
     T0 = np.convolve(cd, g, "same")
-    T1 = np.convolve(cd, -d * g, "same")
+    T1 = np.convolve(cd, neg_dg, "same")
     S0, S1, S2, T0, T1 = S0[pos], S1[pos], S2[pos], T0[pos], T1[pos]
     det = S0 * S2 - S1 * S1
     ok = det > 1e-9 * np.maximum(S0, 1e-12) ** 2
@@ -867,6 +916,14 @@ def _extract_axis(img: np.ndarray, p: LaserParams) -> tuple[np.ndarray, ...]:
         t, c, con, wid = t[sel], c[sel], con[sel], wid[sel]
     if len(t) < 2:
         return empty
+    if nat is not None and _native_tail_ok(nat, p):
+        # the rest of the extraction, compiled: the same numbers (see :func:`_native_tail_ok`)
+        half = int(p.smooth_half) if p.smooth_half > 0 else 3
+        fl = np.array([p.family_sep, p.max_step, p.max_gap, p.min_segment, p.width_tol, p.rel_contrast,
+                       p.outlier_px, p.max_slope], np.float64)
+        out = nat.axis_tail(t, c, con, wid, multi, fl, _nms_radius(p), int(p.smooth_half) if p.smooth_half > 0 else 0,
+                            bool(p.smooth), int(p.end_trim) if p.end_trim > 0 else -1, *_fit_kernels(half))
+        return empty if out is None else out
     seg = np.zeros(0, np.int64)
     if multi:
         # several candidates per row: link them into tracks, drop where two lines merge

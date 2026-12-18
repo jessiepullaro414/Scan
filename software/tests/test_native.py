@@ -4,7 +4,10 @@ It is optional, and its whole promise is that nothing changes but the time: ever
 bit. Skipped where the module is not built."""
 from __future__ import annotations
 
+import os
+import pickle
 from dataclasses import replace
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -120,3 +123,108 @@ def test_switched_off_by_the_environment(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(L, "_NATIVE", None)
     monkeypatch.delenv("OHS_NATIVE")
     assert L.native() is native
+
+
+def _tail_inputs(img: np.ndarray, p: L.LaserParams):
+    """The candidates of one axis as ``_extract_axis`` has them before the linking."""
+    W = int(p.window)
+    b = W + max(1, int(p.border))
+    resp = cv2.sepFilter2D(img, cv2.CV_32F, L._ridge_kernel(p.ridge_sigma), L._gauss_kernel(p.along_sigma),
+                           borderType=cv2.BORDER_REPLICATE)
+    thr = max(p.min_response, 12.0)
+    t, j = native.row_candidates(resp, b, thr, int(p.lines_per_family), L._nms_radius(p))
+    return native.centres(img, t, j, W, b, float(p.min_contrast))
+
+
+@pytest.mark.parametrize("seed", range(4))
+@pytest.mark.parametrize("lines_per_family", [2, 3])
+def test_link_tracks_is_the_same(monkeypatch: pytest.MonkeyPatch, seed: int, lines_per_family: int) -> None:
+    """The row-by-row linking, with the checks after it, against the Python loop (not the numba one)."""
+    monkeypatch.setattr(L, "compiled_link_rows", lambda: None)
+    img = _picture(200 + seed, lines=2 + seed % 3)
+    p = replace(L.LaserParams(), lines_per_family=lines_per_family)
+    n = 0
+    for im in (img, cv2.transpose(img)):
+        t, c, _, _ = _tail_inputs(np.ascontiguousarray(im), p)
+        ref = L._link_tracks(t, c, p)
+        got = native.link_tracks(t, c, float(p.family_sep), int(p.max_gap) + 1, float(p.max_step), 8, L._nms_radius(p),
+                                 float(p.min_segment))
+        _same(ref, got)
+        n += int((ref >= 0).sum())
+    assert n > 50
+
+
+@pytest.mark.parametrize("variant", [
+    {}, {"smooth_half": 0}, {"width_tol": 0.0}, {"rel_contrast": 0.0}, {"end_trim": 0}, {"smooth": False},
+    {"smooth_half": 3, "end_trim": 4}, {"lines_per_family": 1}, {"lines_per_family": 3, "max_gap": 1},
+    {"min_segment": 8, "max_slope": 0.5}, {"family_sep": 6.0, "lines_per_family": 3},
+])
+@pytest.mark.parametrize("seed", range(5))
+def test_the_rest_of_the_extraction_is_the_same(monkeypatch: pytest.MonkeyPatch, seed: int, variant: dict) -> None:
+    """Every setting of the linking, the checks, the fit and the trimming, on pictures with crossing, close, flat
+    and broken lines: the whole of `_extract_axis` and the crossing step after it."""
+    img = _picture(300 + seed, lines=1 + seed % 3)
+    p = replace(L.LaserParams(), **{"lines_per_family": 2, **variant})
+    assert L._native_tail_ok(native, p)
+    n = 0
+    for im in (img, cv2.transpose(img)):
+        ref, got = _both(monkeypatch, lambda im=im: L._extract_axis(im, p))
+        n += len(ref[0])
+        for a, b in zip(ref, got):
+            _same(a, b)
+    ref, got = _both(monkeypatch, lambda: L.extract_laser_lines(img, p))
+    for name in ("vertical", "horizontal"):
+        _same(ref.get(name), got.get(name))
+        _same(ref.segments(name), got.segments(name))
+    assert n > 0 or seed == 0
+
+
+def test_a_long_fit_window_stays_in_python(monkeypatch: pytest.MonkeyPatch) -> None:
+    img = _picture(11, lines=2)
+    p = replace(L.LaserParams(), lines_per_family=2, smooth_half=9)
+    assert not L._native_tail_ok(native, p)
+    ref, got = _both(monkeypatch, lambda: L._extract_axis(img, p))
+    for a, b in zip(ref, got):
+        _same(a, b)
+
+
+def test_the_fit_sum_is_numpys() -> None:
+    """The one sum NumPy orders by itself (the along-line fit's convolution), added in order by the compiled code."""
+    rng = np.random.default_rng(5)
+    for half in (1, 2, 3, 6, 7):  # up to 15 taps; NumPy sums longer ones in blocks (see `_native_tail_ok`)
+        for n in (2 * half + 3, 57, 600):
+            x = rng.random(n) * (rng.random(n) > 0.4)
+            for k in L._fit_kernels(half):
+                _same(np.convolve(x, k, "same"), native.convolve_same(x, k))
+
+
+def test_without_the_same_sum_the_fit_stays_in_python(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Where the compiled sum differed from NumPy's, the check turns the step off and the result is Python's."""
+    class Odd:
+        axis_tail = staticmethod(native.axis_tail)
+        convolve_same = staticmethod(lambda x, k: native.convolve_same(x, k) + 1e-12)
+
+    monkeypatch.setattr(L, "_TAIL_OK", {})
+
+    assert not L._native_tail_ok(Odd, L.LaserParams())
+
+
+_REAL = Path(os.environ.get("OHS_TEST_LASER_FRAMES", "C:/Users/Garage/AppData/Local/Temp/claude/4ff183969b2bebd7/6cc4483b-a464-421e-8793-2fed37d45772/scratchpad/rs"))
+
+
+@pytest.mark.skipif(not (_REAL / "frames.npy").exists() or not (_REAL / "lp.pkl").exists(),
+                    reason="no recorded pictures (OHS_TEST_LASER_FRAMES: a folder with frames.npy and lp.pkl)")
+def test_recorded_pictures_are_the_same(monkeypatch: pytest.MonkeyPatch) -> None:
+    frames = np.load(_REAL / "frames.npy")
+    with open(_REAL / "lp.pkl", "rb") as f:
+        lp = pickle.load(f)  # noqa: S301 - the owner's own file
+    n = 0
+    for fr in frames:
+        ref, got = _both(monkeypatch, lambda fr=fr: L.extract_laser_lines(fr, lp))
+        for name in ("vertical", "horizontal"):
+            _same(ref.get(name), got.get(name))
+            _same(ref.segments(name), got.segments(name))
+            n += len(ref.get(name))
+        _same(ref.vertical_strength, got.vertical_strength)
+        _same(ref.horizontal_strength, got.horizontal_strength)
+    assert n > 0

@@ -71,10 +71,126 @@ fn centres<'py>(
     Ok((to.into_pyarray(py), c.into_pyarray(py), con.into_pyarray(py), wid.into_pyarray(py)))
 }
 
+/// `ohs.vision.laser._link_tracks`.
+#[pyfunction]
+fn link_tracks<'py>(
+    py: Python<'py>,
+    t: PyReadonlyArray1<'py, i64>,
+    c: PyReadonlyArray1<'py, f64>,
+    sep: f64,
+    gap: i64,
+    step: f64,
+    hist: usize,
+    rad: i64,
+    min_segment: f64,
+) -> PyResult<Bound<'py, PyArray1<i64>>> {
+    let t = t.as_slice().map_err(|_| PyValueError::new_err("t is not contiguous"))?;
+    let c = c.as_slice().map_err(|_| PyValueError::new_err("c is not contiguous"))?;
+    if t.len() != c.len() || hist == 0 || t.windows(2).any(|w| w[1] < w[0]) {
+        return Err(PyValueError::new_err("t and c differ in length, or t is not sorted"));
+    }
+    Ok(py.allow_threads(|| laser::link_tracks(t, c, sep, gap, step, hist, rad, min_segment)).into_pyarray(py))
+}
+
+/// `np.convolve(x, k, "same")` for a float64 `x` and an odd, shorter `k`, as this module sums it (in order, one
+/// multiply and one add per tap). NumPy leaves the order of that sum to its BLAS library: `ohs.vision.laser` compares
+/// the two once on this machine before it lets `axis_tail` stand in for the Python code.
+#[pyfunction]
+fn convolve_same<'py>(py: Python<'py>, x: PyReadonlyArray1<'py, f64>, k: PyReadonlyArray1<'py, f64>) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let x = x.as_slice().map_err(|_| PyValueError::new_err("x is not contiguous"))?;
+    let k = k.as_slice().map_err(|_| PyValueError::new_err("k is not contiguous"))?;
+    if k.len() % 2 == 0 || k.len() > x.len() {
+        return Err(PyValueError::new_err("the kernel must be odd and not longer than x"));
+    }
+    let mut out = vec![0.0; x.len()];
+    py.allow_threads(|| laser::convolve_same(x, k, &mut out));
+    Ok(out.into_pyarray(py))
+}
+
+type Tail<'py> = (
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<f64>>,
+    Bound<'py, PyArray1<i64>>,
+    Bound<'py, PyArray1<f64>>,
+);
+
+/// `ohs.vision.laser._extract_axis` from the centres on (the linking of tracks or the removal of dots, then the
+/// checks of the segments, the fit along each line and the trimming of its ends). `fl` holds `family_sep`,
+/// `max_step`, `max_gap`, `min_segment`, `width_tol`, `rel_contrast`, `outlier_px`, `max_slope`; `g`, `neg_dg`,
+/// `ddg` are the fit's kernels as Python computes them. Returns `(t, c, strength, segment, slope)` or None where
+/// Python returns the empty result.
+#[pyfunction]
+#[pyo3(signature = (t, c, con, wid, multi, fl, nms_radius, smooth_half, smooth, end_trim, g, neg_dg, ddg))]
+#[allow(clippy::too_many_arguments)]
+fn axis_tail<'py>(
+    py: Python<'py>,
+    t: PyReadonlyArray1<'py, i64>,
+    c: PyReadonlyArray1<'py, f64>,
+    con: PyReadonlyArray1<'py, f64>,
+    wid: PyReadonlyArray1<'py, f64>,
+    multi: bool,
+    fl: PyReadonlyArray1<'py, f64>,
+    nms_radius: i64,
+    smooth_half: i64,
+    smooth: bool,
+    end_trim: i64,
+    g: PyReadonlyArray1<'py, f64>,
+    neg_dg: PyReadonlyArray1<'py, f64>,
+    ddg: PyReadonlyArray1<'py, f64>,
+) -> PyResult<Option<Tail<'py>>> {
+    let bad = |what: &str| PyValueError::new_err(format!("{what} is not contiguous"));
+    let t = t.as_slice().map_err(|_| bad("t"))?;
+    let c = c.as_slice().map_err(|_| bad("c"))?;
+    let con = con.as_slice().map_err(|_| bad("con"))?;
+    let wid = wid.as_slice().map_err(|_| bad("wid"))?;
+    let fl = fl.as_slice().map_err(|_| bad("fl"))?;
+    let (g, neg_dg, ddg) = (
+        g.as_slice().map_err(|_| bad("g"))?,
+        neg_dg.as_slice().map_err(|_| bad("neg_dg"))?,
+        ddg.as_slice().map_err(|_| bad("ddg"))?,
+    );
+    if t.len() != c.len() || t.len() != con.len() || t.len() != wid.len() || fl.len() != 8 {
+        return Err(PyValueError::new_err("the arrays differ in length"));
+    }
+    let half = if smooth_half > 0 { smooth_half } else { 3 };
+    if g.len() != (2 * half + 1) as usize || neg_dg.len() != g.len() || ddg.len() != g.len() {
+        return Err(PyValueError::new_err("the kernels do not fit the half window"));
+    }
+    if t.windows(2).any(|w| w[1] < w[0]) || end_trim < -1 || nms_radius < 0 {
+        return Err(PyValueError::new_err("t is not sorted"));
+    }
+    let p = laser::Tail {
+        family_sep: fl[0],
+        nms_radius,
+        refine: laser::Refine {
+            multi,
+            max_step: fl[1],
+            max_gap: fl[2],
+            min_segment: fl[3],
+            width_tol: fl[4],
+            rel_contrast: fl[5],
+            smooth_half,
+            smooth,
+            outlier_px: fl[6],
+            max_slope: fl[7],
+            end_trim,
+        },
+    };
+    let out = py.allow_threads(|| laser::axis_tail(t.to_vec(), c.to_vec(), con.to_vec(), wid.to_vec(), &p, g, neg_dg, ddg));
+    Ok(out.map(|a| {
+        let tf: Vec<f64> = a.t.iter().map(|&v| v as f64).collect();
+        (tf.into_pyarray(py), a.c.into_pyarray(py), a.con.into_pyarray(py), a.seg.into_pyarray(py), a.slope.into_pyarray(py))
+    }))
+}
+
 #[pymodule]
 fn ohs_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add_function(wrap_pyfunction!(row_candidates, m)?)?;
     m.add_function(wrap_pyfunction!(centres, m)?)?;
+    m.add_function(wrap_pyfunction!(axis_tail, m)?)?;
+    m.add_function(wrap_pyfunction!(convolve_same, m)?)?;
+    m.add_function(wrap_pyfunction!(link_tracks, m)?)?;
     Ok(())
 }
