@@ -553,6 +553,31 @@ def _link_tracks(t: np.ndarray, c: np.ndarray, p: "LaserParams") -> np.ndarray:
     return lab
 
 
+_NATIVE: Any = None  # the compiled module; False: not to be had or switched off; None: not tried yet
+
+
+def native() -> Any:
+    """The compiled module ``ohs_native`` (``software/native``, Rust), or None without it.
+
+    It gives the same numbers as the Python code here, bit for bit (``tests/test_native.py``), and runs without
+    Python's lock, so the laser threads of a scan no longer wait for the tracker's and for each other. Optional:
+    without it everything runs as before. ``OHS_NATIVE=0`` in the environment switches it off."""
+    global _NATIVE
+    if _NATIVE is None:
+        mod: Any = False
+        if os.environ.get("OHS_NATIVE", "1").strip().lower() not in ("0", "off", "no", "false"):
+            try:
+                import ohs_native  # noqa: PLC0415
+
+                mod = ohs_native
+            except ImportError:
+                pass
+            except Exception as e:  # noqa: BLE001 - a broken build must not stop a scan
+                log.warning("the compiled module ohs_native could not be loaded (%s): running without it", e)
+        _NATIVE = mod
+    return _NATIVE or None
+
+
 _LINK_COMPILED: Any = None  # the compiled loop; False: not to be had; None: not tried yet
 _LINK_LOCK = threading.Lock()
 
@@ -811,9 +836,14 @@ def _extract_axis(img: np.ndarray, p: LaserParams) -> tuple[np.ndarray, ...]:
     med = float(np.median(sub))
     noise = 1.4826 * float(np.median(np.abs(sub - med)))
     thr = max(p.min_response, med + p.noise_k * noise)
+    # the compiled steps (:func:`native`): the same numbers, without Python's lock
+    nat = native() if img.dtype == np.uint8 and img.flags.c_contiguous and resp.flags.c_contiguous else None
     if multi:
-        t, j = _row_candidates(inner, thr, int(p.lines_per_family), _nms_radius(p))
-        j = j + b
+        if nat is not None:
+            t, j = nat.row_candidates(resp, b, thr, int(p.lines_per_family), _nms_radius(p))
+        else:
+            t, j = _row_candidates(inner, thr, int(p.lines_per_family), _nms_radius(p))
+            j = j + b
     else:
         j = np.argmax(inner, axis=1)
         rows = np.arange(h)
@@ -824,13 +854,17 @@ def _extract_axis(img: np.ndarray, p: LaserParams) -> tuple[np.ndarray, ...]:
     if len(t) < 2:
         return empty
     # sub-pixel centre, re-centred once on the first estimate (only rows whose window moves)
-    c, con, wid, ok = _half_level_centres(img, t, j, W)
-    j2 = np.clip(np.rint(np.where(ok, c, j)).astype(np.int64), b, w - b - 1)
-    redo = j2 != j
-    if redo.any():
-        c[redo], con[redo], wid[redo], ok[redo] = _half_level_centres(img, t[redo], j2[redo], W)
-    sel = ok & (con >= p.min_contrast) & (np.abs(c - j2) <= W - 1)
-    t, c, con, wid = t[sel], c[sel], con[sel], wid[sel]
+    if nat is not None:
+        t, c, con, wid = nat.centres(img, np.ascontiguousarray(t, np.int64), np.ascontiguousarray(j, np.int64), W, b,
+                                     float(p.min_contrast))
+    else:
+        c, con, wid, ok = _half_level_centres(img, t, j, W)
+        j2 = np.clip(np.rint(np.where(ok, c, j)).astype(np.int64), b, w - b - 1)
+        redo = j2 != j
+        if redo.any():
+            c[redo], con[redo], wid[redo], ok[redo] = _half_level_centres(img, t[redo], j2[redo], W)
+        sel = ok & (con >= p.min_contrast) & (np.abs(c - j2) <= W - 1)
+        t, c, con, wid = t[sel], c[sel], con[sel], wid[sel]
     if len(t) < 2:
         return empty
     seg = np.zeros(0, np.int64)
