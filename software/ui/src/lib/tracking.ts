@@ -23,6 +23,10 @@ const REASONS: Record<string, Reason> = {
     text: "The scanner found a place that doesn't match what it has already seen",
     hint: "Move back over a part you scanned a moment ago.",
   },
+  imu_disagrees: {
+    text: "The scanner found a place that doesn't fit how it moved",
+    hint: "Move back over a part you scanned a moment ago.",
+  },
   relock_unjudged: { text: "The scanner can't check where it is", hint: "Point it at a part you have already scanned." },
   relock_unsure: {
     text: "This view fits more than one place",

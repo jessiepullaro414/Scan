@@ -319,6 +319,7 @@ import numpy as np
 from ohs.track.feature_odometry import FeatureOdometry
 from ohs.track.filter_gpu import TrackingFilterGpu
 from ohs.track.fusion import LaserCloud
+from ohs.track.accel_judge import AccelJudge
 from ohs.track.imu_prior import GyroPredictor
 from ohs.track.markerless import RAYCAST_WEIGHT_THRESHOLD, VELOCITY_MAX_ACCEL, FusionParams, MarkerlessTracker
 from ohs.track.markers import MarkerParams, MarkerTracker
@@ -355,6 +356,7 @@ RECON_MODELS = ("auto", "confidence", "open3d")
 THIN_WALLS = ("auto", "on", "off")  # PipelineParams.thin_walls
 START_PREDICT = ("pose", "fit")  # PipelineParams.start_predict (module docstring, "The scan's start")
 START_DETAIL = ("frame", "window")  # PipelineParams.start_detail
+IMU_JUDGE = ("off", "relocks")  # PipelineParams.imu_judge
 NOMINAL_WIDTH = 1280  # px per camera of the ELP module; pixel-based defaults are tuned for it
 GYRO_SIGMA_DEG = 0.02  # gyro rotation prior per frame used by the default fusion parameters
 # truncation of the tracking model on the GPU, in voxels (4 mm at its 2 mm voxels; module docstring, "Model backends")
@@ -695,6 +697,10 @@ class PipelineParams:
     # ohs.vision.near_depth): "auto" = on in markerless mode while the depth's near limit is the default (a limit a
     # person set keeps its meaning; marker mode and positioning on targets stay as they were), "on", "off"
     near_depth: str = "auto"
+    # markerless: the accelerometer's vote (ohs.track.accel_judge): "relocks" = a re-lock that does not lie where the
+    # IMU carries the last two accepted poses is refused ("imu_disagrees"; no vote past 1 s, after a break, without
+    # accelerometer samples or gravity yet, over a knock: then as before); "off" = as before. Needs the gyro prior on.
+    imu_judge: str = "relocks"
 
     def __post_init__(self) -> None:
         if self.near_depth not in ("auto", "on", "off"):
@@ -723,6 +729,8 @@ class PipelineParams:
             raise ValueError(f"start_predict must be one of {START_PREDICT}, got {self.start_predict!r}")
         if self.start_detail not in START_DETAIL:
             raise ValueError(f"start_detail must be one of {START_DETAIL}, got {self.start_detail!r}")
+        if self.imu_judge not in IMU_JUDGE:
+            raise ValueError(f"imu_judge must be one of {IMU_JUDGE}, got {self.imu_judge!r}")
 
 
 @dataclass
@@ -992,6 +1000,10 @@ class FramePipeline:
                 log.info("no IMU calibration: markerless tracking runs without a gyro prior")
             else:
                 self.gyro = GyroPredictor(calib.imu)
+        self.imu_judge: AccelJudge | None = None  # the accelerometer's vote on re-locks (PipelineParams.imu_judge)
+        if self.gyro is not None and self.tracker is not None and p.imu_judge != "off":
+            self.imu_judge = AccelJudge(calib.imu)
+            self._attach_judge()
 
         self.cloud = LaserCloud()
         self._laser_pool: ThreadPoolExecutor | None = None  # made at the first frame with lasers
@@ -1391,11 +1403,25 @@ class FramePipeline:
         """
         if self.gyro is not None and samples:
             self.gyro.add(samples)
+        if self.imu_judge is not None and samples:
+            self.imu_judge.add(samples)
 
-    def add_imu_arrays(self, t_host: np.ndarray, gyro: np.ndarray) -> None:
-        """Like :meth:`add_imu` with arrays (``RecordingReader.imu_arrays()`` style)."""
+    def _attach_judge(self, handover: bool = False) -> None:
+        """The IMU's judge goes with the tracker that tracks (made, or swapped in by the hand-over to the raw depth or
+        the start's window rule); ``handover``: the other tracker's poses are not carried over."""
+        judge = getattr(self, "imu_judge", None)
+        if judge is None or not isinstance(self.tracker, MarkerlessTracker):
+            return
+        if handover:
+            judge.handover()
+        self.tracker.imu_judge = judge
+
+    def add_imu_arrays(self, t_host: np.ndarray, gyro: np.ndarray, accel: np.ndarray | None = None) -> None:
+        """Like :meth:`add_imu` with arrays (``RecordingReader.imu_arrays()`` style); ``accel`` for the IMU's vote."""
         if self.gyro is not None and len(t_host):
             self.gyro.add_arrays(t_host, gyro)
+        if self.imu_judge is not None and accel is not None and len(t_host):
+            self.imu_judge.add_arrays(t_host, gyro, accel)
 
     def _check_open(self) -> None:
         if self._closed:
@@ -2028,6 +2054,7 @@ class FramePipeline:
                      "with the raw depth where the filter drops it", self._n_frames)
             self.tracker.close()
             self.tracker, self._probe, self._probe_left = self._probe, None, 0
+            self._attach_judge(handover=True)
             self.tracker.detail_mode, self.tracker.detail_frame = True, self._n_frames
             res_p.info["input"] = "alt"
             return res_p
@@ -2101,6 +2128,7 @@ class FramePipeline:
                          "this scan tracks with the raw depth where the filter drops it", len(held))
                 self.tracker.close()
                 self.tracker, self._probe = self._probe, None
+                self._attach_judge(handover=True)
                 self.tracker.detail_mode, self.tracker.detail_frame = True, len(held) - 1
             self._end_probe()
         tr = self.tracker
@@ -2419,6 +2447,7 @@ class FramePipeline:
         self.depth_estimator = None
         self._depth_maker = None
         self.gyro = None
+        self.imu_judge = None
 
     def __enter__(self) -> "FramePipeline":
         return self

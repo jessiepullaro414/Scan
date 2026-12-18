@@ -320,14 +320,14 @@ def _run(rec: Path, quality: str, device: str, n_frames: int, progress: Callable
     pp = params.pipeline
     imu = reader.imu_arrays()
     order = np.argsort(imu["t_host"], kind="stable")
-    imu_t, imu_g = imu["t_host"][order], imu["gyro"][order]
+    imu_t, imu_g, imu_a = imu["t_host"][order], imu["gyro"][order], imu["accel"][order]
     offset = float(calib.imu.time_offset) if calib.imu is not None else 0.0
 
     def feed(pipe: Any, t_frame: float, j: int) -> int:
         if pipe.gyro_enabled and j < len(imu_t):
             j_new = int(np.searchsorted(imu_t, t_frame - offset + IMU_LOOKAHEAD_S, side="right"))
             if j_new > j:
-                pipe.add_imu_arrays(imu_t[j:j_new], imu_g[j:j_new])
+                pipe.add_imu_arrays(imu_t[j:j_new], imu_g[j:j_new], imu_a[j:j_new])
                 return j_new
         return j
 

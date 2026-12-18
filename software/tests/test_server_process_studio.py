@@ -1094,6 +1094,22 @@ def test_each_stage_report_says_what_straighten_corrected(env):
     assert json.loads((scan_dir / "result" / "report.json").read_text(encoding="utf-8"))["health"]["straighten"] == got
 
 
+def test_straighten_keeps_the_loops_verdict_when_only_the_crossings_moved_the_scan():
+    """Loops that were found and turned down are not "No loops found", and a scan the crossings moved is not unchanged."""
+    from ohs.server.processing import crossings_only_words as words
+
+    lasers = "lined the scan up on 99 laser crossings"
+    no_loops = "No loops found, but the laser lines cross: " + lasers
+    assert words(None, lasers) == words("", lasers) == no_loops
+    assert words("No loops found: to let Studio straighten a scan, pass over an earlier part again.", lasers) == no_loops
+    assert words("Closed 3 loops: the passes already line up (within 0.20 mm), so the scan is unchanged.", lasers) == (
+        "Closed 3 loops: the passes already line up (within 0.20 mm). But the laser lines cross: " + lasers)
+    turned_down = words("Found 2 loops, but closing them made the scan fit worse, so the scan is unchanged. Not all "
+                        "places were compared: the time limit was reached.", lasers)
+    assert turned_down.startswith("Found 2 loops, but closing them made the scan fit worse. Not all places")
+    assert "unchanged" not in turned_down and turned_down.endswith("But the laser lines cross: " + lasers)
+
+
 def test_straighten_says_when_the_laser_crossings_moved_the_camera_path(env, monkeypatch):
     """ENGINE_PLAN X0a: the laser crossings' held-out test can be fooled (thin standing walls), so when they change the
     poses the scan says so: the engine's sentence (``report["warning"]`` of the adjustment) is in Straighten's summary,

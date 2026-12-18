@@ -9,6 +9,7 @@
  * The colours are fixed and bright: they sit on a camera image, whatever the app theme.
  */
 import type { CalibLive } from "../../../api/types";
+import { goodSpot } from "../../../lib/calibChecklist";
 import { LASER_COLOR, laserColor, laserFamily } from "../../../lib/laserSet";
 
 export const OVERLAY = {
@@ -136,8 +137,10 @@ function arrow(ctx: CanvasRenderingContext2D, a: Pt, b: Pt, color: string, alpha
 
 export type DrawOptions = {
   camera: "left" | "right";
-  /** The primary view gets the hint, the arrow and the steady ring. */
+  /** The primary view gets the steady ring (and the hint, unless `hint` says otherwise). */
   primary: boolean;
+  /** This view gets the hint's target region and arrow (the camera step may point into the right picture). */
+  hint?: boolean;
   heatmap: boolean;
   /** Seconds, for the animations. */
   t: number;
@@ -179,7 +182,9 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, W: number, H: number,
   }
 
   const corners = (left ? live.left?.corners : live.right?.corners) ?? [];
-  const tone = live.ready ? OVERLAY.ok : OVERLAY.warn;
+  // a usable frame that is no new view is not a good spot (the camera step's `new`)
+  const good = goodSpot(live);
+  const tone = good ? OVERLAY.ok : OVERLAY.warn;
 
   // 2. the page outline and laser points (lasers / check, rectified left image)
   if (left && live.page && live.page.length >= 8) {
@@ -200,7 +205,7 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, W: number, H: number,
     ctx.save();
     ctx.beginPath();
     if (polygon(ctx, outline, s)) {
-      ctx.fillStyle = live.ready ? "rgba(70,211,105,0.08)" : "rgba(255,184,77,0.06)";
+      ctx.fillStyle = good ? "rgba(70,211,105,0.08)" : "rgba(255,184,77,0.06)";
       ctx.fill();
       ctx.shadowColor = OVERLAY.shadow;
       ctx.shadowBlur = 4;
@@ -227,13 +232,13 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, W: number, H: number,
     }
   }
 
-  if (!o.primary) return;
-  const c = (live.outline && live.outline.length >= 8 ? centroid(live.outline) : null) ?? centroid(corners);
+  if (!o.primary && !o.hint) return;
+  const c = (left && live.outline && live.outline.length >= 8 ? centroid(live.outline) : null) ?? centroid(corners);
   const cPx: Pt | null = c ? [c[0] * s, c[1] * s] : null;
 
-  // 6. the hint's target region, with an arrow from the board
+  // 6. the hint's target region, with an arrow from the board (in the picture the hint is about)
   const reg = live.hint?.region;
-  if (reg && reg.length === 4) {
+  if ((o.hint ?? o.primary) && reg && reg.length === 4) {
     const x0 = reg[0] * W,
       y0 = reg[1] * H,
       x1 = reg[2] * W,
@@ -257,8 +262,9 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, W: number, H: number,
     if (cPx && !inside) arrow(ctx, cPx, target, OVERLAY.accent, 0.75 + 0.25 * pulse);
   }
 
-  // 7. the steady ring: fills while the board is held still
-  if (cPx && live.board_found && (live.ready || anim.sinceCapture < 0.6)) {
+  if (!o.primary) return;
+  // 7. the steady ring: fills while the board is held still (only at a good spot: a new view)
+  if (cPx && live.board_found && (good || anim.sinceCapture < 0.6)) {
     const R = 22;
     const v = Math.max(0, Math.min(1, anim.steady));
     const burst = anim.sinceCapture < 0.6 ? anim.sinceCapture / 0.6 : 1;

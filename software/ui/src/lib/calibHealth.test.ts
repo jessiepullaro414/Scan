@@ -111,7 +111,7 @@ check(r.then === "If the check does not pass, redo the camera calibration.", "th
 const a = healthView(AGE)!;
 check(a.title === "Check recommended", `the calibration as a whole: ${a.title}`);
 
-check(healthView({ ...RECAL_CAMERAS, action: { step: "stereo", text: "Redo the camera calibration, then the lasers and the motion sensor (a new camera calibration needs them again)" } })!.action!.label === "Redo the cameras", "stereo button");
+check(healthView({ ...RECAL_CAMERAS, action: { step: "stereo", text: "Redo the camera calibration (the lasers and the motion sensor are kept when they still fit; the app says so when one must be redone)" } })!.action!.label === "Redo the cameras", "stereo button");
 check(healthView({ ...CHECK_LASERS, part: "imu", action: { step: "imu", text: "Redo the motion sensor calibration" } })!.title === "Check recommended for the motion sensor", "the motion sensor in words");
 check(healthView({ ...CHECK_LASERS, part: "imu", action: { step: "imu", text: "Redo the motion sensor calibration" } })!.action!.label === "Redo the motion sensor", "IMU button");
 

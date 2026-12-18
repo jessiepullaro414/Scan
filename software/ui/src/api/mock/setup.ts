@@ -131,6 +131,17 @@ export class MockSetup {
       baseline_mm: d.parts.stereo ? d.baseline : null,
       lasers: d.parts.lasers ? [...d.planes].sort() : [],
       imu: !!d.parts.imu,
+      // calkeep: what a scan lacks, as the engine says it (ohs.server.devices.calib_missing)
+      missing: !d.parts.stereo
+        ? []
+        : [
+            ...(d.parts.lasers
+              ? []
+              : [{ part: "lasers" as const, step: "lasers" as const, text: "The lasers are not calibrated, so this scan gets no laser points: bare metal and plain surfaces may come out with holes." }]),
+            ...(d.parts.imu
+              ? []
+              : [{ part: "imu" as const, step: "imu" as const, text: "The motion sensor is not calibrated, so this scan follows the part less surely on fast moves and plain surfaces." }]),
+          ],
     };
   }
 
@@ -719,18 +730,14 @@ export class MockSetup {
     const notes: string[] = [];
     const info = (summary: string): PartInfo => ({ when, summary, session });
     if (kind === "stereo") {
-      const dropped = [d.parts.lasers ? "laser calibration" : "", d.parts.imu ? "motion sensor calibration" : ""].filter(Boolean);
-      if (dropped.length)
-        notes.push(
-          `The new camera calibration replaces the old one, so the ${dropped.join(" and the ")} ${dropped.length > 1 ? "were" : "was"} removed. Redo the ${[
-            d.parts.lasers ? "Lasers" : "",
-            d.parts.imu ? "Motion sensor (IMU)" : "",
-          ]
-            .filter(Boolean)
-            .join(" and ")} step${dropped.length > 1 ? "s" : ""}.`,
-        );
-      d.parts = { stereo: info(`${head} · ${result.per_view.length} views`), lasers: null, imu: null };
-      d.planes = [];
+      // calkeep: like the engine, the lasers and the motion sensor are carried over to the new cameras (the demo has
+      // no recordings to work them out again from, so it says it moved them over)
+      if (d.parts.lasers)
+        notes.push("The laser calibration was carried over to the new camera calibration: the recording of that step is no longer kept, so the laser lines were moved over with the change of the left camera's calibration, which shifts the laser points by up to 0.02 mm at 300 mm.");
+      if (d.parts.imu)
+        notes.push("The motion sensor calibration was carried over to the new camera calibration: it was turned with the new camera calibration, which is exact as long as the motion sensor has not moved on the scanner.");
+      const carried = (p: PartInfo | null): PartInfo | null => (p ? info("Carried over to the new cameras (moved over with the camera calibration)") : null);
+      d.parts = { stereo: info(`${head} · ${result.per_view.length} views`), lasers: carried(d.parts.lasers), imu: carried(d.parts.imu) };
       d.baseline = 60.03 + Math.random() * 0.03;
       d.lastCheck = null;
     } else if (kind === "lasers") {

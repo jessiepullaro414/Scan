@@ -42,6 +42,12 @@ from typing import Any, Sequence
 
 import numpy as np
 
+# the limits of a "good" camera calibration (see stereo_checks)
+from ohs.calib.stereo import GOOD_COVERAGE as STEREO_COVERAGE  # > this share of each picture
+from ohs.calib.stereo import GOOD_RMS_PX as STEREO_RMS_PX  # < this fit
+from ohs.calib.stereo import GOOD_TILT_DEG as STEREO_TILT_DEG  # a view tilted at least this much
+from ohs.calib.stereo import GOOD_VIEWS as STEREO_VIEWS  # at least this many views used
+
 __all__ = ["build_result", "failed_result", "plain_error", "swapped", "sim_truth", "part_summary", "REPORT_URL",
            "KIND_NAMES"]
 
@@ -170,12 +176,74 @@ def _laser_per_view(report: dict, view_ids: Sequence[int]) -> list[dict]:
 
 
 # --------------------------------------------------------------------------- stereo
+#: the limits of a "good" camera calibration (STEREO_*, imported above) are the engine's own (``ohs.calib.stereo``)
+#: and the rectification check's (RECT_*): the grade below and the capture screen's live checklist
+#: (:func:`stereo_checks`) both use these.
+#: what "not worked out yet" says in a live row (the capture screen, before the first fit)
+STEREO_PENDING = {"fit": "after 4 views", "height": "after 4 views", "scale": "after 4 views"}
+
+
+def stereo_checks(report: dict, turned: bool = False, pending: dict | None = None) -> list[dict]:
+    """The rows the grade of a camera calibration judges, each ``{key, label, value, ok, help}``, from a report of
+    the engine (``calibrate_stereo`` plus its rectification check) or of the capture screen's live fit (the same
+    numbers; a missing one gives ``ok`` None and the ``pending`` words). The result's metric rows and the capture
+    screen's checklist are these rows: a calibration whose rows are all green (a scale not measured aside) is
+    graded good or better. Keys: fit, coverage_left, coverage_right, views, tilt, height, scale; and "swapped"
+    (always red) when the report says the cameras are swapped (the live fit: right camera on the left)."""
+    lw, rw = ("right", "left") if turned else ("left", "right")
+    pending = pending or {}
+    rms = _num(report.get("rms"))
+    cov_l, cov_r = _num(report.get("coverage_left")), _num(report.get("coverage_right"))
+    used = int(report.get("views_used", 0) or 0)
+    total = int(report.get("views_total", used) or 0)
+    tilt = _num(report.get("max_tilt_deg"))
+    rc = report.get("rectification_check") or {}
+    dv, scale = _num(rc.get("mean_abs_dv_px")), _num(rc.get("scale_error_pct"))
+    cov_want, rms_want = f"want > {100 * STEREO_COVERAGE:.0f} %", f"want < {STEREO_RMS_PX:g} px"
+
+    def row(key: str, label: str, value: str, ok: bool | None, help: str) -> dict:
+        return {"key": key, **metric(label, value, ok, help)}
+
+    def cov(key: str, side: str, c: float | None, help: str) -> dict:
+        return row(key, f"Coverage, {side} camera",
+                   pending.get(key, "no view yet") if c is None else f"{100 * c:.0f} % of the image ({cov_want})",
+                   None if c is None else c > STEREO_COVERAGE, help)
+
+    return [
+        row("fit", "How well the corners fit",
+            pending.get("fit", "not worked out") if rms is None else f"{rms:.2f} px ({rms_want})",
+            None if rms is None else rms < STEREO_RMS_PX,
+            "How far the detected corners are from where the calibration puts them. Lower is better."),
+        cov("coverage_left", lw, cov_l,
+            "How much of the picture the board corners reached. The image corners and edges pin down the lens."),
+        cov("coverage_right", rw, cov_r, f"The same for the {rw} camera."),
+        row("views", "Views used", f"{used} of {total} (aim for 15–25)", used >= STEREO_VIEWS,
+            "Views where both cameras saw enough of the board."),
+        row("tilt", "Largest tilt", pending.get("tilt", "no view yet") if tilt is None
+            else f"{tilt:.0f}° (want {STEREO_TILT_DEG:.0f}–45°)",
+            None if tilt is None else tilt >= STEREO_TILT_DEG,
+            "Tilted views fix the focal length; flat views alone cannot."),
+        row("height", "Left/right height mismatch",
+            pending.get("height", "not measured") if dv is None else f"{dv:.2f} px (want < {RECT_DV_PX:g} px)",
+            None if dv is None else dv < RECT_DV_PX,
+            "The same point must sit at the same height in the left and the right picture."),
+        row("scale", "Scale error",
+            pending.get("scale", "not measured") if scale is None else f"{scale:+.2f} % (want within ±{RECT_SCALE_PCT:g} %)",
+            None if scale is None else abs(scale) < RECT_SCALE_PCT,
+            "The board size measured by the cameras against its printed size: checks the distance between the "
+            "cameras and the print."),
+    ] + ([row("swapped", "Left and right cameras", "swapped", False,
+              "The picture of the right camera arrives as the left one, so this calibration would be unusable. Turn on "
+              "“Swap left and right” in Setup, Connect, connect again and start over.")]
+         if report.get("swapped") else [])
+
+
 def _stereo(value: Any, report: dict, view_ids: Sequence[int], truth: tuple | None, turned: bool = False) -> dict:
     # [camera] upside_down: the engine's left camera is the person's right one (the words only)
     lw, rw = ("right", "left") if turned else ("left", "right")
     rms = float(report.get("rms", float("nan")))
     cov_l, cov_r = float(report.get("coverage_left", 0.0)), float(report.get("coverage_right", 0.0))
-    used, total = int(report.get("views_used", 0)), int(report.get("views_total", len(view_ids)))
+    used = int(report.get("views_used", 0))
     rejected = len({int(r.get("pair", -1)) for r in report.get("views_rejected") or []})
     tilt = float(report.get("max_tilt_deg", 0.0))
     base = float(report.get("baseline_mm", np.linalg.norm(np.asarray(value.T))))
@@ -184,29 +252,19 @@ def _stereo(value: Any, report: dict, view_ids: Sequence[int], truth: tuple | No
     per_view = _stereo_per_view(report, view_ids)
     n_bad = sum(v["bad"] for v in per_view)
     cov = min(cov_l, cov_r)
-    rect_ok = dv is not None and dv < 0.3 and (scale is None or abs(scale) < 0.5)
+    rect_ok = dv is not None and dv < RECT_DV_PX and (scale is None or abs(scale) < RECT_SCALE_PCT)
+    checks = {r.pop("key"): r for r in stereo_checks({"rms": rms, "coverage_left": cov_l, "coverage_right": cov_r,
+                                                      "views_used": used, **report, "max_tilt_deg": tilt,
+                                                      "views_total": int(report.get("views_total", len(view_ids)))},
+                                                     turned)}
     metrics = [
-        metric("How well the corners fit", f"{rms:.2f} px (want < 0.5 px)", rms < 0.5,
-               "How far the detected corners are from where the calibration puts them. Lower is better."),
-        metric(f"Coverage, {lw} camera", f"{100 * cov_l:.0f} % of the image (want > 60 %)", cov_l > 0.6,
-               "How much of the picture the board corners reached. The image corners and edges pin down the lens."),
-        metric(f"Coverage, {rw} camera", f"{100 * cov_r:.0f} % of the image (want > 60 %)", cov_r > 0.6,
-               f"The same for the {rw} camera."),
-        metric("Views used", f"{used} of {total} (aim for 15–25)", used >= 12,
-               "Views where both cameras saw enough of the board."),
+        checks["fit"], checks["coverage_left"], checks["coverage_right"], checks["views"],
         metric("Views rejected", f"{rejected}", rejected == 0,
                "Views the solver dropped because they did not fit the others (blur, glare or a bent board)."),
-        metric("Largest tilt", f"{tilt:.0f}° (want 20–45°)", tilt >= 20.0,
-               "Tilted views fix the focal length; flat views alone cannot."),
+        checks["tilt"],
         metric("Distance between the cameras", f"{base:.2f} mm", None,
                "About 60 mm on the OpenHandScan head."),
-        metric("Left/right height mismatch", "not measured" if dv is None else f"{dv:.2f} px (want < 0.3 px)",
-               None if dv is None else dv < 0.3,
-               "The same point must sit at the same height in the left and the right picture."),
-        metric("Scale error", "not measured" if scale is None else f"{scale:+.2f} % (want within ±0.5 %)",
-               None if scale is None else abs(scale) < 0.5,
-               "The board size measured by the cameras against its printed size: checks the distance between the "
-               "cameras and the print."),
+        checks["height"], checks["scale"],
     ]
     adv: list[dict] = []
     if swapped(value):
@@ -217,10 +275,10 @@ def _stereo(value: Any, report: dict, view_ids: Sequence[int], truth: tuple | No
         adv.append(advice("Turn on “Swap left and right” in Setup, Connect, connect again, then start the camera "
                           "calibration over.", "start_over"))
         return _result("stereo", grade, headline, verdict, metrics, adv, per_view, truth)
-    if rms < 0.3 and cov > 0.6 and dv is not None and dv < 0.2 and (scale is None or abs(scale) < 0.3) \
-            and used >= 12 and tilt >= 20.0:
+    if rms < 0.3 and cov > STEREO_COVERAGE and dv is not None and dv < 0.2 and (scale is None or abs(scale) < 0.3) \
+            and used >= STEREO_VIEWS and tilt >= STEREO_TILT_DEG:
         grade = "excellent"
-    elif rms < 0.5 and cov > 0.6 and rect_ok and used >= 12 and tilt >= 20.0:
+    elif rms < STEREO_RMS_PX and cov > STEREO_COVERAGE and rect_ok and used >= STEREO_VIEWS and tilt >= STEREO_TILT_DEG:
         # few or only flat views fit their own corners well but leave the focal length (the depth
         # scale) loose, and the rectification check on the same views cannot see it
         grade = "good"
@@ -230,14 +288,14 @@ def _stereo(value: Any, report: dict, view_ids: Sequence[int], truth: tuple | No
         grade = "poor"
     if n_bad:
         adv.append(advice(f"Drop the {n_bad} worst view{'s' if n_bad != 1 else ''} and calibrate again.", "remove_bad_views"))
-    if cov <= 0.6:
+    if cov <= STEREO_COVERAGE:
         side = lw if cov_l <= cov_r else rw
         adv.append(advice(f"Add views with the board near the corners and edges of the {side} picture.", "add_views"))
-    if tilt < 20.0:
+    if tilt < STEREO_TILT_DEG:
         adv.append(advice("Add views with the board tilted 20–45° in different directions.", "add_views"))
-    if used < 12:
+    if used < STEREO_VIEWS:
         adv.append(advice(f"Add views: {used} were used, 15–25 give the best result.", "add_views"))
-    if rms >= 0.5 and not n_bad:
+    if rms >= STEREO_RMS_PX and not n_bad:
         adv.append(advice("Hold the board still, check the focus, and make sure the board is flat (glued to glass).",
                           "check_board"))
     if scale is not None and abs(scale) >= 0.5:
@@ -251,7 +309,7 @@ def _stereo(value: Any, report: dict, view_ids: Sequence[int], truth: tuple | No
     elif grade == "usable":
         headline = "Usable camera calibration"
         lead = adv[0]["text"] if adv else "Add a few more varied views."
-        if rms < 0.5 and cov > 0.6 and rect_ok:  # usable only for the views or the tilt: that comes first
+        if rms < STEREO_RMS_PX and cov > STEREO_COVERAGE and rect_ok:  # usable only for the views or the tilt: that comes first
             lead = next(a["text"] for a in adv if a["action"] == "add_views" and ("tilted" in a["text"]
                                                                                    or "were used" in a["text"]))
         verdict = f"It works ({rms:.2f} px from {used} views), but scans will be less accurate than they could be. " + lead
@@ -652,15 +710,16 @@ def _imu(value: Any, report: dict, truth: tuple | None) -> dict:
 
 
 # --------------------------------------------------------------------------- check
-def check_failed_parts(report: dict, sim: bool = False) -> list[str]:
+def check_failed_parts(report: dict, sim: bool = False, rows_mended: bool = False) -> list[str]:
     """The parts the calibration check found off (``"cameras"``, ``"lasers"``, ``"imu"``), from the
     engine's check report: kept with the last check for the calibration's status to name (H3). On
-    the simulator the IMU part does not count (see :func:`_check`)."""
+    the simulator the IMU part does not count (see :func:`_check`). ``rows_mended``: the check's result found a
+    height mismatch that Make mesh corrects (its ``rows_mended_px``): the cameras did not fail."""
     st = report.get("stereo") or {}
     la = report.get("lasers") or {}
     imu = report.get("imu") or {}
     out = []
-    if st.get("ok") is False:
+    if st.get("ok") is False and not rows_mended:
         out.append("cameras")
     if isinstance(la.get("lasers"), dict) and any(isinstance(e, dict) and e.get("ok") is False
                                                   for e in la["lasers"].values()):
@@ -674,6 +733,47 @@ def check_failed_parts(report: dict, sim: bool = False) -> list[str]:
 #: these the same): mean left/right height mismatch (px) and board scale error (%)
 RECT_DV_PX = 0.3
 RECT_SCALE_PCT = 0.5
+#: from RECT_DV_PX to under this (as shown, two decimals), with a level laser (:func:`corrects_height`) and
+#: ``[process] self_calibrate`` on, and nothing else failing, the height mismatch is one Make mesh can correct from the
+#: scans' laser lines (:mod:`ohs.calib.selfcal`): the check is "usable", not failed
+MENDED_DV_PX = 0.6  # ohs.calib.health.MENDED_ROWS_PX (a test keeps them the same)
+#: what the check says of such a mismatch, and its advice (selfcal corrects a scan only when it sees enough laser lines
+#: and the correction holds on the parts of the scan it was not fitted to; not at Preview quality, not with dots)
+_MENDED_CAN = ("Make mesh corrects this from each scan's own laser lines when the scan shows enough of them (not at "
+               "Preview quality)")
+_MENDED_WORDS = (f"{_MENDED_CAN}. The live view and live tracking still use the stored calibration: redo the Cameras "
+                 "step (step 4) when you want those at their best.")
+_MENDED_ADVICE = "Redo the Cameras step (step 4) when you want the live view and live tracking at their best."
+_REST_KEPT = "The lasers and the motion sensor are kept when they still fit."
+
+
+def corrects_height(calib: Any) -> bool:
+    """Whether Make mesh's correction from the laser lines (:mod:`ohs.calib.selfcal`) can see a left/right height
+    mismatch with ``calib``'s laser sheets: it needs a level line (only a level line closes on the height directly; an
+    upright one sees it only through its slope), among the sheets it measures with (the ones
+    :func:`ohs.calib.selfcal.line_closures` takes: ``ohs.track.curve_ba._curve_lasers``, by
+    :func:`ohs.vision.laser.plane_family`). False without a calibration or laser sheets."""
+    if calib is None or not getattr(calib, "lasers", None):
+        return False
+    from ohs.track.curve_ba import _curve_lasers
+    from ohs.vision.laser import plane_family
+
+    try:
+        _, _, planes, left_out = _curve_lasers(calib)
+    except Exception:  # noqa: BLE001 - a calibration it cannot read: no correction is promised
+        log.warning("could not tell whether the laser sheets see the height between the cameras", exc_info=True)
+        return False
+    return any(plane_family(p) == "horizontal" for n, p in planes.items() if n not in left_out)
+
+
+def _rows_mended(st: dict, la: dict, imu: dict, dv: float | None, scale: float | None, lasers_calibrated: bool,
+                 self_calibrate: bool) -> bool:
+    """The cameras failed the check on the height mismatch alone, nothing else failed, and it is one Make mesh can
+    correct (:data:`MENDED_DV_PX`): from RECT_DV_PX to under MENDED_DV_PX as shown (two decimals), a level laser
+    (``lasers_calibrated``, :func:`corrects_height`), ``self_calibrate`` on, the scale within its limit."""
+    return bool(lasers_calibrated and self_calibrate and st.get("ok") is False and dv is not None
+                and RECT_DV_PX <= dv and round(dv, 2) < MENDED_DV_PX and (scale is None or abs(scale) < RECT_SCALE_PCT)
+                and la.get("ok") is not False and imu.get("ok") is not False)
 
 
 def _check_findings(st: dict, la: dict, imu: dict, dv: float | None, scale: float | None) -> list[str]:
@@ -690,14 +790,14 @@ def _check_findings(st: dict, la: dict, imu: dict, dv: float | None, scale: floa
                        "of both cameras, then run the check again.")
         elif dv >= RECT_DV_PX:
             out.append(f"The left and right pictures no longer line up ({dv:.2f} px apart in height; under "
-                       f"{RECT_DV_PX:g} px is wanted): calibrate the cameras again (step 4), then the lasers.")
+                       f"{RECT_DV_PX:g} px is wanted): calibrate the cameras again (step 4). {_REST_KEPT}")
         elif scale is not None and abs(scale) >= RECT_SCALE_PCT:
             # scale_error_pct = (measured / printed - 1) x 100: positive, the cameras measure the board too large
             out.append(f"The cameras measure the board {abs(scale):.2f} % too {'large' if scale > 0 else 'small'} "
                        f"(within {RECT_SCALE_PCT:g} % is wanted): check that the board was printed at 100 % (the "
                        "100 mm bar), then calibrate the cameras again (step 4).")
         else:
-            out.append("The cameras did not pass the check: calibrate the cameras again (step 4), then the lasers.")
+            out.append(f"The cameras did not pass the check: calibrate the cameras again (step 4). {_REST_KEPT}")
     if isinstance(la.get("lasers"), dict):
         for n, e in la["lasers"].items():
             if not isinstance(e, dict) or e.get("ok") is not False:
@@ -719,7 +819,8 @@ def _check_findings(st: dict, la: dict, imu: dict, dv: float | None, scale: floa
     return out
 
 
-def _check(report: dict, truth: tuple | None, sim: bool = False) -> dict:
+def _check(report: dict, truth: tuple | None, sim: bool = False, lasers_calibrated: bool = False,
+           self_calibrate: bool = False) -> dict:
     st = report.get("stereo") or {}
     la = report.get("lasers") or {}
     imu = report.get("imu") or {}
@@ -733,6 +834,14 @@ def _check(report: dict, truth: tuple | None, sim: bool = False) -> dict:
         elif report["ok"]:
             report["verdict"] = "good"
     dv, scale = _num(st.get("mean_abs_dv_px")), _num(st.get("scale_error_pct"))
+    mended = _rows_mended(st, la, imu, dv, scale, lasers_calibrated, self_calibrate)
+    unmended = None
+    if mended:
+        # a height mismatch Make mesh can correct and nothing else failed: the cameras do not fail the check. What the
+        # check would have said is kept, for when the band no longer applies (the setting off, no level laser)
+        unmended = " ".join(_check_findings(st, la, imu, dv, scale))
+        st = dict(st, ok=True)
+        report = dict(report, stereo=st, ok=None if la.get("not_checked") else True)
     metrics = [
         metric("Left/right height mismatch", "not measured" if dv is None else f"{dv:.2f} px (want < 0.3 px)",
                None if dv is None else dv < 0.3,
@@ -763,6 +872,8 @@ def _check(report: dict, truth: tuple | None, sim: bool = False) -> dict:
                               bool(imu.get("ok")), "How well the motion sensor still matches the camera's motion."))
         if imu.get("ok") is False:
             adv.append(advice("Recalibrate the motion sensor (step 6).", None))
+    if mended:
+        adv.append(advice(_MENDED_ADVICE, "recalibrate_stereo"))
     if st.get("ok") is False:
         adv.insert(0, advice("Recalibrate the cameras (step 4): they may have moved.", "recalibrate_stereo"))
         if scale is not None and abs(scale) >= 0.5 and (dv is None or dv < 0.3):
@@ -772,15 +883,24 @@ def _check(report: dict, truth: tuple | None, sim: bool = False) -> dict:
         adv.insert(0, advice("Turn the lasers on, hold the board so each laser line crosses the white margin "
                              "around the pattern, and run the check again.", "add_views"))
         why = plain_error(la.get("verdict") or "no laser line was seen")
-        verdict = ("The cameras passed the check" + (f": left and right match in height to {dv:.2f} px" if dv is not None
-                                                     else "")
-                   + ". The lasers were not checked: " + why[:1].lower() + why[1:] + ".")
-        r = _result("check", "usable", "Cameras fine, lasers not checked", verdict, metrics, adv, [], truth)
+        cams = (f"Left and right are off by {dv:.2f} px in height (under {RECT_DV_PX:g} px is wanted). {_MENDED_CAN}"
+                if mended else "The cameras passed the check"
+                + (f": left and right match in height to {dv:.2f} px" if dv is not None else ""))
+        verdict = cams + ". The lasers were not checked: " + why[:1].lower() + why[1:] + "."
+        headline = "Height mismatch, lasers not checked" if mended else "Cameras fine, lasers not checked"
+        r = _result("check", "usable", headline, verdict, metrics, adv, [], truth)
         r["ok"] = None
         r["can_save"] = False
+        if mended:
+            r["rows_mended_px"] = round(dv, 4)
+            r["verdict_unmended"] = unmended
         return r
     ok = bool(report.get("ok"))
-    if ok:
+    if ok and mended:
+        grade = "usable"
+        headline = "Usable: Make mesh can correct the height between the cameras"
+        verdict = f"Left and right are off by {dv:.2f} px in height (under {RECT_DV_PX:g} px is wanted). {_MENDED_WORDS}"
+    elif ok:
         wide =(dv is None or dv < 0.15) and all(m < 0.2 for m in meds)
         grade = "excellent" if wide else "good"
         headline = "Calibration valid"
@@ -795,6 +915,10 @@ def _check(report: dict, truth: tuple | None, sim: bool = False) -> dict:
         verdict = " ".join(found) if found else plain_error(report.get("verdict") or "the check failed") + "."
     r = _result("check", grade, headline, verdict, metrics, adv, [], truth)
     r["can_save"] = False
+    if mended:
+        r["ok"] = True  # usable: not failed
+        r["rows_mended_px"] = round(dv, 4)
+        r["verdict_unmended"] = unmended
     return r
 
 
@@ -924,13 +1048,15 @@ def sim_truth(kind: str, value: Any, target: Any, truth: Any) -> tuple[list, dic
 # --------------------------------------------------------------------------- entry points
 def build_result(kind: str, value: Any, report: dict, *, view_ids: Sequence[int] = (), target: Any = None,
                  truth: Any = None, sim: bool | None = None, lines: Sequence[str] | None = None,
-                 turned: bool = False) -> dict:
+                 turned: bool = False, lasers_calibrated: bool = False, self_calibrate: bool = False) -> dict:
     """``CalibResult`` of a successful flow (``value``, ``report`` from ``capture.run_flow``).
 
     ``sim`` (default: a ``truth`` was given) marks a simulator session: its check ignores the
     engine's IMU part, which assumes a still board. ``lines``: the configured lasers, for a laser
     report without ``names`` (default the two standard lasers). ``turned``: [camera] upside_down (the laser
-    result's note on the wiring, :func:`_wired_other_way`).
+    result's note on the wiring, :func:`_wired_other_way`). ``lasers_calibrated`` (the checked calibration has the level
+    laser the correction needs, :func:`corrects_height`) and ``self_calibrate`` (``[process] self_calibrate``): a check's height mismatch from RECT_DV_PX to under
+    MENDED_DV_PX is one Make mesh corrects, and the check is "usable" (``rows_mended_px``), not failed.
     """
     tr = sim_truth(kind, value, target, truth)
     if kind == "stereo":
@@ -940,7 +1066,7 @@ def build_result(kind: str, value: Any, report: dict, *, view_ids: Sequence[int]
     if kind == "imu":
         return _imu(value, report, tr)
     if kind == "check":
-        return _check(report, tr, truth is not None if sim is None else bool(sim))
+        return _check(report, tr, truth is not None if sim is None else bool(sim), lasers_calibrated, self_calibrate)
     raise ValueError(f"unknown calibration kind {kind!r}")
 
 

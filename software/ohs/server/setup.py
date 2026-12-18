@@ -262,6 +262,9 @@ class SetupManager:
         self.store = SetupStore(Path(studio.data_dir) / "setup.json")
         self.selftest_seconds = selftest.CAMERA_SECONDS  # run_selftest's measurement and trigger windows
         self.stream_seconds = selftest.STREAM_SECONDS  # the simulator / replay stream checks
+        # whether a calibration's laser sheets can correct the height between the cameras (mends_rows), by its content:
+        # /api/setup is polled and the answer builds a full-resolution rectifier
+        self._sheets_see_height: tuple[str, bool] | None = None
 
     # ------------------------------------------------------------------ targets
     def target(self) -> str:
@@ -343,21 +346,51 @@ class SetupManager:
             "lasers_configured": configured, "lasers_missing": [n for n in configured if n not in lasers],
         }
         dismissed = bool(sec.get("dismissed"))
+        mends = self.mends_rows(calib)
         return {
             "target": target,
             "first_run": calib is None and not dismissed,
             "dismissed": dismissed,
-            "steps": self._steps(target, sec, calib, cal),
+            "steps": self._steps(target, sec, calib, cal, mends),
             "calibration": cal,
             "selftest": sec.get("selftest"),
             "print_check": sec.get("print_check") if target == "device" else None,
             "board": self.board_info(target),
             "launch_check": sec.get("launch_check"),
-            "last_check": sec.get("last_check"),
-            "calibration_health": self._health(sec, calib, cal),
+            "last_check": self._last_check(sec.get("last_check"), mends),
+            "calibration_health": self._health(sec, calib, cal, mends),
         }
 
-    def _health(self, sec: dict, calib: Any, cal: dict) -> dict | None:
+    def mends_rows(self, calib: Any) -> bool:
+        """Whether Make mesh can correct a left/right height mismatch now: ``[process] self_calibrate`` on (off when not
+        known) and a level laser in ``calib`` (:func:`ohs.server.calib_results.corrects_height`). A check that found
+        one is read with this (:func:`ohs.calib.health.read_last_check`)."""
+        if calib is None or not bool(getattr(getattr(self.st.cfg, "process", None), "self_calibrate", False)):
+            return False
+        import dataclasses
+
+        from ohs.calib import health
+        from ohs.server import calib_results
+
+        # keyed on the calibration's numbers (its id left out: a carry-over or a file changed in place keeps it), so a
+        # new save, a carry-over or changed lasers work it out again
+        key = health.calibration_key(dataclasses.replace(calib, id=None))
+        if self._sheets_see_height is None or self._sheets_see_height[0] != key:
+            self._sheets_see_height = (key, calib_results.corrects_height(calib))
+        return self._sheets_see_height[1]
+
+    @staticmethod
+    def _last_check(last: Any, mends: bool) -> Any:
+        """The last check as the status reads it now (:func:`ohs.calib.health.read_last_check`: ``ok``, ``verdict`` and
+        ``parts`` agree with ``calibration_health``), its ``rows_mended_px`` and ``verdict_unmended`` kept as recorded."""
+        from ohs.calib.health import read_last_check
+
+        read = read_last_check(last, mends)
+        if read is last or not isinstance(read, dict):
+            return last
+        return {**read, **{k: last[k] for k in ("rows_mended_px", "verdict_unmended") if k in last}}
+
+    def _health(self, sec: dict, calib: Any, cal: dict, mends: bool = False) -> dict | None:
         """The calibration's status (``ohs.calib.health.status``, FEATURE_PLAN H3): the launch check,
         the last 2-minute check and the last scans made with this calibration. None without one.
         A launch check from a replay judged the replay's own calibration, so it is left out."""
@@ -375,12 +408,12 @@ class SetupManager:
         scans = [e for e in self.store.scan_health() if e.get("calibration") == key]
         try:
             return health.status(saved=saved or cal["modified"], launch_check=lc, last_check=sec.get("last_check"),
-                                 scans=scans)
+                                 scans=scans, mends_rows=mends)
         except Exception as e:  # a status must never cost the setup state
             log.warning("the calibration status could not be made: %s", e, exc_info=True)
             return None
 
-    def _steps(self, target: str, sec: dict, calib: Any, cal: dict) -> list[dict]:
+    def _steps(self, target: str, sec: dict, calib: Any, cal: dict, mends: bool = False) -> list[dict]:
         sim = target == "sim"
 
         def step(sid: str, state: str, summary: str, when: str | None = None) -> dict:
@@ -476,7 +509,9 @@ class SetupManager:
                 out.append(step("imu", "done", s, w))
             else:
                 out.append(step("imu", "todo", "Calibrate the motion sensor: hold still, then rotate (about 2 minutes)"))
-        last = sec.get("last_check")
+        from ohs.calib.health import read_last_check
+
+        last = read_last_check(sec.get("last_check"), mends)  # a height mismatch Make mesh corrects, as it stands now
         saved = None
         for k in PARTS:
             info = parts.get(k)
@@ -487,7 +522,18 @@ class SetupManager:
         if calib is None:
             out.append(step("check", "todo", "Check the calibration once it is done (2 minutes)"))
         elif t_check is not None and (t_saved is None or t_check >= t_saved):
-            if last.get("ok"):
+            mended = last.get("rows_mended_px")
+            mended = mended if isinstance(mended, (int, float)) else None
+            if last.get("ok") and mended is not None:  # a height mismatch Make mesh corrects
+                out.append(step("check", "done", f"Checked {ago(last['when'])}: left and right are off by "
+                                                 f"{mended:.2f} px in height, which Make mesh can correct from each "
+                                                 "scan's own laser lines", last["when"]))
+            elif last.get("ok", False) is None and mended is not None:  # that, and the lasers were not checked
+                out.append(step("check", "todo", f"At the last check ({ago(last['when'])}) left and right were off by "
+                                                 f"{mended:.2f} px in height, and the lasers were not checked: turn the "
+                                                 "lasers on, hold the board so each laser line crosses the white margin "
+                                                 "around the pattern, and run the check again", last["when"]))
+            elif last.get("ok"):
                 out.append(step("check", "done", f"Calibration verified, {ago(last['when'])}", last["when"]))
             elif last.get("ok", False) is None:  # the cameras passed, the lasers were not checked: neither a pass nor a fail
                 out.append(step("check", "todo", f"The cameras were fine at the last check ({ago(last['when'])}), but the lasers "
@@ -539,13 +585,21 @@ class SetupManager:
         self.store.update("sim" if source == "sim" else "device", launch_check=lc, launch_source=str(source))
         self.publish()
 
-    def record_last_check(self, target: str, ok: bool | None, verdict: str, parts: list[str] | None = None) -> None:
+    def record_last_check(self, target: str, ok: bool | None, verdict: str, parts: list[str] | None = None,
+                          rows_mended_px: float | None = None, verdict_unmended: str | None = None) -> None:
         """The 2-minute check's result; ``parts``: the parts it found off (cameras, lasers, imu), for the
         calibration's status to name (kept only when given). ``ok`` None: the cameras passed and the lasers were
-        not checked (neither a pass nor a fail)."""
+        not checked (neither a pass nor a fail). ``rows_mended_px``: the height mismatch it found that Make mesh
+        corrects (the result's, :func:`ohs.server.calib_results.build_result`; kept only when given), with
+        ``verdict_unmended``: what the check would have said without that (the status says it when the band no longer
+        applies, :func:`ohs.calib.health.read_last_check`)."""
         last: dict[str, Any] = {"when": now_iso(), "ok": None if ok is None else bool(ok), "verdict": str(verdict)}
         if parts is not None:
             last["parts"] = [str(p) for p in parts]
+        if rows_mended_px is not None:
+            last["rows_mended_px"] = float(rows_mended_px)
+            if verdict_unmended:
+                last["verdict_unmended"] = str(verdict_unmended)
         self.store.update(target, last_check=last)
 
     def record_scan_health(self, pid: str, sid: str, report: dict, recording: str | Path | None = None) -> None:

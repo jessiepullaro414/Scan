@@ -11322,8 +11322,233 @@ size). The check as it is now, run alone on every recorded frame (processor), sw
 of 5869 frames of 161108 (33 %), 1160 of 8025 of 160833 (14 %) and 3044 of 10815 of scan 10 (28 %), and for none of
 the 5452 frames of the 36 scorecard recordings (largest near share 0.057). The tracks above searched 1432 of 2935
 (49 %), 594 of 4013 (15 %) and 1837 of 5408 (34 %) closer. The two counts are not measured the same way (every frame
-against every second one, the check alone against the check inside the tracker), and the three tracks have not been
-repeated with the check as it is now: that run is still to come.
+against every second one, the check alone against the check inside the tracker).
+
+**Repeated with the final build** (2026-12-18; the check as it is now, with the motion sensor's judge of a re-lock in
+the same build; Make mesh, NVIDIA laptop, stored calibration):
+
+| Scan | Followed, search off -> auto | Frames searched closer |
+|---|---|---|
+| 161108 (piston) | 91.6 -> 95.3 % | 958 of 2935 |
+| 160833 | 98.6 -> 98.7 % | 587 of 4013 |
+| 2026-12-15, scan 10 | 92.9 -> 98.1 % | 1525 of 5408 |
+
+(On 161108 "off" is higher than the 81.8 % above because the judge is in this build: see "The motion sensor judges a
+re-lock".) The paths lie within 0.7 mm (median per 5 s) of the earlier build's on 161108 up to 85 s, with single
+frames up to 35 mm apart at 60 s and 140 mm at 80 s, and within 0.2 mm on the two other scans. The depth confirms
+them as before: scan 10 from 145 to 190 s fits 0.71 to 0.85 with the search and 0.11 to 0.49 without (89 to 94 mm
+aside); 161108 at 60 s 0.53 with, 0.34 with neither the search nor the judge. After 85 s the two builds' paths of
+161108 lie up to 175 mm apart and the depth confirms neither (0.31 to 0.50): that part of the scan is still wrong.
+
+## The motion sensor judges a re-lock (FEATURE_PLAN X4w, 2026-12-17)
+
+After a loss the tracker finds a place again by the surface alone, and on a part that looks alike in two places it
+found the wrong one: on the owner's scan of 2026-12-15 (scan 10) the path then lay 92 mm aside for 28 s. The
+accelerometer and the gyro now carry the last two accepted poses across the loss, and a re-lock that does not lie
+where they put it is refused: the frame stays lost and the live view says "The scanner found a place that doesn't
+fit how it moved". The limit is 15 mm, plus 50 mm/s for the time lost past 0.2 s. Past 1 s without tracking, after a
+break in the samples, before gravity is known or over a knock the judge has no vote and the re-lock is taken as before
+(`ohs.track.accel_judge`, `PipelineParams.imu_judge` = "relocks"; "off" = as before).
+
+**The limit** was measured on the stored paths of the owner's scans 10 and 14: of 16,371 poses in stretches known to
+be right, 9 lay above it (0.05 %, quick hand moves); the two wrong re-locks of scan 10 lay 67 and 101 mm off (limits
+36 and 33 mm), the right ones 11 and 35 mm (limits 29 and 44 mm).
+
+**On the scans themselves** (NVIDIA laptop, run like a live scan; the version before the review's mends, with the first
+form of the closer depth search): scan 10 refuses the re-locks 92 and 96 mm off and takes the right one at 159.65 s.
+The depth was asked who is right (the later frames' depth put on the surface from before, share within 3 mm): 0.73 to
+0.83 with the judge at 160 to 185 s, 0.23 to 0.49 without. Scan 160833, closer depth search and judge together: frames followed 87.5 -> 98.0 %. Its re-lock at 104.85 s came
+after 1.6 s lost, so the judge had no vote on it; the depth confirms the stretch won (0.42, 0.74, 0.89 over 105 to
+121 s). One right return (121.25 s) was refused once.
+Scan 161108 is not helped: after 84 s every version is at a wrong place (the scanner was carried round over bare
+cloth). In Make mesh the paths of scan 10 and 160833 are the same with and without the judge.
+
+**A scan it has nothing to say on is unchanged:** the 36 scorecard recordings (72 runs, NVIDIA laptop) are identical
+with the judge on, line for line; it voted on none of them. Reports gain `imu.judge` (mode, on, votes).
+
+**Review** (independent): the lock-out after a refusal is bounded (about 1 s, then no vote); a start 20 mm off is let
+in, 35 mm refused; probes of the time offset, the bias, a knock, the sample order and a 52 Hz stream behave; a judge
+that always agrees fails 18 tests, a flipped gravity sign 19. `tests/test_track_accel_judge.py`: 19 tests.
+
+**Limits.** A slow slide, or one at constant speed, leaves no trace in the accelerometer and passes. The lever arm
+from the motion sensor to the camera is a default measured on the owner's housing from two scans; the calibration
+does not hold it yet. The judge needs the motion sensor
+calibrated and its samples in the recording.
+
+**With the final build** (2026-12-18; Make mesh, NVIDIA laptop, stored calibration, the closer depth search switched
+off to see the judge alone): on 161108 it follows 91.6 % of the frames, to 98.75 s, where the build before followed
+81.8 % and stopped at 82.9 s. It refuses 31 re-locks, and the 250 mm slide at 60 s becomes a one-second loss (61.25
+to 62.25 s); the depth fits that stretch 0.56, against 0.34 to 0.43 for the old path. With the closer search on it
+refuses 22. On scan 10 and 160833 it changes nothing in Make mesh: the paths are identical with and without it.
+
+## The depth pictures check Straighten (FEATURE_PLAN X4x, 2026-12-17)
+
+Straighten's own test of a loop is fooled where a part repeats or is mostly flat. On simulated plates with rows of
+holes (holes-high, tracked paths of the build of 2026-12-17 morning) it closed loops between holes that only looked
+alike and bent a good path: seed 0 from 2.35 to 16.84 mm RMS against the true path, seed 2 from 2.24 to 8.83 mm.
+
+So before the straightened path is used, the depth pictures are asked which path they fit (`depth_check` in
+`ohs.track.posegraph`): up to 24 pairs of keyframes per path, far apart along the scan and looking at the same place;
+each frame's raw depth is put into the other frame by the tracked and by the straightened path. `fit` is the share of
+points within 3 mm, `thru` the share the other frame sees through by more than 10 mm. The straightened path is used when
+it fits clearly better (0.02 or more, with at most a tenth of the pairs against it) or as well with no pair against it;
+otherwise the scan stays as tracked, Straighten reads **Skipped** and says why, and the refuted loops do not reach the
+tags' step. The rule was written from two scenes (holes-high seed 0 and the 78 mm orbit) before the others were tried.
+
+| Case (stored paths) | fit, tracked / straightened | thru | Decision | Against the true path (RMS mm) |
+|---|---|---|---|---|
+| holes-high seed 0 | 0.790 / 0.748 | 0.007 / 0.035 | tracked | stays 2.35 (straightened: 16.84) |
+| holes-high seed 2 | 0.793 / 0.776 | 0.008 / 0.016 | tracked | stays 2.24 (straightened: 8.83) |
+| holes-high seed 1 | equal within 0.001 | equal | straightened | 1.70 -> 1.59 |
+| orbit, 78 mm gap | 0.066 / 0.651 | 0.320 / 0.040 | straightened | the gap closes |
+| orbit with drift, 2 seeds | +0.038, +0.165 | | straightened | 1.51 -> 1.40, 1.95 -> 1.33 |
+| owner's scans 10 and 14 | equal within 0.003 | equal | straightened | (no true path) |
+
+Seed 2 is refused by the seen-through share alone (+0.008 against a limit of 0.005): a thin margin.
+
+**Scorecard** (36 recordings, 72 runs, NVIDIA laptop, with the closer depth search and the motion sensor's judge in):
+every row identical to the run without the check. Straighten found loops on 30 runs; on 28 the passes already lined up
+and the check did not run; on the two it ran (holes-high seeds 0 and 2, 23 and 28 loops, with today's tracked paths)
+it found the straightened path fits as well (24 pairs judged, none against, fit 0.832 both) and used it, as before.
+
+**Review** (independent, two rounds): a single poor pair no longer vetoes a clear gain; pairs only one path brings
+together count; a pair the straightened path alone has a say on counts against it when it fits 0.05 under the scan's
+level. Eight stored decisions unchanged by the mends. `tests/test_track_posegraph_depth_check.py`: 13 tests, six
+planted faults caught.
+
+**Limits.** A slide along a bare flat plate leaves no trace in depth, so the check cannot see it. It costs about 3 s
+on the processor for a 10,000-frame scan (at most 96 frames' depth).
+
+Also in this change: when the loops moved nothing and then the laser crossings did, Straighten's summary keeps what
+the loops found ("Closed 48 loops … But the laser lines cross: …") instead of saying "No loops found".
+
+## Lasers and motion sensor kept across a camera recalibration (FEATURE_PLAN X4y, 2026-12-18)
+
+Saving a new camera calibration used to drop the laser planes and the motion sensor's mounting, because both are
+written in the left camera's rectified frame. On 2026-12-17 the owner redid the cameras after the Check step failed by
+0.01 px, and the next scan was recorded with neither: no laser points, and live tracking followed 55 % of its frames
+(86 % on the scan after the two steps were redone; two different scans).
+
+Now the parts are carried over when the cameras are saved (`ohs.server.calib_carry`), the best way first:
+
+1. **Worked out again.** The kept recording of the Lasers (or Motion sensor) step is solved again with the new
+   cameras, by the step's own solve and grading. Kept when it grades usable or better.
+2. **Moved over.** Without a usable recording the saved values are turned with the change of the frame. For the lasers
+   this is allowed only while most laser points move by under 0.3 mm (0.15 mm when the recording was solved again
+   and came out poor); above 0.15 mm the lasers grade usable at best; the moves of several recalibrations add up
+   against the same limit.
+3. **Dropped, and said.** Otherwise the step shows **To do** again, the result page says why, and the Scan page says
+   before Start what the scan will lack.
+
+**The owner's evening, replayed** (cameras of 23:22 against those of 23:31: left focal length +0.95 %):
+
+| Laser | Worked out again from the 23:22 views | Left as it was | Moved over |
+|---|---|---|---|
+| vertical | 0.17 / 0.48 mm | 0.71 / 0.94 | 1.96 / 2.19 |
+| horizontal | 0.23 / 0.31 | 1.22 / 1.61 | 1.52 / 1.68 |
+| second vertical | 0.27 / 0.47 | 2.30 / 2.63 | 0.61 / 0.98 |
+| second horizontal | 2.18 / 5.19 | 2.28 / 6.23 | 2.63 / 7.08 |
+
+Distance at 300 mm (median / largest) from the planes of the owner's own redo of the step at 23:48. Worked out again
+the lasers grade usable, as they did at 23:24. The second horizontal laser is about 2 mm from the redo whichever way,
+so that laser's redo itself differs; why is not known. Moving the planes over is refused here: the point-shift test
+gives 18.7 mm for the worst laser (8.6 to 13.6 mm for the others).
+
+**The limit is on the laser points, not on the camera's rays.** A laser point is where a camera ray meets the
+laser's sheet, and it meets it at a shallow angle, so a small change of the ray moves the point several times as
+far: a left focal length 0.2 % longer turns the rays by 0.30 mm at 300 mm and moves the horizontal laser's points by
+0.84 mm (p95 over 150 to 450 mm; 1.46 mm at most). The first version tested the rays and would have carried that; an
+independent review caught it.
+
+**The motion sensor** is turned with the frame while the left camera is described as before (rays within 0.3 mm at
+300 mm), and worked out again from its recording otherwise: on the owner's evening the two differ by 0.35 deg. Two
+motion sensor recordings of that evening, solved with the same cameras, differ by about 1.5 deg, so the step's own
+repeatability is the larger error; that is an open finding.
+
+**Never at the cost of the cameras, never in silence.** A failure while carrying saves the cameras with the parts
+dropped and the old "calibrate them again" note. A laser whose point shift cannot be measured (its sheet does not
+cross the picture between 150 and 450 mm) is not moved over when the left camera changed. A motion sensor that had to
+be turned although the left camera changed says how far off it may be ("up to about 1.0°") and asks for its step when
+you can. Two independent reviews: the first found the ray test too lenient and a Save that could fail; both are
+mended and guarded. `tests/test_calib_carry.py`, and the device-target test in
+`tests/test_server_calibration.py` (which pinned the old drop).
+
+**Limits.** Working a part out again equals redoing the step only if the lasers and the motion sensor have not moved
+against the left camera since that recording and the left lens' focus is unchanged. `ohs calibrate stereo` on the
+command line still drops the parts. Cancelling while the parts are carried cancels the camera solve too.
+
+## The camera step says while capturing what the grade will say (FEATURE_PLAN X4z, 2026-12-18)
+
+On 2026-12-17 the owner calibrated the cameras nine times in a row (0.48 to 0.79 px); none was graded good. In the
+last run the one red row was "Largest tilt = 16°": all 26 views were tilted 6 to 16°, 25 of them taken by hand, and in
+9 of the 26 the right picture had 12 or more corners fewer than the left. The capture screen had shown nothing of
+this: its coverage, hints and tilt were about the left picture, and the grade's rows appeared only after Finish.
+
+Now the capture screen has a checklist, **What a good result needs**, with the rows the grade judges and the grade's
+own limits (`calib_results.stereo_checks`, one function for both). From 4 views on the server works the calibration
+out again in a thread of its own after every view taken or deleted (the engine's own steps on the corners already
+found), and the rows show that fit.
+
+- **Every row green means good or better.** A test walks every combination of the rows' limits and compares with the
+  grade; another holds the live fit to the engine's solve on the same views. Until the fit of exactly the current
+  views is ready every row is marked pending and never counts as green; the first version showed "Everything is
+  green" on the previous fit's numbers for a moment, which an independent review caught.
+- **The right picture is guided like the left.** Coverage is counted and hinted per picture, a hint names the picture
+  that lacks the place, and a view where one picture misses part of the board says so.
+- **Tilt is asked for early and measured truthfully.** Once 4 views are in and none is tilted 20° or more, the hint
+  asks for a tilt by direction. On a first calibration the app has only a nominal lens (720 px against the real
+  1040 to 1120), which read a true 20° as 10 to 18°, 30° as 14 to 29° and 40° as 33 to 46° (simulated board): the tilt
+  now stays "after 4 views" until the first fit and is then taken with the fit's own lens.
+- **Swapped cameras** show as a red row while capturing; a row that stays red gets its own hint (for the height row
+  after the wanted views: hold still, drop the worst views or start over).
+
+**Cost.** One live fit takes 0.04 to 0.06 s at 4 to 8 views, 0.1 s at 12 to 16, 0.2 to 0.3 s at 20 to 25 and 0.38 s
+at 30 (this mini PC, 1 or 2 threads); the live picture never waits on it. Past 60 views it uses the engine's own
+choice of 60.
+
+**What the owner's pictures say** (numbers only): corner sharpness (median, left / right) was 0.49 / 0.50 in the run
+of 23:15 and 0.39 / 0.49 and 0.40 / 0.50 in the runs of 23:20 and 23:28: the left picture measured about 20 % softer
+from 23:20, the right did not change, and the edges' directions were even (1.1, at most 1.4), so there is no sign of
+motion blur. Why the left picture softened is not known. The worst run (0.72 px) was sharp: its tilt was weak and the
+engine refused the joint refinement.
+
+`tests/test_calib_guide_stereo.py` (22 tests; the guards were seen failing on the code before), `ui/src/lib/calibChecklist.test.ts`.
+Two independent reviews. A manual capture while the board moves is flagged, not refused.
+
+**Limits.** Not yet tried on the real scanner. A live check of left against right sharpness is not built.
+
+## A small height mismatch that Make mesh can correct is not a failure (FEATURE_PLAN X4aa, 2026-12-18)
+
+Make mesh corrects the angle between the cameras from a scan's own laser lines when the scan shows enough of them
+(`ohs.calib.selfcal`, `[process] self_calibrate`, on in Studio; not at Preview quality, not with dots, and only when
+the correction holds on the parts of the scan it was not fitted to). On the three real scans the corrected scan was
+better every time (the section on the scan's own calibration, above). Yet the calibration check failed from 0.3 px of
+left/right height mismatch and the status said Recalibration required, which sent the owner through the Cameras step
+again and again for 0.3 to 0.5 px.
+
+Now a check whose **only** fault is that mismatch, from 0.3 px to under 0.6 px as shown (two decimals), with a
+horizontal laser sheet calibrated (only a level line sees the height directly; `calib_results.corrects_height` uses
+the correction's own rule) and the setting on, is "usable" (`rows_mended_px`). The status is Check recommended for the
+cameras at most, and says that the live view and live tracking still use the stored calibration. The status follows
+the setting and the lasers as they are when it is read: switch the setting off later, or lose the horizontal laser,
+and the same recorded check reads Recalibration required again, in its old words. 0.6 px or more, no horizontal
+laser, the setting off, or any other failure in the same check: failed as before.
+
+A scan that corrected itself reads its stored calibration's mismatch the same way (Check recommended under 0.6 px,
+Recalibration required from there, saying in both cases that this scan was corrected); among several scans "corrected"
+is said only when every scan spoken for was corrected.
+
+The words no longer ask for the lasers and the motion sensor after the cameras: they are carried over when they still
+fit (X4y), and the app says when one must be redone.
+
+**Not measured.** The 0.6 px limit is the start-up drift alert's own limit, taken over, not derived. A correction can
+move the laser sheets as well as the camera angle, so how much of a check's mismatch a given scan removes is not shown
+here; the sentences say "can correct", and name when it does not.
+
+Tests: `tests/test_calib_mended_rows.py` (39: the band's edges and rounding, each condition off, also after the fact,
+other failures, lasers not checked, the simulator path, mixed scans; 25 seen failing before),
+`tests/test_selfcal_make_mesh.py` (a corrected scan at 0.63 px stays Recalibration required, in the new words). An
+independent review found three must-fix and five should-fix items in the first version; all are in.
 
 ## What the metrics mean
 

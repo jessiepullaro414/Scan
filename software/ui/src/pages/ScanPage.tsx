@@ -45,6 +45,7 @@ import {
   ViewToolbar,
   WarnChips,
 } from "./scan/Overlays";
+import { CalibMissingCallout, CalibMissingChips } from "./scan/CalibMissing";
 import { PASS_MOVED_ID, PassSetup } from "./scan/PassPanel";
 import { CameraPreviews, EmittersPanel, LiveStats, ScanSetup } from "./scan/SidePanel";
 
@@ -225,10 +226,16 @@ export default function ScanPage({
             <div className="flex flex-wrap items-center justify-center gap-2">
               <RecChip />
               <WarnChips />
+              {live ? <CalibMissingChips /> : null}
             </div>
             {!live ? (
               <div className="pointer-events-auto w-full">
                 <CalibHealthCallout glass />
+              </div>
+            ) : null}
+            {!live && connected ? (
+              <div className="pointer-events-auto w-full">
+                <CalibMissingCallout />
               </div>
             ) : null}
             {first && !live && connected ? (

@@ -35,7 +35,7 @@ def test_the_height_mismatch_says_the_number_and_what_to_do():
                      "the calibration belongs to another scanner or resolution; recalibrate"}
     assert _verdict(stereo=st, engine="cameras: " + st["verdict"]) == (
         "The left and right pictures no longer line up (0.48 px apart in height; under 0.3 px is wanted): calibrate "
-        "the cameras again (step 4), then the lasers.")
+        "the cameras again (step 4). The lasers and the motion sensor are kept when they still fit.")
 
 
 @pytest.mark.parametrize("scale, words", [(0.81, "0.81 % too large"), (-0.62, "0.62 % too small")])

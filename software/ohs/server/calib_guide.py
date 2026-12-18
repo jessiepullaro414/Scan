@@ -77,16 +77,30 @@ only then (the session sends it, in ``ohs.server.calibration``). While it does
 (``Detection.auto_level``), a saturated line is not said until the level is at its floor, a wide
 line it cannot fix is said to be out of focus (the hint: focus it), and a faint line at the
 profile's level on a page brighter than :data:`PAPER_FULL_DN` is said to be too much light.
+
+**The camera step leads to a good result** (calguide, 2026-12-17; the owner: "if its green it should be good right?
+also its all around the left camera"). The live checklist (:func:`stereo_checklist`) has the rows the grade judges,
+with its limits (``calib_results.stereo_checks``), from the live fit (:class:`LiveStereoFit`: the engine's own steps
+on the corners already found, after each view). A view counts as tilted from the grade's 20 deg
+(:data:`STEREO_TILT_DEG`), and the tilt is asked for first once four views are in and none has it ("Tilt the top of
+the board away from the scanner, about 30°"). The place hint looks at both pictures and names the one that lacks a
+place (``hint["camera"]``); a frame or view missing part of the board in one picture names it (:func:`cut_off`). A
+view taken by hand while the board moves is flagged (:data:`MOVING_WARNING`), and a view far worse than the others in
+the live fit is flagged with the hint to remove it (:func:`bad_view_hint`).
 """
 from __future__ import annotations
 
 import logging
 import math
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Sequence
 
 import numpy as np
+
+from ohs.calib.stereo import GOOD_TILT_DEG as STEREO_TILT_DEG
+from ohs.calib.stereo import GOOD_VIEWS as STEREO_VIEWS  # the grade's tilt (calib_results.stereo_checks)
 
 __all__ = ["Detection", "BoardDetector", "SteadyTracker", "SpeedSteadyTracker", "novelty", "usable_reason", "coverage", "diversity",
            "next_hint", "region_of", "finish_label", "line_label", "families", "line_problems", "meet_distance",
@@ -114,6 +128,19 @@ NEW_SHIFT_FRAC = 0.12
 NEW_DIST_FRAC = 0.10
 NEW_TILT_DEG = 8.0
 FLAT_DEG = 15.0
+# the camera step (stereo): the tilt is asked for first once this many views are in and none is tilted
+# STEREO_TILT_DEG (the grade's 20 deg) or more; the words ask for about STEREO_TILT_ASK, inside the 20-45 deg wanted
+TILT_FIRST_VIEWS = 4
+STEREO_TILT_ASK = 30
+#: what to do for a tilted view whose printed face points this way in the camera's picture (module docstring)
+STEREO_TILT_WORDS = {"up": "Tilt the top of the board away from the scanner",
+                     "down": "Tilt the bottom of the board away from the scanner",
+                     "left": "Turn the board so its left side in the picture is farther from the scanner",
+                     "right": "Turn the board so its right side in the picture is farther from the scanner"}
+# a stereo view misses part of the board in one picture when that picture shows this share of the board's corners
+# fewer than the other (or under half of them, the old warning's rule)
+CUT_OFF_GAP = 0.15
+MOVING_WARNING = "The board or the scanner was moving when this view was taken, which can blur it"
 TILT_NAMES = ("left", "right", "up", "down")
 DISTANCE_RANGE = {"stereo": (200.0, 500.0), "lasers": (150.0, 450.0), "check": (150.0, 450.0), "imu": (150.0, 600.0)}
 DISTANCE_BINS = {"stereo": (300.0, 400.0), "lasers": (220.0, 380.0), "check": (220.0, 330.0)}  # near < a <= mid < b <= far
@@ -301,7 +328,10 @@ class BoardDetector:
         self._layout = None
         self._sheets: dict[str, list] = {}  # family -> the calibrated planes of its lasers (several per family)
         self._meet: dict[str, float] = {}
-        self._raw: tuple[tuple[int, int], np.ndarray, np.ndarray | None] | None = None
+        # (size, K, D, known, the fit lens it was made with): one tuple, so a cache made just before the live fit's
+        # lens came is seen as stale (known: the raw left lens is a real one, saved or the live fit's)
+        self._raw: tuple | None = None
+        self._fit_lens: tuple[tuple[int, int], np.ndarray, np.ndarray] | None = None
         if kind != "stereo":
             from ohs.vision.rectify import Rectifier
 
@@ -335,13 +365,41 @@ class BoardDetector:
             self._meet = planes_meet_mm(planes, self.names)
 
     def _raw_model(self, w: int, h: int) -> tuple[np.ndarray, np.ndarray | None]:
-        if self._raw is None or self._raw[0] != (w, h):
-            c = self.calib
-            if c is not None and tuple(int(v) for v in c.stereo.image_size) == (w, h):
-                self._raw = ((w, h), np.asarray(c.stereo.K1, np.float64), np.asarray(c.stereo.D1, np.float64))
-            else:
-                self._raw = ((w, h), _nominal_K(w, h), None)
-        return self._raw[1], self._raw[2]
+        raw, fl = self._raw, self._fit_lens
+        if raw is None or raw[0] != (w, h) or raw[4] is not fl:
+            if self.saved_lens((w, h)):
+                c = self.calib
+                raw = ((w, h), np.asarray(c.stereo.K1, np.float64), np.asarray(c.stereo.D1, np.float64), True, fl)
+            elif fl is not None and fl[0] == (w, h):
+                raw = ((w, h), fl[1], fl[2], True, fl)
+            else:  # a first calibration: a nominal lens (places and distances; its tilt reads low, so not said)
+                raw = ((w, h), _nominal_K(w, h), None, False, fl)
+            self._raw = raw
+        return raw[1], raw[2]
+
+    def _known_for(self, w: int, h: int) -> bool:
+        raw = self._raw
+        return raw is not None and raw[0] == (w, h) and bool(raw[3])
+
+    @property
+    def lens_known(self) -> bool:
+        """The live tilt is measured with a real left lens (a saved camera calibration of this picture size, or
+        the camera step's live fit); a nominal lens reads a true 25 deg as 12-23 deg."""
+        raw = self._raw
+        return self._fit_lens is not None or (raw is not None and bool(raw[3]))
+
+    def use_lens(self, K: Any, D: Any, image_size: tuple[int, int]) -> None:
+        """The camera step: the live fit's left lens, used while no saved camera calibration fits the pictures."""
+        size = (int(image_size[0]), int(image_size[1]))
+        if self.saved_lens(size):
+            return  # the saved one is used (from view 1)
+        # one assignment; the processing thread's cache sees it is not of this lens and takes it at the next frame
+        self._fit_lens = (size, np.asarray(K, np.float64).copy(), np.asarray(D, np.float64).reshape(-1).copy())
+
+    def saved_lens(self, image_size: tuple[int, int]) -> bool:
+        """A saved camera calibration of this picture size gives the live pose (the camera step from view 1)."""
+        c = self.calib
+        return c is not None and tuple(int(v) for v in c.stereo.image_size) == tuple(int(v) for v in image_size)
 
     def detect(self, frame: Any) -> Detection:
         from ohs.calib.board import MIN_POSE_CORNERS, detect_charuco, estimate_board_pose
@@ -367,6 +425,8 @@ class BoardDetector:
                 d.T_cb = T
                 d.distance_mm = float(np.linalg.norm(centre))
                 d.tilt_deg = float(np.degrees(np.arccos(np.clip(abs(R[2, 2]), 0.0, 1.0))))
+                if self.kind == "stereo" and not self._known_for(w, h):
+                    d.tilt_deg = None  # a nominal lens: the tilt reads low, so it waits for the live fit's lens
                 face = -R[:, 2]
                 d.face = face / max(float(np.linalg.norm(face)), 1e-12)
                 corners = np.array([[0, 0, 0], [bw, 0, 0], [bw, bh, 0], [0, bh, 0]], np.float64) @ R.T + t
@@ -1158,24 +1218,35 @@ class SteadyTracker:
         self.hold_s, self.max_px = float(hold_s), float(max_px)
         self._prev: Detection | None = None
         self._since: float | None = None
+        #: True: the corners moved less than ``max_px`` since the frame before (both cameras for stereo), a view
+        #: taken now is not blurred by motion; False: they moved more (a manual capture is flagged,
+        #: :data:`MOVING_WARNING`); None: not known (no frame before to compare with, too few corners)
+        self.still: bool | None = None
 
     def reset(self) -> None:
-        self._prev, self._since = None, None
+        self._prev, self._since, self.still = None, None, None
 
     def update(self, d: Detection) -> float:
         """Progress 0..1 of the hold after this detection."""
         prev, self._prev = self._prev, d
+        self.still = None
         if len(d.ids_l) < 4 or (d.kind == "stereo" and d.common < 4):
             self._since = None
             return 0.0
         moved = prev is None or d.t < prev.t
         if not moved:
             m = _corner_motion(prev.corners_l, prev.ids_l, d.corners_l, d.ids_l)
-            if m is None or m >= self.max_px:
-                moved = True
-            elif d.kind == "stereo" and prev.ids_r is not None and d.ids_r is not None:
+            mr = None
+            if m is not None and m < self.max_px and d.kind == "stereo" and prev.ids_r is not None \
+                    and d.ids_r is not None:
                 mr = _corner_motion(prev.corners_r, prev.ids_r, d.corners_r, d.ids_r)
                 moved = mr is None or mr >= self.max_px
+                if mr is not None:
+                    self.still = mr < self.max_px
+            else:
+                moved = m is None or m >= self.max_px
+                if m is not None:
+                    self.still = m < self.max_px
         if moved or self._since is None:
             self._since = d.t
         return float(np.clip((d.t - self._since) / self.hold_s, 0.0, 1.0)) if self.hold_s > 0 else 1.0
@@ -1264,11 +1335,12 @@ def coverage(views: Sequence[Any], image_size: tuple[int, int], stereo: bool) ->
             "right_pct": None if right is None else round(100.0 * float((right > 0).mean()), 1)}
 
 
-def tilt_bin(face: np.ndarray | None, tilt_deg: float | None) -> str | None:
-    """"flat" or the direction the printed face points ("left" / "right" / "up" / "down")."""
+def tilt_bin(face: np.ndarray | None, tilt_deg: float | None, flat_deg: float = FLAT_DEG) -> str | None:
+    """"flat" (tilted less than ``flat_deg``) or the direction the printed face points ("left" / "right" / "up" /
+    "down")."""
     if face is None or tilt_deg is None:
         return None
-    if tilt_deg < FLAT_DEG:
+    if tilt_deg < flat_deg:
         return "flat"
     fx, fy = float(face[0]), float(face[1])
     if abs(fx) >= abs(fy):
@@ -1284,9 +1356,12 @@ def distance_bin(kind: str, distance_mm: float | None) -> str | None:
 
 
 def diversity(kind: str, views: Sequence[Any]) -> dict:
+    """Captured views per pose bin. A stereo view counts as tilted from the grade's tilt (:data:`STEREO_TILT_DEG`,
+    20 deg): a view tilted less does not make the "Largest tilt" row green, so it is not shown as a tilted one."""
     out = {"flat": 0, "tilt_left": 0, "tilt_right": 0, "tilt_up": 0, "tilt_down": 0, "near": 0, "mid": 0, "far": 0}
+    flat = STEREO_TILT_DEG if kind == "stereo" else FLAT_DEG
     for v in views:
-        t = tilt_bin(getattr(v, "face", None), getattr(v, "tilt_deg", None))
+        t = tilt_bin(getattr(v, "face", None), getattr(v, "tilt_deg", None), flat)
         if t == "flat":
             out["flat"] += 1
         elif t is not None:
@@ -1429,6 +1504,81 @@ def _tilt_hint(div: dict, deg: str = "20–45°", turned: bool = False) -> dict 
     return None
 
 
+def _stereo_tilt_hint(div: dict, turned: bool = False) -> dict | None:
+    """The camera step: the first tilt direction without a view tilted :data:`STEREO_TILT_DEG` or more, and how many
+    such views are still wanted (one per direction; the grade needs one, the lens is pinned best by all four)."""
+    missing = [t for t in TILT_NAMES if div[f"tilt_{t}"] == 0]
+    if not missing:
+        return None
+    t = missing[0]
+    n = len(missing)
+    togo = f"{n} tilted view{'s' if n != 1 else ''} to go, one per direction"
+    return _hint(f"{STEREO_TILT_WORDS[TURNED[t] if turned else t]}, about {STEREO_TILT_ASK}° ({togo})", tilt=t)
+
+
+def _corner_centre(uv: Any) -> np.ndarray | None:
+    uv = np.asarray(uv if uv is not None else np.zeros((0, 2)), np.float64).reshape(-1, 2)
+    uv = uv[np.isfinite(uv).all(axis=1)]
+    return uv.mean(axis=0) if len(uv) else None
+
+
+def _region_hint(views: Sequence[Any], image_size: tuple[int, int], turned: bool = False) -> dict | None:
+    """The camera step: the emptiest 3 x 3 region of either picture (views per region by the board's centre in each
+    picture), from the picture that lacks more (fewest views there, then more empty regions); the words name the
+    picture when the other one has a view there already. None when every region of both pictures has a view."""
+    right = any(len(getattr(v, "corners_r", None) if getattr(v, "corners_r", None) is not None else ()) for v in views)
+    cams = ("left", "right") if right else ("left",)
+    counts = {c: {r: 0 for r in REGION_ORDER} for c in cams}
+    for v in views:
+        r = region_of(getattr(v, "center_uv", None), image_size)
+        if r is not None:
+            counts["left"][r] += 1
+        if right:
+            r = region_of(_corner_centre(getattr(v, "corners_r", None)), image_size)
+            if r is not None:
+                counts["right"][r] += 1
+
+    def need(c: str) -> tuple:
+        return min(counts[c].values()), -sum(n == 0 for n in counts[c].values()), cams.index(c)
+
+    cam = min(cams, key=need)
+    if min(counts[cam].values()) > 0:
+        return None
+    r = min(REGION_ORDER, key=lambda k: (counts[cam][k], REGION_ORDER.index(k)))
+    seen = (2 - r[0], 2 - r[1]) if turned else r
+    other = "right" if cam == "left" else "left"
+    if right and counts[other][r] > 0:
+        side = {"left": "right", "right": "left"}[cam] if turned else cam  # upside down: the engine's left is the
+        where = f"the {side} picture"                                         # person's right
+    else:
+        where = "the picture"
+    h = _hint(f"Move the board to {REGION_NAMES[seen]} of {where}", region=r)
+    h["camera"] = cam
+    return h
+
+
+def cut_off(d: Detection | None, n_corners: int) -> str | None:
+    """The camera step: the picture ("left" / "right", the engine's) that misses part of the board seen in the other
+    one, or None: it shows :data:`CUT_OFF_GAP` of the board's ``n_corners`` fewer than the other picture, or under
+    half of them and a few fewer than the other. Words only: such a view is still taken (the edges of the pictures need views)."""
+    if d is None or d.kind != "stereo" or d.ids_r is None or n_corners <= 0:
+        return None
+    nl, nr = len(d.ids_l), len(d.ids_r)
+    if max(nl, nr) == 0 or nl == nr:
+        return None
+    few, gap = min(nl, nr), abs(nl - nr)
+    # under half: a few corners fewer is enough to tell which (a board cut off in both is the old sentence)
+    if gap >= CUT_OFF_GAP * n_corners or (few < 0.5 * n_corners and gap >= 0.05 * n_corners):
+        return "right" if nr < nl else "left"
+    return None
+
+
+def cut_off_words(side: str, turned: bool = False) -> str:
+    """"Part of the board is missing in the right picture" (``side`` is the engine's camera)."""
+    seen = {"left": "right", "right": "left"}[side] if turned else side
+    return f"Part of the board is missing in the {seen} picture"
+
+
 def _line_hint(d: Detection) -> dict | None:
     """What to do about the first problem of :func:`line_problems`: too many lines, a line too
     wide, or the first laser line that misses the margin."""
@@ -1478,10 +1628,11 @@ def _view_names(views: Sequence[Any]) -> tuple:
 
 
 def next_hint(kind: str, d: Detection | None, views: Sequence[Any], image_size: tuple[int, int],
-              target_views: tuple[int, int], turned: bool = False) -> dict | None:
+              target_views: tuple[int, int], turned: bool = False, fit_max_tilt: float | None = None) -> dict | None:
     """What to do next (CalibHint), or None for the IMU. ``turned`` ([camera] upside_down): the words name places and
     tilts as the person sees the turned picture; the hint's ``region`` stays in the camera's picture (the app turns
-    it with the picture)."""
+    it with the picture). ``fit_max_tilt``: the camera step's live fit's largest tilt (the grade's own number), used
+    for "tilt first" instead of the views' live tilts."""
     if kind == "imu":
         return None
     div = diversity(kind, views)
@@ -1490,17 +1641,16 @@ def next_hint(kind: str, d: Detection | None, views: Sequence[Any], image_size: 
         if h is not None:
             return h
     if kind == "stereo":
-        counts: dict[tuple[int, int], int] = {r: 0 for r in REGION_ORDER}
-        for v in views:
-            r = region_of(getattr(v, "center_uv", None), image_size)
-            if r is not None:
-                counts[r] += 1
-        fewest = min(counts.values())
-        if fewest == 0:
-            r = min(REGION_ORDER, key=lambda k: (counts[k], REGION_ORDER.index(k)))
-            seen = (2 - r[0], 2 - r[1]) if turned else r
-            return _hint(f"Move the board to {REGION_NAMES[seen]} of the picture", region=r)
-        h = _tilt_hint(div, turned=turned)
+        tilts = [float(t) for t in (getattr(v, "tilt_deg", None) for v in views) if t is not None]
+        top = fit_max_tilt if fit_max_tilt is not None else (max(tilts) if tilts else None)  # None: not measured yet
+        if len(views) >= TILT_FIRST_VIEWS and top is not None and top < STEREO_TILT_DEG:
+            h = _stereo_tilt_hint(div, turned)  # what the grade misses first: no view is tilted enough
+            if h is not None:
+                return h
+        h = _region_hint(views, image_size, turned)
+        if h is not None:
+            return h
+        h = _stereo_tilt_hint(div, turned)
         if h is not None:
             return h
         h = _distance_hint(kind, d, div)
@@ -1532,3 +1682,431 @@ def next_hint(kind: str, d: Detection | None, views: Sequence[Any], image_size: 
     if len(views) >= lo:
         return _hint(f"Good coverage: add a few more varied views, or press {finish}")
     return _hint("Add more views: new places, distances and tilts")
+
+
+# --------------------------------------------------------------------------- the camera step's live fit
+def fit_stereo_corners(pairs: Sequence[tuple], spec: Any, image_size: tuple[int, int],
+                       min_corners: int = MIN_COMMON) -> tuple[Any, dict]:
+    """The camera calibration of :func:`ohs.calib.stereo.calibrate_stereo` plus its
+    :func:`~ohs.calib.stereo.rectification_check`, from corners already found: ``pairs`` is one
+    ``(corners_l, ids_l, corners_r, ids_r)`` per view, as the live detector found them on the same raw pictures
+    (``detect_charuco``, what the engine finds again). The same steps, limits and report keys as the engine (a test
+    keeps them equal), without reading the pictures again: about a second for 25 views. Raises ``ValueError`` with
+    too few usable views, as the engine does."""
+    from ohs.calib import stereo as S
+    from ohs.calib.board import board_corner_points
+    from ohs.types import StereoCalibration
+
+    size = (int(image_size[0]), int(image_size[1]))
+    rejected: list[dict] = []
+    left_views: list = []
+    right_views: list = []
+    for k, (ul, il, ur, ir) in enumerate(pairs):
+        for uv, ids, name, bucket in ((ul, il, "left", left_views), (ur, ir, "right", right_views)):
+            ids = np.zeros(0, np.int64) if ids is None else np.asarray(ids).reshape(-1)
+            uv = np.zeros((0, 2), np.float32) if uv is None else np.asarray(uv, np.float32).reshape(-1, 2)
+            reason = S._usable(ids, spec, min_corners)
+            if reason is None:
+                bucket.append(S._View(k, ids.astype(int), uv))
+            else:
+                rejected.append({"pair": k, "camera": name, "reason": reason})
+    cam_l, used_l, rej_l = S._calibrate_camera(left_views, spec, size, "left", min_corners)
+    cam_r, used_r, rej_r = S._calibrate_camera(right_views, spec, size, "right", min_corners)
+    rejected += rej_l + rej_r
+    by_pair_r = {v.pair: v for v in used_r}
+    stereo_pairs: list[int] = []
+    obj, img1, img2 = [], [], []
+    corners3d = board_corner_points(spec).astype(np.float32)
+    for vl in used_l:
+        vr = by_pair_r.get(vl.pair)
+        if vr is None:
+            continue
+        common, il, ir = np.intersect1d(vl.ids, vr.ids, assume_unique=True, return_indices=True)
+        reason = S._usable(common, spec, min_corners)
+        if reason is not None:
+            rejected.append({"pair": vl.pair, "camera": "stereo", "reason": f"common corners: {reason}"})
+            continue
+        stereo_pairs.append(vl.pair)
+        obj.append(corners3d[common].reshape(-1, 1, 3))
+        img1.append(vl.uv[il].astype(np.float32).reshape(-1, 1, 2))
+        img2.append(vr.uv[ir].astype(np.float32).reshape(-1, 1, 2))
+    if len(stereo_pairs) < S.MIN_VIEWS:
+        raise ValueError(f"only {len(stereo_pairs)} views of both cameras with >= {min_corners} common corners, "
+                         f"need at least {S.MIN_VIEWS}")
+    import cv2
+
+    K1, D1, K2, D2 = cam_l["K"], cam_l["D"], cam_r["K"], cam_r["D"]
+    rms_fixed, _, _, _, _, R, T, pv_fixed = S._stereo_step(obj, img1, img2, K1, D1, K2, D2, size, np.eye(3),
+                                                           np.zeros(3), cv2.CALIB_FIX_INTRINSIC)
+    if not (np.isfinite(rms_fixed) and np.all(np.isfinite(R)) and np.all(np.isfinite(T))):
+        raise ValueError("the two cameras could not be worked out from these views")
+    rms_j, K1j, D1j, K2j, D2j, Rj, Tj, pv_j = S._stereo_step(
+        obj, img1, img2, K1, D1, K2, D2, size, R, T, cv2.CALIB_USE_INTRINSIC_GUESS | cv2.CALIB_USE_EXTRINSIC_GUESS)
+    finite = all(np.all(np.isfinite(a)) for a in (K1j, D1j, K2j, D2j, Rj, Tj)) and np.isfinite(rms_j)
+    focal_shift = max(abs(K1j[0, 0] / K1[0, 0] - 1.0), abs(K2j[0, 0] / K2[0, 0] - 1.0)) if finite else np.inf
+    if finite and rms_j <= rms_fixed * 1.02 + 1e-6 and focal_shift < 0.05:
+        K1, D1, K2, D2, R, T, rms, per_view = K1j, D1j, K2j, D2j, Rj, Tj, rms_j, pv_j
+        joint = "applied"
+    else:
+        rms, per_view = rms_fixed, pv_fixed
+        joint = "rejected"
+    calib = StereoCalibration.build(size, K1, D1, K2, D2, R, T, rms=rms, alpha=0.0)
+    tilts = S._tilts_deg(list(cam_l["rvecs"]) + list(cam_r["rvecs"]))
+    poses = []
+    for v, r in zip(used_l, cam_l["rvecs"]):  # each view's board pose in the left camera (for the live tilt)
+        Rb, _ = cv2.Rodrigues(np.asarray(r, np.float64))
+        face = -Rb[:, 2]
+        poses.append({"pair": int(v.pair), "tilt_deg": float(np.degrees(np.arccos(np.clip(abs(Rb[2, 2]), 0.0, 1.0)))),
+                      "face": (face / max(float(np.linalg.norm(face)), 1e-12)).tolist()})
+    report = {
+        "rms": float(rms), "rms_fixed_intrinsics": float(rms_fixed), "rms_left": cam_l["rms"],
+        "rms_right": cam_r["rms"], "joint_refinement": joint,
+        "per_view_errors": [{"pair": int(p), "left": float(e[0]), "right": float(e[1])}
+                            for p, e in zip(stereo_pairs, per_view)],
+        "views_total": len(pairs), "views_used": len(stereo_pairs), "views_rejected": rejected,
+        "coverage_left": S._coverage(used_l, size), "coverage_right": S._coverage(used_r, size),
+        "max_tilt_deg": float(tilts.max()) if len(tilts) else 0.0,
+        "median_tilt_deg": float(np.median(tilts)) if len(tilts) else 0.0,
+        "baseline_mm": float(np.linalg.norm(T)), "fx_left": float(K1[0, 0]), "fx_right": float(K2[0, 0]),
+        "rectification_check": _rect_check_corners(calib, pairs, spec, min_corners),
+        "left_poses": poses,
+        "swapped": bool(float(np.asarray(T, np.float64).reshape(-1)[0]) > 0.0),  # the grade's "failed" (T_x > 0)
+    }
+    return calib, report
+
+
+def _rect_check_corners(calib: Any, pairs: Sequence[tuple], spec: Any, min_corners: int) -> dict:
+    """:func:`ohs.calib.stereo.rectification_check`'s two numbers (``mean_abs_dv_px``, ``scale_error_pct``) from
+    corners already found (the same steps)."""
+    import cv2
+
+    from ohs.calib import stereo as S
+    from ohs.calib.board import board_corner_points
+
+    K_rect = calib.K_rect
+    f, cx, cy, B = K_rect[0, 0], K_rect[0, 2], K_rect[1, 2], calib.baseline
+    cx2 = calib.P2[0, 2]
+    corners3d = board_corner_points(spec)
+    dv_all: list[np.ndarray] = []
+    ratios: list[float] = []
+    for ul, il_, ur, ir_ in pairs:
+        if il_ is None or ir_ is None:
+            continue
+        uv_l, ids_l = np.asarray(ul).reshape(-1, 2), np.asarray(il_).reshape(-1)
+        uv_r, ids_r = np.asarray(ur).reshape(-1, 2), np.asarray(ir_).reshape(-1)
+        common, il, ir = np.intersect1d(ids_l, ids_r, assume_unique=True, return_indices=True)
+        if len(common) < min_corners:
+            continue
+        rl = cv2.undistortPoints(uv_l[il].reshape(-1, 1, 2).astype(np.float64), calib.K1, calib.D1,
+                                 R=calib.R1, P=calib.P1, criteria=S._UNDISTORT_CRITERIA).reshape(-1, 2)
+        rr = cv2.undistortPoints(uv_r[ir].reshape(-1, 1, 2).astype(np.float64), calib.K2, calib.D2,
+                                 R=calib.R2, P=calib.P2, criteria=S._UNDISTORT_CRITERIA).reshape(-1, 2)
+        dv_all.append(rl[:, 1] - rr[:, 1])
+        disp = (rl[:, 0] - cx) - (rr[:, 0] - cx2)
+        valid = disp > 1e-3
+        if valid.sum() >= 3:
+            Z = f * B / disp[valid]
+            X = np.stack([(rl[valid, 0] - cx) * Z / f, (0.5 * (rl[valid, 1] + rr[valid, 1]) - cy) * Z / f, Z], axis=1)
+            Pb = corners3d[common[valid]]
+            iu, ju = np.triu_indices(len(X), k=1)
+            d_true = np.linalg.norm(Pb[iu] - Pb[ju], axis=1)
+            d_est = np.linalg.norm(X[iu] - X[ju], axis=1)
+            sel = d_true >= 2.0 * spec.square_mm
+            if sel.any():
+                ratios.append(float(np.median(d_est[sel] / d_true[sel])))
+    if not dv_all:
+        return {"mean_abs_dv_px": None, "scale_error_pct": None}
+    dv = np.concatenate(dv_all)
+    return {"mean_abs_dv_px": float(np.mean(np.abs(dv))),
+            "scale_error_pct": float((np.median(ratios) - 1.0) * 100.0) if ratios else None}
+
+
+#: the engine's limit (``ohs.app.calib_flow.stereo_from_recording``): a session of more views is thinned to these
+FIT_MAX_VIEWS = 60
+FIT_MIN_CORNERS = 8
+
+
+def fit_selection(views: Sequence[Any], max_views: int = FIT_MAX_VIEWS,
+                  min_corners: int = FIT_MIN_CORNERS) -> list:
+    """The views the engine calibrates from: all of them, or past ``max_views`` those whose left picture shows
+    ``min_corners`` corners, thinned evenly to ``max_views`` (``calib_flow.stereo_from_recording``, the same steps)."""
+    from ohs.app.calib_flow import _thin
+
+    views = list(views)
+    if len(views) <= max_views:
+        return views
+    usable = [k for k, v in enumerate(views) if len(getattr(v, "ids_l", None) if getattr(v, "ids_l", None) is not None
+                                                     else ()) >= min_corners]
+    return [views[k] for k in _thin(usable, max_views)]
+
+
+class LiveStereoFit:
+    """The camera step's fit so far (:func:`fit_stereo_corners`), worked out again in its own thread whenever the
+    captured views change (``want``, from the live loop; a request while one runs replaces the waiting one). From
+    :data:`ohs.calib.stereo.MIN_VIEWS` views on. ``result()``: ``{"indices": view indices, "report": dict or None,
+    "failed": bool}`` of the newest finished fit (failed: too few views of both cameras, in the log), or None. ``on_done(result)`` is called in that
+    thread after each fit."""
+
+    def __init__(self, spec: Any, on_done: Any = None) -> None:
+        self.spec = spec
+        self._on_done = on_done
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+        self._stop = threading.Event()
+        self._want: tuple | None = None  # (indices, pairs, image size) waiting
+        self._busy: tuple | None = None  # the indices being fitted
+        self._result: dict | None = None
+        self._thread: threading.Thread | None = None
+
+    def want(self, views: Sequence[Any], image_size: tuple[int, int]) -> None:
+        from ohs.calib.stereo import MIN_VIEWS
+
+        idx = tuple(int(v.index) for v in views)
+        with self._lock:
+            if len(idx) < MIN_VIEWS:
+                self._want, self._result = None, None
+                return
+            if (self._result is not None and self._result["indices"] == idx) or self._busy == idx \
+                    or (self._want is not None and self._want[0] == idx):
+                return
+            sel = fit_selection(views)  # past 60 views: the engine's own choice
+            pairs = [(np.array(v.corners_l), np.array(v.ids_l),
+                      None if v.corners_r is None else np.array(v.corners_r),
+                      None if v.ids_r is None else np.array(v.ids_r)) for v in sel]
+            self._want = (idx, pairs, (int(image_size[0]), int(image_size[1])), tuple(int(v.index) for v in sel))
+            if self._thread is None:
+                self._thread = threading.Thread(target=self._run, name="ohs-calib-fit", daemon=True)
+                self._thread.start()
+        self._wake.set()
+
+    def result(self) -> dict | None:
+        with self._lock:
+            return self._result
+
+    def settled(self, timeout: float) -> bool:
+        """Wait until nothing is waiting or running (tests)."""
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            with self._lock:
+                if self._want is None and self._busy is None:
+                    return True
+            time.sleep(0.01)
+        return False
+
+    def close(self) -> None:
+        self._stop.set()
+        self._wake.set()
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            self._wake.wait(1.0)
+            self._wake.clear()
+            with self._lock:
+                job, self._want = self._want, None
+                self._busy = job[0] if job is not None else None
+            if job is None:
+                continue
+            idx, pairs, size, fit_idx = job
+            try:
+                calib, report = fit_stereo_corners(pairs, self.spec, size)
+                report["frame_indices"] = list(fit_idx)
+                res = {"indices": idx, "fit_indices": fit_idx, "report": report, "failed": False,
+                       "lens": (size, np.asarray(calib.K1, np.float64), np.asarray(calib.D1, np.float64))}
+            except ValueError as e:  # too few views of both cameras: said by the checklist's rows, the words in the log
+                log.info("the live camera fit of %d views: %s", len(idx), e)
+                res = {"indices": idx, "report": None, "failed": True}
+            except Exception:  # words only: the grade at the end is the engine's own
+                log.exception("the live camera fit failed")
+                res = {"indices": idx, "report": None, "failed": True}
+            with self._lock:
+                self._busy = None
+                if self._want is None or self._want[0] != idx:  # still the newest set, or an older one superseded
+                    self._result = res
+                else:
+                    continue
+            if self._on_done is not None and not self._stop.is_set():
+                try:
+                    self._on_done(res)
+                except Exception:
+                    log.exception("telling the session about the live fit failed")
+
+
+def stereo_checklist(views: Sequence[Any], image_size: tuple[int, int], fit: dict | None,
+                     turned: bool = False) -> list[dict]:
+    """The camera step's live checklist (CalibCheck rows): the rows the grade judges
+    (:func:`ohs.server.calib_results.stereo_checks`, the same labels and limits), from the live fit when it is of
+    exactly these views, else from what the captured views show (coverage of each picture, views, the largest tilt
+    seen live) with the fit's own rows from the last fit (``pending`` True) or "after 4 views". A row's ``ok``:
+    True green, False not yet, None not known yet."""
+    from ohs.server.calib_results import STEREO_PENDING, stereo_checks
+
+    idx = tuple(int(v.index) for v in views)
+    current = fit is not None and fit.get("indices") == idx and fit.get("report") is not None
+    if current:
+        rows = stereo_checks(fit["report"], turned)
+        for r in rows:
+            r["pending"] = False
+        return rows
+    cov = coverage(views, image_size, True)
+    tilts = [float(t) for t in (getattr(v, "tilt_deg", None) for v in views) if t is not None]
+    est = {"views_used": len(views), "views_total": len(views),
+           "coverage_left": cov["left_pct"] / 100.0 if views else None,
+           "coverage_right": cov["right_pct"] / 100.0 if views and cov["right_pct"] is not None else None,
+           "max_tilt_deg": max(tilts) if tilts else None}
+    last = fit.get("report") if fit is not None else None
+    pending = dict(STEREO_PENDING)
+    if views and not tilts:  # a first calibration: the tilt is measured with the live fit's lens
+        pending["tilt"] = "after 4 views"
+    if last is None and fit is not None and fit.get("failed"):
+        pending["tilt"] = "not worked out yet"
+    if last is not None:
+        if last.get("max_tilt_deg") is not None:
+            est["max_tilt_deg"] = max([float(last["max_tilt_deg"])] + tilts)
+        est["rms"] = last.get("rms")
+        est["rectification_check"] = last.get("rectification_check")
+    elif fit is not None and fit.get("failed"):
+        pending.update(fit="not worked out yet", height="not worked out yet", scale="not worked out yet")
+    rows = stereo_checks(est, turned, pending)
+    for r in rows:  # estimates until the fit of exactly these views: never "good" yet (the views used, the coverage
+        r["pending"] = True  # of the views used and the fit's rows can all change with it)
+    return rows
+
+
+def apply_fit(views: Sequence[Any], fit: dict | None, detector: Any = None) -> None:
+    """The camera step's live fit finished (of exactly ``views``): each view's tilt and facing from the fit's left
+    lens, so the views' tilts are measured ones on a first calibration (a nominal lens reads them low), and the
+    detector's live tilt from now on (:meth:`BoardDetector.use_lens`, when no saved calibration fits). With a saved
+    calibration the views keep the tilts they were captured with."""
+    if not fit or not fit.get("report"):
+        return
+    if detector is not None and fit.get("lens") is not None:
+        detector.use_lens(fit["lens"][1], fit["lens"][2], fit["lens"][0])
+    if detector is not None and fit.get("lens") is not None and detector.saved_lens(fit["lens"][0]):
+        return
+    order = list(fit.get("fit_indices") or fit.get("indices") or ())
+    by_view = {int(v.index): v for v in views}
+    for p in fit["report"].get("left_poses", []):
+        v = by_view.get(int(order[int(p["pair"])])) if int(p["pair"]) < len(order) else None
+        if v is not None:
+            v.tilt_deg = p["tilt_deg"]
+            v.face = np.asarray(p["face"], np.float64)
+
+
+def fit_flags(fit: dict | None) -> dict[int, dict]:
+    """``{view index: {"error_px", "bad"}}`` from the live fit: the same per-view errors and "bad" (far worse than
+    the others) as the grade's ``per_view`` (calib_results), so a bad view is known while capturing."""
+    if not fit or not fit.get("report"):
+        return {}
+    from ohs.server.calib_results import _stereo_per_view
+
+    return {int(p["index"]): {"error_px": p["error_px"], "bad": bool(p["bad"])}
+            for p in _stereo_per_view(fit["report"], list(fit.get("fit_indices") or fit["indices"]))}
+
+
+def bad_view_hint(views: Sequence[Any], turned: bool = False) -> dict | None:
+    """The camera step: the first captured view the live fit calls bad, to remove now (one instruction)."""
+    bad = [v for v in views if getattr(v, "bad", False)]
+    if not bad:
+        return None
+    v = bad[0]
+    more = f" ({len(bad)} views fit badly)" if len(bad) > 1 else ""
+    return _hint(f"View {int(v.index) + 1} fits much worse than the others, perhaps blurred: remove it with its × in "
+                 f"the row of views below{more}")
+
+
+RED_ROW_ORDER = ("swapped", "coverage_left", "coverage_right", "tilt", "views", "fit", "height", "scale")
+
+
+def _coverage_hint(views: Sequence[Any], image_size: tuple[int, int], cam: str, turned: bool) -> dict | None:
+    """The camera step: the 3 x 3 place of ``cam``'s picture with the most empty 8 x 8 cells (no corner of any view
+    there yet), named in words with the picture."""
+    cov = coverage(views, image_size, True)
+    cells = cov[cam]
+    if cells is None:
+        return None
+    w, h = (float(v) for v in image_size)
+    empty = {r: 0 for r in REGION_ORDER}
+    for k, n in enumerate(cells):
+        if n == 0:
+            r = region_of(np.array([(k % GRID + 0.5) * w / GRID, (k // GRID + 0.5) * h / GRID]), image_size)
+            if r is not None:
+                empty[r] += 1
+    r = max(REGION_ORDER, key=lambda k: (empty[k], -REGION_ORDER.index(k)))
+    if empty[r] == 0:
+        return None
+    seen = (2 - r[0], 2 - r[1]) if turned else r
+    side = {"left": "right", "right": "left"}[cam] if turned else cam
+    hint = _hint(f"Move the board to {REGION_NAMES[seen]} of the {side} picture: its corners have not reached "
+                 "there yet", region=r)
+    hint["camera"] = cam
+    return hint
+
+
+def red_row_hint(rows: Sequence[dict], views: Sequence[Any], image_size: tuple[int, int],
+                 turned: bool = False, target_lo: int | None = None) -> dict | None:
+    """The camera step: the next thing to do for the first red row of the checklist (``ok`` False), or None.
+    ``target_lo``: the view count wanted; from there more views do not mend the height row, so it says what does."""
+    red = {r["key"] for r in rows if r.get("ok") is False}
+    for key in RED_ROW_ORDER:
+        if key not in red:
+            continue
+        if key == "swapped":
+            return _hint("Left and right cameras are swapped: turn on “Swap left and right” in Setup, Connect, "
+                         "connect again and start over")
+        if key in ("coverage_left", "coverage_right"):
+            h = _coverage_hint(views, image_size, key.split("_")[1], turned)
+            if h is not None:
+                return h
+            continue
+        if key == "tilt":
+            h = _stereo_tilt_hint(diversity("stereo", views), turned)
+            if h is not None:
+                return h
+            return _hint(f"{STEREO_TILT_WORDS['up']}, about {STEREO_TILT_ASK}°", tilt="up")
+        if key == "views":
+            return _hint(f"Add more views at new places, distances and tilts: {STEREO_VIEWS} must count")
+        if key == "fit":
+            return _hint("The corners fit loosely: hold the board and the scanner still for each view, check the "
+                         "board is flat, and remove views marked bad")
+        if key == "height":
+            if target_lo is not None and len(views) >= int(target_lo):
+                return _hint("Left and right still do not match in height: hold the board still for each view, and "
+                             f"if this row stays red, press {finish_label('stereo')} and remove the worst views on the "
+                             "result page, or start the step over")
+            return _hint("Left and right do not match in height yet: add tilted views near the edges of both "
+                         "pictures")
+        if key == "scale":
+            return _hint("The measured board size is off: check the printed 100 mm bar (print check)")
+    return None
+
+
+def _generic(h: dict | None) -> bool:
+    """A hint that only counts views ("Good coverage …", "Enough views …", "Add more views …"): no place, tilt or
+    distance."""
+    return h is None or (h.get("region") is None and h.get("tilt") is None and h.get("distance") is None
+                         and h.get("camera") is None)
+
+
+def stereo_live(msg: dict, d: Detection, views: Sequence[Any], fit: dict | None, n_corners: int,
+                turned: bool = False) -> None:
+    """The camera step's additions to the live message (additive fields): ``checklist`` (:func:`stereo_checklist`),
+    ``cut_off`` (the engine's camera whose picture misses part of the board now, or None) and, while a captured
+    view fits badly, the hint to remove it (first: one instruction at a time)."""
+    report = fit.get("report") if fit is not None else None
+    if report is not None and report.get("max_tilt_deg") is not None and msg.get("target_views"):
+        lo, hi = msg["target_views"]  # "tilt first" judged by the fit's own largest tilt (both cameras, exact lens)
+        msg["hint"] = next_hint("stereo", d, views, d.image_size, (int(lo), int(hi)), turned,
+                                fit_max_tilt=float(report["max_tilt_deg"]))
+    msg["checklist"] = stereo_checklist(views, d.image_size, fit, turned)
+    if _generic(msg.get("hint")):  # "Good coverage … press Finish" while a row is red: that row instead
+        lo = int(msg["target_views"][0]) if msg.get("target_views") else None
+        h = red_row_hint(msg["checklist"], views, d.image_size, turned, target_lo=lo)
+        failing = fit is not None and fit.get("failed") and fit.get("report") is None
+        if h is None and failing and msg.get("target_views") and len(views) >= int(msg["target_views"][0]):
+            h = _stereo_tilt_hint(diversity("stereo", views), turned)  # no fit to measure the tilt: ask for it anyway
+        if h is not None:
+            msg["hint"] = h
+    msg["cut_off"] = cut_off(d, n_corners)
+    h = bad_view_hint(views, turned)
+    if h is not None:
+        msg["hint"] = h

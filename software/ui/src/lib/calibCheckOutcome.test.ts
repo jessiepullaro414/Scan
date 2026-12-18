@@ -25,6 +25,10 @@ check(resultBadge("usable", "check", null, "Something else") === "Lasers not che
 check(resultBadge("usable", "check", null, CHECK_HEADLINE_LASERS_NOT_CHECKED) === null, "null: the headline says it already");
 check(resultBadge("excellent", "check", true, "Your calibration has been checked") === "Calibration valid", "true as before");
 check(resultBadge("poor", "check", false, "Something moved") === "Drifted", "false as before");
+// calwords: a height mismatch Make mesh corrects passes the check as "usable" (the server's rows_mended_px)
+check(resultBadge("usable", "check", true, "Something else") === "Usable", "usable check: its grade, not Calibration valid");
+check(resultBadge("usable", "check", true, "Usable: Make mesh can correct the height between the cameras") === null, "usable: said by the headline");
+check(resultBadge("usable", "check", null, "Height mismatch, lasers not checked") === null, "usable, lasers not checked: said by the headline");
 check(resultBadge("usable", "lasers", null, "Lasers calibrated") === "Usable", "other kinds keep the grade's badge");
 check(CHECK_STATE.lasersNotChecked === "Lasers not checked", "the badge words");
 

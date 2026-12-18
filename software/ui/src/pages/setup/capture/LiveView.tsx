@@ -15,6 +15,7 @@ import { cn, useTicker } from "../../../lib/util";
 import { useCalib, type CalibCamera } from "../../../store/calib";
 import { useUpsideDown } from "../../../store/device";
 import { paneOrder, sideWord, TURN_CLASS, turnCalibLive, turnRegion } from "../../../lib/upsideDown";
+import { goodSpot } from "../../../lib/calibChecklist";
 import { drawOverlay, type OverlayAnim } from "./overlay";
 
 /** The latest CalibLive, unless it is stale or for another kind. */
@@ -63,6 +64,22 @@ function PosePill({ kind }: { kind: CalibKind }) {
       title={ok ? "Board distance and tilt" : `Aim for ${lo}–${hi}\u202fmm`}
     >
       {d}&#8239;mm{tilt !== null ? ` · ${tilt}°` : ""}
+    </span>
+  );
+}
+
+/** The engine's camera whose picture the hint is about (the camera step can ask for a place in the right picture). */
+function useHintCamera(kind: CalibKind): "left" | "right" {
+  return useCalib((s) => (s.live?.kind === kind && s.live.hint?.camera === "right" ? "right" : "left"));
+}
+
+/** The camera step: this picture misses part of the board the other one sees (said on the picture itself). */
+function CutOffTag({ camera, kind }: { camera: CalibCamera; kind: CalibKind }) {
+  const side = useCalib((s) => (s.live?.kind === kind ? (s.live.cut_off ?? null) : null));
+  if (!side || side !== (camera === "calib_left" ? "left" : "right")) return null;
+  return (
+    <span className="absolute left-1/2 top-2 -translate-x-1/2 rounded-md bg-warn/90 px-1.5 py-0.5 text-[11px] font-semibold text-black" role="status">
+      Part of the board is missing here
     </span>
   );
 }
@@ -122,6 +139,7 @@ export function CalibImage({
   const active = useCalib((s) => s.session?.state === "capturing" || s.session?.state === "armed" || s.session?.state === "recording");
   // cameras mounted upside down: the picture turns (a transform, nothing per frame), the overlay's points with it
   const turned = useUpsideDown();
+  const hintHere = useHintCamera(kind) === (camera === "calib_left" ? "left" : "right");
 
   // The JPEG: set straight on the element, ~10 times a second.
   useEffect(() => {
@@ -187,11 +205,11 @@ export function CalibImage({
       const k = target < anim.steady ? 1 - Math.exp(-dt * 30) : 1 - Math.exp(-dt * 14);
       anim.steady += (target - anim.steady) * k;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      drawOverlay(ctx, size.w, size.h, live, anim, { camera: camera === "calib_left" ? "left" : "right", primary, heatmap, t: (now - t0) / 1000 });
+      drawOverlay(ctx, size.w, size.h, live, anim, { camera: camera === "calib_left" ? "left" : "right", primary, hint: hintHere, heatmap, t: (now - t0) / 1000 });
     };
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [size.w, size.h, camera, kind, primary, heatmap, turned]);
+  }, [size.w, size.h, camera, kind, primary, hintHere, heatmap, turned]);
 
   return (
     <figure
@@ -213,8 +231,9 @@ export function CalibImage({
       <figcaption className="absolute left-2 top-2 rounded-md bg-black/60 px-1.5 py-0.5 text-[11px] font-medium text-white/90 backdrop-blur-sm">{label}</figcaption>
       {has ? <CornerCount camera={camera} kind={kind} /> : null}
       {has && primary ? <PosePill kind={kind} /> : null}
+      {has ? <CutOffTag camera={camera} kind={kind} /> : null}
       <StaleBadge camera={camera} />
-      {primary ? <HintLabel kind={kind} /> : null}
+      {hintHere ? <HintLabel kind={kind} /> : null}
     </figure>
   );
 }
@@ -277,7 +296,8 @@ export function Stage({ kind, heatmap }: { kind: CalibKind; heatmap: boolean }) 
 /** One line under the images: what to do right now. */
 export function StatusBar({ kind }: { kind: CalibKind }) {
   const state = useCalib((s) => s.session?.state);
-  const ready = useCalib((s) => (s.live?.kind === kind ? s.live.ready : false));
+  // a usable frame that is no new view (too close to a captured one) is not a good spot: its reason is said
+  const ready = useCalib((s) => (s.live?.kind === kind ? goodSpot(s.live) : false));
   const reason = useCalib((s) => (s.live?.kind === kind ? s.live.reason : null));
   const found = useCalib((s) => (s.live?.kind === kind ? s.live.board_found : false));
   const steady = useCalib((s) => (s.live?.kind === kind ? Math.round((s.live.steady ?? 0) * 10) / 10 : 0));

@@ -3,13 +3,14 @@
  * diversity, board distance and tilt, the laser lines, and the controls (auto-capture,
  * Capture, Finish & calibrate, Undo, Cancel). Each block selects only what it shows.
  */
-import { Aperture, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Camera, Check, Ruler, Sparkles, Undo2, Volume2, VolumeX, X, Zap } from "lucide-react";
+import { Aperture, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Camera, Check, ListChecks, Ruler, Sparkles, Undo2, Volume2, VolumeX, X, Zap } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
-import type { CalibKind } from "../../../api/types";
+import type { CalibCheck, CalibKind } from "../../../api/types";
 import { Button, IconButton } from "../../../components/ui/Button";
 import { Switch } from "../../../components/ui/Form";
 import { Tooltip } from "../../../components/ui/Popover";
 import { fmtInt, NNBSP } from "../../../lib/format";
+import { checklistGreen, greenCount, rowGreen } from "../../../lib/calibChecklist";
 import { depthLine, endsRows } from "../../../lib/laserEnds";
 import { laserRows, TWO_LASERS } from "../../../lib/laserSet";
 import { asPercent, gridPercent, KIND_META } from "../../../lib/setup";
@@ -57,6 +58,46 @@ export function ViewsCounter({ kind }: { kind: CalibKind }) {
         {min > 0 ? <div className="absolute -bottom-1 -top-1 w-px bg-fg/50" style={{ left: `${(min / max) * 100}%` }} title={`Finish unlocks at ${min}`} /> : null}
       </div>
       <div className="mt-1.5 text-[11px] text-subtle">{n < min ? `Finish unlocks at ${min} ${unit}` : n < lo ? `${lo - n} more for a good result` : "You can finish any time"}</div>
+    </Block>
+  );
+}
+
+/** The camera step's live checklist: the rows the grade judges, with its limits (one source of truth: the server's
+ * calib_results.stereo_checks). Every row green means the result will be good. */
+export function ChecklistStat() {
+  const json = useCalib((s) => (s.live?.kind === "stereo" && s.live.checklist ? JSON.stringify(s.live.checklist) : null));
+  if (!json) return null;
+  const rows = JSON.parse(json) as CalibCheck[];
+  const green = greenCount(rows);
+  const all = checklistGreen(rows);
+  return (
+    <Block
+      title="What a good result needs"
+      icon={ListChecks}
+      aside={<span className={cn("text-[11px] font-medium tnum", all ? "text-ok" : "text-subtle")}>{green} of {rows.length} green</span>}
+    >
+      <ul className="space-y-1">
+        {rows.map((r) => (
+          <li key={r.key} className={cn("flex items-baseline gap-2 text-xs", r.pending && "opacity-60")} title={r.pending ? `${r.help} (being worked out again)` : r.help}>
+            <span
+              className={cn("relative top-[1px] h-2 w-2 shrink-0 rounded-full", rowGreen(r) ? "bg-ok" : r.ok === false ? "bg-warn" : "bg-surface-3 ring-1 ring-line-strong")}
+              aria-hidden
+            />
+            <span className="flex min-w-0 flex-1 flex-wrap items-baseline justify-between gap-x-2">
+              <span className="text-fg">{r.label}</span>
+              <span className={cn("font-mono text-[11px] tnum", r.ok === false ? "text-warn" : "text-muted")}>{r.value}</span>
+            </span>
+            <span className="sr-only">{rowGreen(r) ? "good" : r.ok === false ? "not yet" : "not known yet"}</span>
+          </li>
+        ))}
+      </ul>
+      <p className={cn("mt-2 text-[11px]", all ? "font-medium text-ok" : "text-subtle")}>
+        {all
+          ? "Everything is green: the result will be good. Press Enter, or keep adding views."
+          : rows.some((r) => r.pending)
+            ? "Working out what the views so far give…"
+            : "When every row is green, the result will be good."}
+      </p>
     </Block>
   );
 }
@@ -243,7 +284,8 @@ export function BoardStat({ kind }: { kind: CalibKind }) {
           <span className="text-xs text-subtle">{NNBSP}mm</span>
         </div>
         <div>
-          <span className="font-mono text-lg font-semibold text-fg tnum">{tilt ?? "–"}</span>
+          {/* the camera step: green from the grade's 20° */}
+          <span className={cn("font-mono text-lg font-semibold tnum", kind === "stereo" && tilt !== null && tilt >= 20 ? "text-ok" : "text-fg")}>{tilt ?? "–"}</span>
           <span className="text-xs text-subtle">° tilt</span>
         </div>
         {common !== null ? (

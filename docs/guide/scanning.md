@@ -74,6 +74,8 @@ When the calibration status is not valid, a line above the view says so with a b
 
 If **Start scan** is greyed out, the line above it says why, for example **Connect a device to start** or **Choose a project to start**.
 
+If the lasers or the motion sensor are not calibrated, a box on the Scan page says what the scan will lack, for example **The lasers are not calibrated**, with a button to the Setup step that calibrates them. You can still scan: without the lasers the scan gets no laser points, so bare metal and plain surfaces may come out with holes; without the motion sensor the scan follows the part less surely on fast moves and plain surfaces. While you scan, a small label keeps saying it.
+
 When you open the Scan page from **New scan** on Home, the project picker asks **Choose the project for this scan**.
 
 After **Scan your first object** in the Setup wizard, a short guide called **Your first scan** appears. Press **Got it** to close it.
@@ -192,6 +194,7 @@ The badge says what is wrong and what to do. The common reasons:
 | **Surface doesn't match the live preview** | Hold steady; check the part has not moved. |
 | **Moved too fast** | Slow down and return to the last good spot. |
 | **The scanner found a place that doesn't match what it has already seen** | Move back over a part you scanned a moment ago. |
+| **The scanner found a place that doesn't fit how it moved** | Move back over a part you scanned a moment ago. The motion sensor says the scanner cannot have moved that far. After about a second without tracking it no longer has a say. |
 | **The scanner can't check where it is** | Point it at a part you have already scanned. |
 | **This view fits more than one place** | Move to a spot with an edge, a hole or a corner you scanned before. |
 | **This view is too flat to follow** | Tilt the scanner so an edge or a corner is in view. |

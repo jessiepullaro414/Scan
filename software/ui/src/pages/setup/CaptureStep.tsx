@@ -3,7 +3,7 @@
  * with what to do and a Start button. While capturing: the live view with its overlays, the side
  * panel and the views strip (keyboard: Space, Enter, Backspace, Esc). After a solve: the result.
  */
-import { Aperture, Crosshair, Grid3x3, Play, RotateCcw, TriangleExclamationPoint, X, Zap } from "lucide-react";
+import { Aperture, Crosshair, Grid3x3, Info, Play, RotateCcw, TriangleExclamationPoint, X, Zap } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { CalibKind, CalibSession } from "../../api/types";
 import { Badge } from "../../components/ui/Badge";
@@ -25,7 +25,7 @@ import { isActive, useJobs } from "../../store/jobs";
 import { isLive, useSession } from "../../store/session";
 import { stepOf, useSetup } from "../../store/setup";
 import { useUi } from "../../store/ui";
-import { BoardStat, CaptureControls, CoverageStat, DiversityChips, LaserEndsStat, LaserStat, SoundToggle, ViewsCounter } from "./capture/CapturePanel";
+import { BoardStat, CaptureControls, ChecklistStat, CoverageStat, DiversityChips, LaserEndsStat, LaserStat, SoundToggle, ViewsCounter } from "./capture/CapturePanel";
 import { Stage } from "./capture/LiveView";
 import { ViewsStrip } from "./capture/ViewsStrip";
 import { ErrorCallout, SimChip, StepFooter, StepHeader, StepPage } from "./common";
@@ -35,9 +35,9 @@ import { AdviceList, ResultView } from "./ResultView";
 const HOW: Record<CalibKind, string[]> = {
   stereo: [
     "Hold the glued board 200–500\u202fmm in front of the scanner, facing it.",
-    "Follow the blue box: it shows where to put the board next. Tilt it when asked.",
+    "Follow the blue box in either picture: it shows where to put the board next. Tilt it when asked.",
     "Hold still: the ring fills and the view is taken by itself (or press Space).",
-    "At 15–25 views, press Enter. You get a grade and plain advice.",
+    "When every row of the checklist is green, press Enter: the result will be good.",
   ],
   lasers: [
     "The line lasers switch on. Never look into them.",
@@ -291,8 +291,8 @@ function Intro({ kind, other }: { kind: CalibKind; other: CalibSession | null })
           </Callout>
         ) : null}
         {dropsOthers ? (
-          <Callout tone="neutral" icon={TriangleExclamationPoint} title="Saving a new camera calibration resets the lasers and the motion sensor">
-            They're measured from the cameras, so they're dropped when you save a new one: redo those two steps after (about 4 minutes).
+          <Callout tone="neutral" icon={Info} title="Saving a new camera calibration keeps the lasers and the motion sensor when they still fit">
+            They're measured from the cameras, so the app works them out again with the new cameras. The result says when one must be redone.
           </Callout>
         ) : null}
         {startError ? <ErrorCallout title={`Couldn't start the ${lcFirst(meta.title)}`} err={startError} here={kind} onRetry={() => void start(kind)} onDismiss={clearError} /> : null}
@@ -461,6 +461,7 @@ function CaptureScreen({ kind }: { kind: CalibKind }) {
         <aside className="flex w-[300px] shrink-0 flex-col border-l border-line bg-panel 2xl:w-[340px]" aria-label="Calibration panel">
           <div className="min-h-0 flex-1 overflow-y-auto">
             <ViewsCounter kind={kind} />
+            {kind === "stereo" ? <ChecklistStat /> : null}
             {lasers ? <LaserEndsStat /> : null}
             {lasers ? <LaserStat /> : null}
             <CoverageStat kind={kind} />
