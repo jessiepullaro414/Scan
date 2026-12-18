@@ -1,0 +1,391 @@
+"""The tracker's processor side in ``ohs_native`` (``software/native/src/track.rs``) against the Python code it stands
+in for: the same numbers, bit for bit (``np.array_equal``), on synthetic maps and on inputs kept from a real run.
+
+The real inputs are ``.npz`` files from ``D:/OpenHandScan-work/scratch/a4/cap`` (or the folder named by the
+environment variable ``OHS_A4_CAPTURE``); those tests skip where they are absent. Skipped altogether where the module
+is not built.
+
+Where the Python code is a closure (``_icp``'s ``associate``) or lives in a file this step does not edit
+(``markerless.py``), the reference here is a copy of its lines, kept in step by hand; the other references call the
+engine's own function."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+import ohs.app.pipeline as pl
+import ohs.vision.laser as L
+from ohs.track.markerless import MarkerlessTracker, _pixel_rays
+
+native = pytest.importorskip("ohs_native")
+if not hasattr(native, "associate"):
+    pytest.skip("this build of ohs_native has no tracker functions", allow_module_level=True)
+
+CAP = Path(os.environ.get("OHS_A4_CAPTURE", "D:/OpenHandScan-work/scratch/a4/cap"))
+
+
+def _same(a: np.ndarray, b: np.ndarray) -> None:
+    assert a.dtype == b.dtype and a.shape == b.shape, (a.dtype, b.dtype, a.shape, b.shape)
+    assert np.array_equal(a, b, equal_nan=True)
+    assert np.array_equal(np.signbit(a), np.signbit(b))  # -0.0 against 0.0 too
+
+
+def _depth(seed: int, h: int = 120, w: int = 160) -> np.ndarray:
+    """A tilted plane with a step, holes, NaN, inf, negative and far values."""
+    rng = np.random.default_rng(seed)
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float64)
+    d = 300.0 + 0.4 * xx + 0.25 * yy + rng.normal(0, 0.05, (h, w))
+    d[:, w // 2:] += 40.0
+    d = d.astype(np.float32)
+    for val, k in ((0.0, 300), (np.nan, 30), (np.inf, 10), (-5.0, 20), (1e7, 20), (-0.0, 10)):
+        d[rng.integers(0, h, k), rng.integers(0, w, k)] = val
+    d[10:20, 30:60] = 0.0
+    return d
+
+
+# ------------------------------------------------------------------------------------------------ with_raw_depth
+def _with_raw_both(monkeypatch: pytest.MonkeyPatch, f: np.ndarray, r: np.ndarray):
+    monkeypatch.setattr(L, "_NATIVE", False)
+    ref = pl.with_raw_depth(f, r)
+    monkeypatch.setattr(L, "_NATIVE", native)
+    return ref, pl.with_raw_depth(f, r)
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_with_raw_depth_synthetic(monkeypatch: pytest.MonkeyPatch, seed: int) -> None:
+    f, r = _depth(seed), _depth(seed + 100)
+    f[f > 330] = 0.0
+    ref, got = _with_raw_both(monkeypatch, f, r)
+    assert (f <= 0).any() and not np.array_equal(ref, f)  # the comparison is of something
+    _same(ref, got)
+
+
+def test_with_raw_depth_nothing_to_fill(monkeypatch: pytest.MonkeyPatch) -> None:
+    f = np.full((40, 50), 300.0, np.float32)
+    r = np.zeros((40, 50), np.float32)
+    ref, got = _with_raw_both(monkeypatch, f, r)
+    _same(ref, got)
+    r[:] = np.nan
+    f[3, 3] = -1.0
+    ref, got = _with_raw_both(monkeypatch, f, r)
+    _same(ref, got)
+
+
+def test_with_raw_depth_other_types_stay_in_python(monkeypatch: pytest.MonkeyPatch) -> None:
+    f = _depth(1).astype(np.float64)
+    r = _depth(2)
+    ref, got = _with_raw_both(monkeypatch, f, r)
+    _same(ref, got)
+    ref, got = _with_raw_both(monkeypatch, _depth(1)[:, ::2], _depth(2)[:, ::2])  # not contiguous
+    _same(ref, got)
+
+
+@pytest.mark.skipif(not (CAP / "raw_90.npz").exists(), reason="no captured inputs")
+@pytest.mark.parametrize("name", ["raw_30", "raw_90", "raw_150"])
+def test_with_raw_depth_real(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    z = np.load(CAP / f"{name}.npz")
+    ref, got = _with_raw_both(monkeypatch, z["filtered"], z["raw"])
+    assert not np.array_equal(ref, z["filtered"])
+    _same(ref, got)
+
+
+# ------------------------------------------------------------------------------------------------ _clean_depth
+def _tracker_stub(h: int, w: int, lo: float, hi: float, strides=(8, 4), fx: float = 900.0) -> SimpleNamespace:
+    K = np.array([[fx, 0.0, w / 2 - 0.5], [0.0, fx * 1.001, h / 2 - 0.5], [0.0, 0.0, 1.0]])
+    vs, us = np.mgrid[0:h, 0:w]
+    levels = []
+    for s in strides:
+        o = s // 2
+        uu, vv = us[o::s, o::s], vs[o::s, o::s]
+        y = (vv - K[1, 2]) / K[1, 1]
+        x = (uu - K[0, 2] - K[0, 1] * y) / K[0, 0]
+        levels.append((o, s, np.stack([x, y, np.ones_like(x)], axis=-1)))
+    return SimpleNamespace(K=K, image_size=(w, h), params=SimpleNamespace(depth_min_mm=lo, depth_max_mm=hi),
+                           _src_levels=levels)
+
+
+def _clean_native(st: SimpleNamespace, d: np.ndarray) -> np.ndarray:
+    """What ``_clean_depth`` becomes with the module: the same lines, the masking compiled."""
+    d = np.asarray(d, dtype=np.float32)
+    out = native.clean_depth(d, np.float32(st.params.depth_min_mm), np.float32(st.params.depth_max_mm))
+    return d if out is None else out
+
+
+@pytest.mark.parametrize("lo,hi", [(50.0, 1200.0), (100.3, 399.7), (0.1, 1e9)])
+@pytest.mark.parametrize("seed", range(3))
+def test_clean_depth_synthetic(seed: int, lo: float, hi: float) -> None:
+    d = _depth(seed)
+    st = _tracker_stub(*d.shape, lo, hi)
+    ref = MarkerlessTracker._clean_depth(st, d)
+    assert not np.array_equal(ref, d)
+    _same(ref, _clean_native(st, d))
+
+
+def test_clean_depth_threshold_is_float32() -> None:
+    """A float32 map is compared with a Python float in float32: values next to the limit decide it."""
+    lo = 100.1  # not a float32
+    d = np.array([[np.float32(lo) - np.float32(1e-5), np.float32(lo), np.nextafter(np.float32(lo), np.float32(0)),
+                   np.nextafter(np.float32(lo), np.float32(1e9))]], np.float32)
+    st = _tracker_stub(1, 4, lo, 1000.0)
+    _same(MarkerlessTracker._clean_depth(st, d), _clean_native(st, d))
+
+
+@pytest.mark.skipif(not (CAP / "clean_90.npz").exists(), reason="no captured inputs")
+@pytest.mark.parametrize("name", ["clean_30", "clean_90", "clean_150"])
+def test_clean_depth_real(name: str) -> None:
+    z = np.load(CAP / f"{name}.npz")
+    d = z["depth"]
+    st = _tracker_stub(*d.shape, float(z["lo"]), float(z["hi"]))
+    _same(MarkerlessTracker._clean_depth(st, d), _clean_native(st, d))
+
+
+# ------------------------------------------------------------------------------------------------ _source_points
+def _source_native(st: SimpleNamespace, depth: np.ndarray) -> list[tuple[np.ndarray, np.ndarray]]:
+    """``_source_points`` with each level's loop compiled; the sharing of equal levels as in Python."""
+    out = []
+    done: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
+    fx = float(st.K[0, 0])
+    d32 = np.ascontiguousarray(depth, dtype=np.float32)
+    for o, s, rays in st._src_levels:
+        if (o, s) not in done:
+            done[o, s] = native.source_level(d32, o, s, np.ascontiguousarray(rays), fx)
+        out.append(done[o, s])
+    return out
+
+
+@pytest.mark.parametrize("strides", [(8, 4), (8, 4, 4), (16, 8, 4)])
+@pytest.mark.parametrize("seed", range(3))
+def test_source_points_synthetic(seed: int, strides: tuple[int, ...]) -> None:
+    d = MarkerlessTracker._clean_depth(_tracker_stub(120, 160, 50.0, 1200.0), _depth(seed))
+    st = _tracker_stub(*d.shape, 50.0, 1200.0, strides=strides)
+    ref = MarkerlessTracker._source_points(st, d)
+    got = _source_native(st, d)
+    assert len(ref[-1][0]) > 100
+    assert len(ref) == len(got)
+    for (p0, n0), (p1, n1) in zip(ref, got):
+        _same(p0, p1)
+        _same(n0, n1)
+
+
+def test_source_points_odd_sizes() -> None:
+    for h, w in ((31, 47), (9, 9), (5, 40)):
+        d = np.full((h, w), 400.0, np.float32)
+        d += np.linspace(0, 20, w, dtype=np.float32)[None, :]
+        st = _tracker_stub(h, w, 50.0, 1200.0, strides=(2, 4))
+        for (p0, n0), (p1, n1) in zip(MarkerlessTracker._source_points(st, d), _source_native(st, d)):
+            _same(p0, p1)
+            _same(n0, n1)
+
+
+@pytest.mark.skipif(not (CAP / "src_90.npz").exists(), reason="no captured inputs")
+@pytest.mark.parametrize("name", ["src_30", "src_90", "src_150"])
+def test_source_points_real(name: str) -> None:
+    z = np.load(CAP / f"{name}.npz")
+    levels = [(int(z[f"o{i}"]), int(z[f"s{i}"]), z[f"rays{i}"]) for i in range(int(z["n"]))]
+    st = SimpleNamespace(K=np.array([[float(z["fx"]), 0, 0], [0, 0, 0], [0, 0, 1.0]]), _src_levels=levels)
+    ref = MarkerlessTracker._source_points(st, z["depth"])
+    got = _source_native(st, z["depth"])
+    assert len(ref[-1][0]) > 1000
+    for (p0, n0), (p1, n1) in zip(ref, got):
+        _same(p0, p1)
+        _same(n0, n1)
+
+
+# ------------------------------------------------------------------------------------------------ ICP step
+def _associate_py(P, N, R, t, dmax, K, w, h, tvalid, at, normal_cos):
+    """``MarkerlessTracker._icp``'s ``associate``, as it is in markerless.py (``view.at`` given as ``at``)."""
+    Q = P @ R.T + t
+    z = Q[:, 2]
+    zs = np.where(z > 1e-6, z, 1.0)
+    u = np.rint(K[0, 0] * Q[:, 0] / zs + K[0, 1] * Q[:, 1] / zs + K[0, 2]).astype(np.int64)
+    v = np.rint(K[1, 1] * Q[:, 1] / zs + K[1, 2]).astype(np.int64)
+    inside = (z > 1e-6) & (u >= 0) & (u < w) & (v >= 0) & (v < h)
+    sel = np.flatnonzero(inside)
+    pix = v[sel] * w + u[sel]
+    ok = tvalid[pix]
+    sel, pix = sel[ok], pix[ok]
+    Q = Q[sel]
+    Vt, Nt = at(pix)
+    diff = Q - Vt
+    ok = np.einsum("ij,ij->i", diff, diff) < dmax * dmax
+    ok &= np.einsum("ij,ij->i", N[sel] @ R.T, Nt) > normal_cos
+    return Q[ok], Vt[ok], Nt[ok]
+
+
+def _associate_native(P, N, R, t, dmax, K, w, h, tvalid, rays, maps, dense_n, normal_cos):
+    """The same with the lookups and gates compiled; the matrix products stay NumPy's."""
+    Q = P @ R.T + t
+    kk = np.array([K[0, 0], K[0, 1], K[0, 2], K[1, 1], K[1, 2]])
+    sel, Qs, Vt, Nt, near = native.associate(Q, kk, w, h, tvalid, rays, dmax, maps=maps, dense_n=dense_n)
+    return native.normal_gate(Qs, Vt, Nt, near, N[sel] @ R.T, normal_cos)
+
+
+def _rot(rng: np.random.Generator, deg: float) -> np.ndarray:
+    a = np.radians(deg) * rng.normal(size=3)
+    th = np.linalg.norm(a)
+    k = a / max(th, 1e-12)
+    Kx = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
+    return np.eye(3) + np.sin(th) * Kx + (1 - np.cos(th)) * Kx @ Kx
+
+
+def _model(seed: int, h: int = 100, w: int = 140):
+    """A GPU view's maps: a tilted plane and a bump, some pixels without a hit; and the source points of a
+    noisy copy of it."""
+    rng = np.random.default_rng(seed)
+    K = np.array([[300.0, 0.2, w / 2 - 0.5], [0.0, 301.0, h / 2 - 0.5], [0.0, 0.0, 1.0]])
+    rays = _pixel_rays(K, w, h)
+    zz = 400.0 + 0.3 * rays[:, 0] * 400 + 30.0 * np.exp(-((rays[:, 0] ** 2 + rays[:, 1] ** 2) / 0.02))
+    nrm = np.stack([rng.normal(0.0, 0.08, h * w) - 0.3, rng.normal(0.0, 0.08, h * w), -np.ones(h * w)], 1)
+    nrm /= np.linalg.norm(nrm, axis=1)[:, None]
+    maps = np.concatenate([zz[:, None], nrm], axis=1).astype(np.float32)
+    tvalid = rng.random(h * w) > 0.15
+    maps[~tvalid, :] = 0.0
+    P = rays * (zz + rng.normal(0, 0.4, h * w))[:, None]
+    P = P[rng.random(h * w) > 0.5]
+    N = nrm[: len(P)] + rng.normal(0, 0.05, (len(P), 3))
+    N /= np.linalg.norm(N, axis=1)[:, None]
+    return K, w, h, rays, maps, tvalid, P, N
+
+
+@pytest.mark.parametrize("dense", [False, True])
+@pytest.mark.parametrize("seed", range(4))
+def test_associate_synthetic(seed: int, dense: bool) -> None:
+    K, w, h, rays, maps, tvalid, P, N = _model(seed)
+    rng = np.random.default_rng(seed + 50)
+    if dense:
+        Vd = (rays * maps[:, :1].astype(np.float64)).copy()
+        Nd = maps[:, 1:4].astype(np.float64).copy()
+        at = lambda pix: (Vd[pix], Nd[pix])  # noqa: E731
+        args = dict(rays=Vd, maps=None, dense_n=Nd)
+    else:
+        at = lambda pix: (rays[pix] * maps[pix][:, :1].astype(np.float64), maps[pix][:, 1:4].astype(np.float64))  # noqa: E731
+        args = dict(rays=rays, maps=maps, dense_n=None)
+    n_in = 0
+    for deg, shift, dmax in ((0.0, 0.0, 3.0), (1.0, 2.0, 6.0), (3.0, 8.0, 20.0), (10.0, 30.0, 60.0)):
+        R, t = _rot(rng, deg), rng.normal(0, shift, 3)
+        ref = _associate_py(P, N, R, t, dmax, K, w, h, tvalid, at, 0.8)
+        got = _associate_native(P, N, R, t, dmax, K, w, h, tvalid, normal_cos=0.8, **args)
+        n_in += len(ref[0])
+        for a, b in zip(ref, got):
+            _same(a, b)
+    assert n_in > 200
+
+
+def test_associate_edges() -> None:
+    """Points on the picture's border, behind the camera, on the rounding half-way marks, and not finite."""
+    K, w, h, rays, maps, tvalid, P, N = _model(7)
+    tvalid[:] = True
+    maps[:, 0] = 400.0
+    at = lambda pix: (rays[pix] * maps[pix][:, :1].astype(np.float64), maps[pix][:, 1:4].astype(np.float64))  # noqa: E731
+    R, t = np.eye(3), np.zeros(3)
+    z = 400.0
+    u_half = np.arange(-2, w + 2) + 0.5  # half-way between two pixels, both sides of the border: round to even
+    pts = [((u - K[0, 2]) / K[0, 0] * z - K[0, 1] / K[0, 0] * 0.0, 0.0, z) for u in u_half]
+    pts += [(0.0, (v + 0.5 - K[1, 2]) / K[1, 1] * z, z) for v in range(-2, h + 2)]
+    pts += [(1.0, 1.0, -5.0), (1.0, 1.0, 0.0), (1.0, 1.0, 1e-7), (np.nan, 1.0, z), (1.0, np.nan, z), (1.0, 1.0, np.nan),
+            (np.inf, 1.0, z), (1.0, -np.inf, z), (1e300, 1.0, z), (1.0, 1.0, 1e-300)]
+    P2 = np.array(pts, dtype=np.float64)
+    N2 = np.tile([0.0, 0.0, -1.0], (len(P2), 1))
+    ref = _associate_py(P2, N2, R, t, 1e9, K, w, h, tvalid, at, -2.0)
+    got = _associate_native(P2, N2, R, t, 1e9, K, w, h, tvalid, rays=rays, maps=maps, dense_n=None, normal_cos=-2.0)
+    assert len(ref[0]) > 100
+    for a, b in zip(ref, got):
+        _same(a, b)
+
+
+def test_associate_nothing_found() -> None:
+    K, w, h, rays, maps, tvalid, P, N = _model(1)
+    tvalid[:] = False
+    at = lambda pix: (rays[pix] * maps[pix][:, :1].astype(np.float64), maps[pix][:, 1:4].astype(np.float64))  # noqa: E731
+    ref = _associate_py(P, N, np.eye(3), np.zeros(3), 5.0, K, w, h, tvalid, at, 0.8)
+    got = _associate_native(P, N, np.eye(3), np.zeros(3), 5.0, K, w, h, tvalid, rays=rays, maps=maps, dense_n=None,
+                            normal_cos=0.8)
+    assert len(ref[0]) == 0
+    for a, b in zip(ref, got):
+        _same(a, b)
+
+
+@pytest.mark.skipif(not (CAP / "icp_90.npz").exists(), reason="no captured inputs")
+@pytest.mark.parametrize("name", ["icp_30", "icp_90", "icp_150"])
+def test_associate_real(name: str) -> None:
+    z = np.load(CAP / f"{name}.npz")
+    K, (w, h), tvalid = z["K"], tuple(int(x) for x in z["size"]), z["valid"]
+    cos = float(z["normal_cos"])
+    rng = np.random.default_rng(3)
+    if "maps" in z:
+        maps, rays = z["maps"], z["rays"]
+        at = lambda pix: (rays[pix] * maps[pix][:, :1].astype(np.float64), maps[pix][:, 1:4].astype(np.float64))  # noqa: E731
+        args = dict(rays=rays, maps=maps, dense_n=None)
+    else:
+        Vd, Nd = z["dense_v"], z["dense_n"]
+        at = lambda pix: (Vd[pix], Nd[pix])  # noqa: E731
+        args = dict(rays=Vd, maps=None, dense_n=Nd)
+    n_in = 0
+    for P, N, dmax in ((z["P"], z["N"], float(z["dmax"][-1])), (z["P0"], z["N0"], float(z["dmax"][0]) * 1.5)):
+        for deg, shift in ((0.0, 0.0), (0.5, 1.0), (2.0, 6.0)):
+            R, t = _rot(rng, deg), rng.normal(0, shift, 3)
+            ref = _associate_py(P, N, R, t, dmax, K, w, h, tvalid, at, cos)
+            got = _associate_native(P, N, R, t, dmax, K, w, h, tvalid, normal_cos=cos, **args)
+            n_in += len(ref[0])
+            for a, b in zip(ref, got):
+                _same(a, b)
+    assert n_in > 1000
+
+
+def _rows_py(Q, Vt, Nt, huber):
+    r = np.einsum("ij,ij->i", Q - Vt, Nt)
+    ar = np.abs(r)
+    wgt = np.where(ar <= huber, 1.0, huber / np.maximum(ar, 1e-12))
+    J = np.empty((len(r), 6))
+    J[:, :3] = np.cross(Q, Nt)
+    J[:, 3:] = Nt
+    Jw = J * wgt[:, None]
+    return r, J, Jw
+
+
+@pytest.mark.parametrize("n", [0, 1, 2, 7, 1000, 60001])
+@pytest.mark.parametrize("huber", [0.5, 3.0, 1e9])
+def test_icp_rows_synthetic(n: int, huber: float) -> None:
+    rng = np.random.default_rng(n)
+    Q = rng.normal(0, 200, (n, 3))
+    Vt = Q + rng.normal(0, 2.0, (n, 3))
+    Nt = rng.normal(size=(n, 3))
+    Nt /= np.linalg.norm(Nt, axis=1)[:, None] if n else 1
+    if n > 3:
+        Vt[0, 0] = np.nan  # a non-finite residual takes the same branch
+        Q[1, 1] = np.inf
+    for a, b in zip(_rows_py(Q, Vt, Nt, huber), native.icp_rows(Q, Vt, Nt, huber)):
+        _same(a, b)
+
+
+@pytest.mark.skipif(not (CAP / "icp_90.npz").exists(), reason="no captured inputs")
+@pytest.mark.parametrize("name", ["icp_30", "icp_90", "icp_150"])
+def test_icp_rows_real(name: str) -> None:
+    z = np.load(CAP / f"{name}.npz")
+    K, (w, h), tvalid = z["K"], tuple(int(x) for x in z["size"]), z["valid"]
+    if "maps" not in z:
+        pytest.skip("a dense view")
+    maps, rays = z["maps"], z["rays"]
+    at = lambda pix: (rays[pix] * maps[pix][:, :1].astype(np.float64), maps[pix][:, 1:4].astype(np.float64))  # noqa: E731
+    Q, Vt, Nt = _associate_py(z["P"], z["N"], np.eye(3), np.zeros(3), float(z["dmax"][-1]), K, w, h, tvalid, at,
+                              float(z["normal_cos"]))
+    assert len(Q) > 500
+    for huber in (float(z["huber"]), max(float(z["huber"]), float(z["huber_frac"]) * float(z["dmax"][0]))):
+        for a, b in zip(_rows_py(Q, Vt, Nt, huber), native.icp_rows(Q, Vt, Nt, huber)):
+            _same(a, b)
+
+
+# ------------------------------------------------------------------------------------------------ the kernels' order
+@pytest.mark.parametrize("n", [1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 100, 4097])
+def test_einsum_and_norm_order(n: int) -> None:
+    """The orders ``track.rs`` rebuilds: this test says where a NumPy build or CPU would not match them."""
+    rng = np.random.default_rng(n)
+    a, b = rng.normal(size=(n, 3)) * 1e3, rng.normal(size=(n, 3))
+    got = np.einsum("ij,ij->i", a, b)
+    p = a * b
+    assert np.array_equal(got, (p[:, 0] + p[:, 2]) + p[:, 1])
+    assert np.array_equal(np.linalg.norm(a, axis=-1), np.sqrt((a[:, 0] ** 2 + a[:, 1] ** 2) + a[:, 2] ** 2))
