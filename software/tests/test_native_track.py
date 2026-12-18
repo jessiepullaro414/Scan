@@ -432,3 +432,37 @@ def test_method_icp(monkeypatch: pytest.MonkeyPatch, seed: int, dense: bool) -> 
             else:
                 assert repr(x) == repr(y), f
 
+
+
+# ------------------------------------------------------------------------------------------------ the mask kernels' blocks
+@pytest.mark.parametrize("pos", [0, 4094, 4095, 4096, 4097, 8191, 8192, 12287, 12288 + 5])
+def test_masks_one_pixel_at_block_edges(monkeypatch: pytest.MonkeyPatch, pos: int) -> None:
+    """The masks test blocks of 4096 pixels without early exits: one pixel anywhere (also the last of a short block)
+    is found, and nothing else changes."""
+    n = 12288 + 6  # the last block is 6 pixels
+    for bad_value in (np.nan, np.inf, -np.inf, 1e9, -1.0):
+        d = np.full(n, 300.0, np.float32)
+        d[pos] = bad_value
+        d2 = d.reshape(2, -1)
+        st = _tracker_stub(*d2.shape, 50.0, 1200.0)
+        _same(MarkerlessTracker._clean_depth(st, d2), _clean_native(st, d2))
+        assert MarkerlessTracker._clean_depth(st, d2)[pos // d2.shape[1], pos % d2.shape[1]] == 0.0
+        f = np.full(n, 300.0, np.float32)
+        r = np.full(n, 250.0, np.float32)
+        f[pos] = 0.0
+        r[pos] = bad_value
+        ref, got = _with_raw_both(monkeypatch, f.reshape(2, -1), r.reshape(2, -1))
+        _same(ref, got)
+    f = np.full(n, 300.0, np.float32)
+    f[pos] = -0.0
+    r = np.zeros(n, np.float32)
+    r[pos] = 7.0
+    ref, got = _with_raw_both(monkeypatch, f.reshape(2, -1), r.reshape(2, -1))
+    assert got.reshape(-1)[pos] == 7.0
+    _same(ref, got)
+
+
+@pytest.mark.parametrize("n", [65537, 1_000_003])
+def test_einsum_and_norm_order_large(n: int) -> None:
+    """``test_einsum_and_norm_order`` again on the sizes of a whole map, where NumPy's loops run in long blocks."""
+    test_einsum_and_norm_order(n)
