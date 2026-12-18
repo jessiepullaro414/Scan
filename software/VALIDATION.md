@@ -11322,8 +11322,23 @@ size). The check as it is now, run alone on every recorded frame (processor), sw
 of 5869 frames of 161108 (33 %), 1160 of 8025 of 160833 (14 %) and 3044 of 10815 of scan 10 (28 %), and for none of
 the 5452 frames of the 36 scorecard recordings (largest near share 0.057). The tracks above searched 1432 of 2935
 (49 %), 594 of 4013 (15 %) and 1837 of 5408 (34 %) closer. The two counts are not measured the same way (every frame
-against every second one, the check alone against the check inside the tracker), and the three tracks have not been
-repeated with the check as it is now: that run is still to come.
+against every second one, the check alone against the check inside the tracker).
+
+**Repeated with the final build** (2026-12-18; the check as it is now, with the motion sensor's judge of a re-lock in
+the same build; Make mesh, NVIDIA laptop, stored calibration):
+
+| Scan | Followed, search off -> auto | Frames searched closer |
+|---|---|---|
+| 161108 (piston) | 91.6 -> 95.3 % | 958 of 2935 |
+| 160833 | 98.6 -> 98.7 % | 587 of 4013 |
+| 2026-12-15, scan 10 | 92.9 -> 98.1 % | 1525 of 5408 |
+
+(On 161108 "off" is higher than the 81.8 % above because the judge is in this build: see "The motion sensor judges a
+re-lock".) The paths lie within 0.7 mm (median per 5 s) of the earlier build's on 161108 up to 85 s, with single
+frames up to 35 mm apart at 60 s and 140 mm at 80 s, and within 0.2 mm on the two other scans. The depth confirms
+them as before: scan 10 from 145 to 190 s fits 0.71 to 0.85 with the search and 0.11 to 0.49 without (89 to 94 mm
+aside); 161108 at 60 s 0.53 with, 0.34 with neither the search nor the judge. After 85 s the two builds' paths of
+161108 lie up to 175 mm apart and the depth confirms neither (0.31 to 0.50): that part of the scan is still wrong.
 
 ## The motion sensor judges a re-lock (FEATURE_PLAN X4w, 2026-12-17)
 
@@ -11358,8 +11373,13 @@ that always agrees fails 18 tests, a flipped gravity sign 19. `tests/test_track_
 **Limits.** A slow slide, or one at constant speed, leaves no trace in the accelerometer and passes. The lever arm
 from the motion sensor to the camera is a default measured on the owner's housing from two scans; the calibration
 does not hold it yet. The judge needs the motion sensor
-calibrated and its samples in the recording. Still to come: the three real tracks with the final version (the depth
-search's last check and this in one build).
+calibrated and its samples in the recording.
+
+**With the final build** (2026-12-18; Make mesh, NVIDIA laptop, stored calibration, the closer depth search switched
+off to see the judge alone): on 161108 it follows 91.6 % of the frames, to 98.75 s, where the build before followed
+81.8 % and stopped at 82.9 s. It refuses 31 re-locks, and the 250 mm slide at 60 s becomes a one-second loss (61.25
+to 62.25 s); the depth fits that stretch 0.56, against 0.34 to 0.43 for the old path. With the closer search on it
+refuses 22. On scan 10 and 160833 it changes nothing in Make mesh: the paths are identical with and without it.
 
 ## The depth pictures check Straighten (FEATURE_PLAN X4x, 2026-12-17)
 
