@@ -414,6 +414,10 @@ class DepthEstimator:
         # set by the processing pipeline where the CPU path would have it on: ohs.app.pipeline, "The CPU path's
         # defaults")
         self.flip_on_fallback = False
+        # False: a failure of the GPU matcher raises (RuntimeError) instead of going on on the CPU, and the estimator is
+        # not used again (set by the processing pipeline for its near search, ohs.app.pipeline "Near depth": on the GPU
+        # path a frame then keeps the ordinary depth rather than paying the processor's wide search)
+        self.cpu_fallback = True
         # the matcher ("gpu" | "cpu") whose sigma model made the sigma compute_with_sigma last returned (SIGMA_MODELS)
         self.sigma_profile: str | None = None
         self._gpu = None
@@ -457,6 +461,8 @@ class DepthEstimator:
         return m, f"GPU: {m.device_name}"
 
     def _gpu_failed(self, exc: BaseException, quiet: bool = False) -> None:
+        if not self.cpu_fallback and not quiet:
+            raise RuntimeError(f"the GPU matcher failed on {self.device} ({exc})") from exc
         (log.debug if quiet else log.warning)("depth: the GPU matcher failed on %s (%s); continuing on the CPU",
                                               self.device, exc)
         device = self.device

@@ -87,7 +87,7 @@ import numpy as np
 from ohs.server.imaging import PreviewPublisher, ViewTools, encode_jpeg, left_view
 from ohs.server.mesh_worker import copyable
 from ohs.server.meshing import CoverageGrid, decimate, dilate_on_mesh, quality_colors
-from ohs.server.near import LiveDistance
+from ohs.server.near import LiveDistance, scan_near_end_mm
 from ohs.server.protocol import ApiError, ghost_message, mesh_message, pose_message
 from ohs.server.util import LatestWorker, RateMeter, join_thread, safe_call
 
@@ -398,6 +398,10 @@ class ScanSession:
         # the gauge's number, with "too close" when the part is nearer than the live depth can measure
         # (ohs.server.near; processing thread only)
         self._distance = LiveDistance(*self.depth_range)
+        try:  # where "Too close" starts: the scan's near end (the pipeline says it once made: _run, _after)
+            self._distance.set_near_end(scan_near_end_mm(calib, cfg, mode))
+        except Exception:  # noqa: BLE001 - a calibration without the rectified geometry: the live depth's own limit
+            log.debug("the scan's near end could not be told before its pipeline", exc_info=True)
         self._errors = 0
         self._gpu_fallback: dict[str, str] | None = None  # stage -> reason, once a GPU stage failed in this scan
         self.disabled = False
@@ -413,6 +417,7 @@ class ScanSession:
         self.n_lost = 0
         self.proc_rate = RateMeter()
         self._stats: dict = {"tracking": _idle_tracking("Starting the live processing..."), "distance_mm": None,
+                             "too_close_mm": self._distance.too_close_mm,
                              "laser_points": 0, "laser_points_frame": 0, "model": {"vertices": 0, "triangles": 0},
                              "latency_ms": None}
 
@@ -778,6 +783,8 @@ class ScanSession:
             self._start_error = e
             self._ready.set()
             return
+        # the gauge only advises: never at the cost of the live view
+        safe_call("setting the distance gauge's near end", lambda: self._distance.set_near_end(pipe.near_end_mm))
         self._mesh_copyable = copyable(getattr(pipe, "markerless", None))
         self._ready.set()
         try:
@@ -960,7 +967,7 @@ class ScanSession:
         self._last_left = (v.left, v.lines)
         geom = getattr(tools, "geometry", lambda: None)()
         dist = self._distance(v.depth, v.left, getattr(v, "right", None), *(geom or (None, None)))
-        self._stats = {**self._stats, "distance_mm": dist,
+        self._stats = {**self._stats, "distance_mm": dist, "too_close_mm": self._distance.too_close_mm,
                        "latency_ms": round(1e3 * (time.perf_counter() - t_recv), 1)}
         if self._previews.due() and self._preview_worker is not None:
             self._preview_worker.submit((v.left, v.lines, v.depth))
@@ -1010,10 +1017,14 @@ class ScanSession:
             self._prev_step = self._motion = None  # the next tracked frame's step is no motion of the hand
         trk = self._weak_hint.apply(tracking_state(track, self.mode))
         latency = round(1e3 * (time.perf_counter() - t_recv), 1)
+        end = getattr(pipe, "near_end_mm", None)  # the near search's matcher may have failed since: then 150 again
+        if isinstance(end, (int, float)):
+            self._distance.set_near_end(float(end))
         stats = {
             "tracking": trk,
             "distance_mm": self._distance(res.depth, getattr(res, "left_r", None), getattr(res, "right_r", None),
                                           getattr(pipe, "K", None), getattr(pipe, "baseline", None)),
+            "too_close_mm": self._distance.too_close_mm,
             "laser_points": int(self._laser_total),
             "laser_points_frame": n_laser if lasers or not ok else self._laser_frame,
             "model": dict(self._model_counts),  # the last snapshot shown (set where it was made: here or the mesh thread)
@@ -1247,6 +1258,8 @@ class ScanSession:
             if e.depth is not None:
                 self._kf_bytes -= e.depth.nbytes
         self._ring = keep
+        if hasattr(pipe, "forget_near"):  # the near switch's memory (ohs.app.pipeline "Near depth"): as at a cut
+            pipe.forget_near()
         n_rebuilt = self._rebuild(pipe, keep)
         kfs = [e for e in keep if e.depth is not None]
         self._last_kf = (kfs[-1].t, kfs[-1].T.copy()) if kfs else None

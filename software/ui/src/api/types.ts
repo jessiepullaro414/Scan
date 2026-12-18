@@ -305,6 +305,9 @@ export type StatusMsg = {
   session: SessionState;
   tracking: Tracking;
   distance_mm: number | null;
+  /** Where the gauge's "Too close" starts (mm): the near end the scan's depth reaches plus 10 mm (about 114 in a
+   * markerless scan, 160 otherwise; a few mm further while under it). Missing from an older server: 150. */
+  too_close_mm?: number | null;
   fps: { camera: number; pipeline: number };
   laser_points: number;
   model: { vertices: number; triangles: number };

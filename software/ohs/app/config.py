@@ -727,7 +727,12 @@ _KEY_DOCS = {
         "live 640x400 resolution under full-brightness dots; offline full-resolution processing copes."
     ),
     "live.scale": "Processing resolution relative to the camera (0.5 = 640x400 for 1280x800 sensors).",
-    "live.depth_min_mm": "Stereo depth range (mm); the sweet spot is 200-350 mm.",
+    "live.depth_min_mm": (
+        "Stereo depth range (mm); the sweet spot is 200-350 mm. At the default 150 a markerless scan searches\n"
+        "closer on the frames that need it, down to about 104 mm (2 f B / W), and the gauge says \"Too close\"\n"
+        "under that plus 10 mm. Any other value is a limit of your own: no closer search, \"Too close\" under it\n"
+        "plus 10 mm."
+    ),
     "live.voxel_mm": (
         "Voxel size of the live model (mm). Leave it out (\"auto\") for the pipeline default for the\n"
         "processed resolution: 2 mm at 640x400, coarser for smaller (e.g. simulated) images."

@@ -235,3 +235,100 @@ def test_the_small_check_is_cheap():
         chk.measure(left, right)
         t.append(time.perf_counter() - t0)
     assert np.median(t) < 0.015, f"{1e3 * np.median(t):.1f} ms"
+
+
+# ------------------------------------------------------------------ where "Too close" starts: the scan's near end + 10 mm
+def _render_at(surfaces, s: float) -> tuple:
+    """``render`` at ``s`` times the live size (1.0: 640 x 400, 2.0: the camera's 1280 x 800)."""
+    global W, H, F, CX, CY, K
+    keep = (W, H, F, CX, CY, K)
+    try:
+        W, H, F = int(640 * s), int(400 * s), 553.0 * s
+        CX, CY = (W - 1) / 2.0, (H - 1) / 2.0
+        K = np.array([[F, 0.0, CX], [0.0, F, CY], [0.0, 0.0, 1.0]])
+        left, right, true_d = render(surfaces)
+        return left, right, true_d, K
+    finally:
+        W, H, F, CX, CY, K = keep
+
+
+def _zone(d, line) -> str:
+    """The UI's rule (ui/src/lib/tracking.ts distanceZone) for the server's distance and its line."""
+    if d is None:
+        return "none"
+    return "too-close" if d < line else "close" if d < 200.0 else "good"
+
+
+def test_the_line_is_the_near_end_the_scan_reaches_plus_10_mm():
+    from ohs.app.config import Config
+    from ohs.app.live import PipelineProcessor
+    from ohs.app.pipeline import FramePipeline
+    from ohs.server.near import LiveDistance, scan_near_end_mm, too_close_line
+    from ohs.sim.nominal import nominal_calibration
+
+    calib, cfg = nominal_calibration(fx=1105.93, baseline=59.94), Config()
+    for mode, near in (("markerless", True), ("markers", False)):
+        with FramePipeline(calib, PipelineProcessor(calib, cfg, mode, use_imu=False, use_lasers=False).params()) as pipe:
+            end = pipe.near_end_mm
+            assert (pipe.near is not None) == near
+            assert end == pytest.approx(pipe.near.z_min if near else 150.0)
+            assert pipe.near_report()["near_limit_mm"] == pytest.approx(end, abs=0.01)
+            assert scan_near_end_mm(calib, cfg, mode) == pytest.approx(end, abs=0.5)  # before recording: the same
+            if near:
+                pipe._no_wide("failed (test)")  # its matcher could not be had: the depth's own limit again
+            assert pipe.near_end_mm == 150.0 and pipe.near_report()["near_limit_mm"] == 150.0
+    assert too_close_line(103.6) == pytest.approx(113.6)
+    ld = LiveDistance(150.0, 450.0)
+    ld.set_near_end(103.6)
+    assert ld.too_close_mm == pytest.approx(113.6)
+    cfg.live.depth_min_mm = 200.0  # a near limit a person set: no closer search, "Too close" under 210 mm
+    assert too_close_line(scan_near_end_mm(calib, cfg)) == 210.0
+
+
+def test_the_status_sends_the_line_with_the_distance(tmp_path):
+    from ohs.server.near import too_close_line
+    from ohs.vision.near_depth import near_limit_mm
+
+    s = _session(tmp_path)
+    st = s.calib.stereo
+    want = too_close_line(near_limit_mm(float(st.P1[0, 0]), float(np.linalg.norm(st.T)), int(st.image_size[0])))
+    assert s._stats["too_close_mm"] == pytest.approx(want, abs=0.5)  # before the first frame: the scan's own
+    left, right, true_d = render([card(220.0), wall(300.0)])
+    pipe = SimpleNamespace(K=K, baseline=B, gpu_fallbacks={}, near_end_mm=150.0)  # e.g. its matcher failed
+    res = SimpleNamespace(track=TrackResult(np.eye(4), True, {}), depth=live_depth(true_d), t=0.0, laser_points={},
+                          timings_ms={"total": 1.0}, left_r=left, right_r=right, lines=None)
+    s._after(pipe, res, 0.0)
+    assert s._stats["too_close_mm"] == 160.0
+
+
+@pytest.mark.parametrize("size", [1.0, 2.0])
+def test_the_gauge_tells_105_from_125_mm_at_the_line_of_a_scan_that_reaches_104_mm(size):
+    """The small check searches from 80 mm: with the line at 113.6 mm a card at 105 mm is "Too close" and one at 125 mm
+    is "Move back a little" (it is measured there), at the live size and at the camera's."""
+    from ohs.server.near import LiveDistance
+
+    clock = iter(np.arange(0.0, 100.0, 1.0))
+    for z, zone in ((105.0, "too-close"), (125.0, "close")):
+        left, right, true_d, k = _render_at([card(z, half_w=40.0), wall(260.0)], size)
+        ld = LiveDistance(150.0, 450.0, clock=lambda: next(clock))
+        ld.set_near_end(103.6)
+        d = ld(live_depth(true_d), left, right, k, B)
+        assert d == pytest.approx(z, abs=max(4.0, 0.04 * z)), (z, d)
+        assert _zone(d, ld.too_close_mm) == zone, (z, d, ld.too_close_mm)
+
+
+def test_no_flicker_at_the_line():
+    """A part held at the line (113 to 115 mm, the reading jittering): once "Too close" it stays so until the distance
+    is GAUGE_HOLD_MM past the line; moving back past that it leaves once."""
+    from ohs.server.near import GAUGE_HOLD_MM, LiveDistance
+
+    ld = LiveDistance(150.0, 450.0)
+    ld.set_near_end(103.6)
+    seen = []
+    for d in [118.0, 116.0, 113.0, 114.5, 113.4, 115.0, 114.0, 116.0, 115.2, 117.5, 118.0, 116.0, 115.0]:
+        got = ld(np.full((40, 60), d, np.float32))
+        seen.append(_zone(got, ld.too_close_mm))
+    changes = sum(a != b for a, b in zip(seen, seen[1:]))
+    assert changes == 2 and seen[2] == "too-close" and seen[-1] == "close", seen
+    assert seen.index("close", 2) == 9  # 117.5 mm: past 113.6 + GAUGE_HOLD_MM
+    assert 113.6 + GAUGE_HOLD_MM < 117.5

@@ -21,9 +21,20 @@ was too close (no flicker; gone again about half a second after moving back). A 
 shiny, empty) has no near pixels: never "too close", the gauge says "No surface" as before. A finger or a cable at the
 edge is outside the middle box or too small a share of it.
 
-While too close the reported ``distance_mm`` is the median of the near pixels (under the near limit, so every client's
-zones say "Too close", never "Good distance"). Nothing else changes: not the depth, the tracking, the fusion, the
-recording or the mesh; this is only what the person is told.
+While too close the reported ``distance_mm`` is the median of the near pixels (under the near limit, so no client's
+zones say "Good distance"). Nothing else changes: not the depth, the tracking, the fusion, the recording or the mesh;
+this is only what the person is told.
+
+**Where "Too close" starts** (``too_close_mm``, sent beside ``distance_mm``): :data:`GAUGE_MARGIN_MM` past the nearest
+depth the scan's frames really reach (:func:`too_close_line`). In a scan that is the pipeline's
+``FramePipeline.near_end_mm``: about 104 mm when the closer search ("Near depth", ``ohs.app.pipeline``) can run, so
+"Too close" under about 114 mm; else the depth's own near limit (150 mm: near search off, marker mode, a person's own
+limit, or its matcher could not be had), so under 160 mm. Before recording the closer search is not running; the
+gauge then says what the scan about to start will reach (:func:`scan_near_end_mm`, the default markerless scan), so the
+words do not change when the recording starts. Between that end and the line the part is measured but the gauge
+already warns, on purpose. Once under the line the line sent is :data:`GAUGE_HOLD_MM` further out until the distance
+passes it: a hand that hovers at the line does not make the words flicker. The small check above still counts
+pixels nearer than the live depth's own limit (150 mm), so its number is right between the two.
 """
 from __future__ import annotations
 
@@ -36,7 +47,8 @@ import cv2
 import numpy as np
 
 __all__ = ["LiveDistance", "NearCheck", "NearGauge", "NearReading", "NEAR_HZ", "ENTER_SHARE", "LEAVE_SHARE",
-           "NEAR_OF_MEASURED", "HOLD_S", "NEAR_FLOOR_MM"]
+           "NEAR_OF_MEASURED", "HOLD_S", "NEAR_FLOOR_MM", "GAUGE_MARGIN_MM", "GAUGE_HOLD_MM", "too_close_line",
+           "scan_near_end_mm"]
 
 log = logging.getLogger(__name__)
 
@@ -49,6 +61,29 @@ NEAR_OF_MEASURED = 0.25  # the near pixels' share of everything the small match 
 HOLD_S = 0.6  # s that "too close" stays after the last reading that was too close
 FRAC = 0.4  # the middle box (as central_distance)
 MIN_TEXTURE = 2.0  # DN: local spread (5 x 5 of the small picture) a pixel needs to count as measured
+GAUGE_MARGIN_MM = 10.0  # "Too close" under the nearest depth the scan reaches plus this
+GAUGE_HOLD_MM = 3.0  # once under the line, the line sent is this much further out until the distance passes it
+
+
+def too_close_line(near_end_mm: float) -> float:
+    """Where the gauge's "Too close" starts for a scan whose depth reaches ``near_end_mm`` (module docstring)."""
+    return float(near_end_mm) + GAUGE_MARGIN_MM
+
+
+def scan_near_end_mm(calib, cfg, mode: str = "markerless") -> float:
+    """The nearest depth a live scan in ``mode`` with this calibration and configuration will reach: what
+    ``FramePipeline.near_end_mm`` will say, without making the pipeline (for the gauge before recording)."""
+    from ohs.app.live import PipelineProcessor
+    from ohs.app.pipeline import near_search_wanted
+    from ohs.vision.near_depth import near_limit_mm
+
+    p = PipelineProcessor(calib, cfg, mode=mode, use_imu=False, use_lasers=False).params()
+    lo = float(p.depth.min_depth_mm)
+    if not near_search_wanted(p, lo):
+        return lo
+    st = calib.stereo
+    z = near_limit_mm(float(np.asarray(st.P1)[0, 0]), float(np.linalg.norm(np.asarray(st.T))), int(st.image_size[0]))
+    return z if z < lo else lo
 
 
 @dataclass(frozen=True)
@@ -184,6 +219,17 @@ class LiveDistance:
         self.near_mm, self.far_mm = float(near_mm), float(far_mm)
         self.gauge = NearGauge(None, hz, clock)
         self._geom: tuple | None = None
+        self._line = too_close_line(near_mm)  # until told the scan's near end (set_near_end)
+        self._under = False  # the last distance was under the line (the line sent is then GAUGE_HOLD_MM further)
+
+    def set_near_end(self, near_end_mm: float) -> None:
+        """The nearest depth the scan's frames reach (``FramePipeline.near_end_mm``, :func:`scan_near_end_mm`)."""
+        self._line = too_close_line(near_end_mm)
+
+    @property
+    def too_close_mm(self) -> float:
+        """Where "Too close" starts now (the status's ``too_close_mm``; module docstring)."""
+        return round(self._line + (GAUGE_HOLD_MM if self._under else 0.0), 1)
 
     def __call__(self, depth: np.ndarray | None, left_r: np.ndarray | None = None, right_r: np.ndarray | None = None,
                  K: np.ndarray | None = None, baseline: float | None = None) -> float | None:
@@ -201,4 +247,6 @@ class LiveDistance:
             log.exception("the too-close check failed: the distance gauge goes on without it")
             self._geom, self.gauge.check = "off", None
             self.gauge.reset()
-        return self.gauge.distance(central)
+        d = self.gauge.distance(central)
+        self._under = d is not None and d < self.too_close_mm
+        return d

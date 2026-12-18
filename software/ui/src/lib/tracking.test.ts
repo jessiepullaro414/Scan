@@ -1,6 +1,6 @@
 /**
  * Checks for the distance gauge's zones and the tracking words when the part is too close (`npm test`). The server
- * sends a distance under DIST_MIN while the part is nearer than the live depth can measure (ohs/server/near.py).
+ * sends a distance under its too_close_mm (DIST_MIN when it sends none) while the part is too near (ohs/server/near.py).
  * Plain TypeScript that Node runs as it is (type stripping), no test framework: a failed check throws.
  */
 import { DIST_MIN, TOO_CLOSE, ZONE_TEXT, describeTracking, distanceZone } from "./tracking.ts";
@@ -17,6 +17,15 @@ check(distanceZone(DIST_MIN - 1) === "too-close", "just under the limit is too c
 check(distanceZone(260) === "good", "260 mm is good");
 check(distanceZone(null) === "none" && ZONE_TEXT.none === "No surface", "no number: No surface");
 check(ZONE_TEXT["too-close"] === "Too close" && /back/i.test(TOO_CLOSE.hint ?? ""), "the gauge says Too close (two short lines), the badge says to move back");
+
+// the server's line (status too_close_mm): the near end the scan's depth reaches plus 10 mm (about 114 in a markerless
+// scan): a part at 120 mm is measured, the gauge says move back a little; at 110 mm Too close; without the field: 150
+check(distanceZone(110, 113.6) === "too-close", "110 mm under a 113.6 mm line is too close");
+check(distanceZone(120, 113.6) === "close" && ZONE_TEXT.close === "Move back a little", "120 mm over the line: move back a little");
+check(distanceZone(155, 160) === "too-close", "a scan without the closer search: under 160 mm too close");
+check(distanceZone(120, null) === "too-close" && distanceZone(120, undefined) === "too-close", "no line sent: 150 as before");
+check(describeTracking("lost", "few_inliers", 120, 113.6).text === "Too little shape to follow", "lost at 120 mm with the line at 113.6: its reason");
+check(describeTracking("lost", "few_inliers", 110, 113.6).text === "Too close", "lost at 110 mm with the line at 113.6: Too close");
 
 // the badge: lost or weak while too close says so, with the plain hint
 const lost = describeTracking("lost", "few_inliers", 118);

@@ -1386,6 +1386,7 @@ class MockBackend {
       session: this.session,
       tracking: tr,
       distance_mm: connected ? this.lastDistance : null,
+      too_close_mm: connected ? (this.session.mode === "markers" ? 160 : 113.6) : null,
       fps: connected
         ? {
             camera: (this.device.source === "camera" ? 60 : 30) - this.rand() * 0.6,

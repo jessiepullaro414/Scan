@@ -56,15 +56,20 @@ export function describeReason(reason: string | null | undefined): Reason | null
   return { text: cap(reason.replace(/_/g, " ")), hint: "" };
 }
 
-/** What the badge says when the gauge says "Too close" (the server's distance_mm under DIST_MIN, ohs/server/near.py). */
+/** What the badge says when the gauge says "Too close" (the server's distance_mm under its too_close_mm, ohs/server/near.py). */
 export const TOO_CLOSE: Reason = { text: "Too close", hint: "Move the scanner back." };
 
 /**
  * `distanceMm` (the status's distance_mm, optional): while it is too close, a weak or lost tracking is told as that,
- * since the part nearer than the depth can measure is what the tracker lost.
+ * since the part nearer than the depth can measure is what the tracker lost. `tooCloseMm`: the status's too_close_mm.
  */
-export function describeTracking(state: TrackingState, reason: string | null | undefined, distanceMm?: number | null): TrackingInfo {
-  const near = (state === "weak" || state === "lost") && distanceZone(distanceMm) === "too-close";
+export function describeTracking(
+  state: TrackingState,
+  reason: string | null | undefined,
+  distanceMm?: number | null,
+  tooCloseMm?: number | null,
+): TrackingInfo {
+  const near = (state === "weak" || state === "lost") && distanceZone(distanceMm, tooCloseMm) === "too-close";
   const r = state === "ok" || state === "idle" ? null : near ? TOO_CLOSE : describeReason(reason);
   return {
     label: LABELS[state] ?? "Tracking",
@@ -74,16 +79,22 @@ export function describeTracking(state: TrackingState, reason: string | null | u
 }
 
 // ------------------------------------------------------------------ distance zones
+/** "Too close" under this when the server does not say where (status too_close_mm missing: an older server). */
 export const DIST_MIN = 150;
+/** The gauge bar's near end: the depth reaches about 104 mm in a markerless scan (ohs/server/near.py). */
+export const BAR_MIN = 100;
 export const DIST_MAX = 450;
 export const SWEET_MIN = 200;
 export const SWEET_MAX = 350;
 
 export type DistanceZone = "none" | "too-close" | "close" | "good" | "far" | "too-far";
 
-export function distanceZone(d: number | null | undefined): DistanceZone {
+/** `tooCloseMm`: the status's too_close_mm, where "Too close" starts for this scan (the near end its depth reaches
+ * plus 10 mm; DIST_MIN when missing). "Move back a little" from there to SWEET_MIN. */
+export function distanceZone(d: number | null | undefined, tooCloseMm?: number | null): DistanceZone {
   if (d === null || d === undefined || !Number.isFinite(d) || d <= 0) return "none";
-  if (d < DIST_MIN) return "too-close";
+  const line = typeof tooCloseMm === "number" && Number.isFinite(tooCloseMm) && tooCloseMm > 0 ? tooCloseMm : DIST_MIN;
+  if (d < line) return "too-close";
   if (d < SWEET_MIN) return "close";
   if (d <= SWEET_MAX) return "good";
   if (d <= DIST_MAX) return "far";
