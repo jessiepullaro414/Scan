@@ -12,6 +12,7 @@
  */
 import type {
   CalibAdvice,
+  CalibCheck,
   CalibCoverage,
   CalibDiversity,
   CalibGrade,
@@ -115,6 +116,9 @@ type Spot = { u: number; v: number; dist: number; yaw: number; pitch: number; ro
 type TiltBin = "flat" | "tilt_left" | "tilt_right" | "tilt_up" | "tilt_down";
 type DistBin = "near" | "mid" | "far";
 const TILT_DIRS = ["left", "right", "up", "down"] as const;
+
+/** How long the mock's live camera fit takes after a capture or delete (the server: 0.1 to 0.4 s, more on a slow PC). */
+const FIT_MS = 1200;
 
 type ViewRec = {
   view: CalibView;
@@ -221,6 +225,10 @@ export class MockCalib {
   private setup: MockSetup;
   session: CalibSession = idleSession("device");
   private recs: ViewRec[] = [];
+  // the camera step's live fit, as the server: rows are estimates ("pending") until the fit of exactly these views,
+  // which takes a moment after each capture or delete (FIT_MS here)
+  private fitKey = "";
+  private fitSince = 0;
   private nextIndex = 0;
   private frame: Frame | null = null;
   private prevPos: Float32Array | null = null;
@@ -1019,7 +1027,35 @@ export class MockCalib {
       views: this.recs.length,
       target_views: TARGET[kind],
       imu: imu ? this.imuLive() : null,
+      // the mock's readiness is false for a view too close to a captured one already
+      new: !imu && rd.ready ? true : null,
+      ...(kind === "stereo" ? { checklist: this.stereoChecklist(), cut_off: null } : {}),
     };
+  }
+
+  /** The camera step's live checklist (the server's calib_results.stereo_checks rows), made up from the views. */
+  private stereoChecklist(): CalibCheck[] {
+    const n = this.recs.length;
+    const cov = this.coverage();
+    const div = this.diversity();
+    const tilted = TILT_DIRS.some((d) => div[`tilt_${d}` as const] > 0);
+    const fit = n >= 4 ? r2(0.15 + 0.9 / n + Math.max(0, 60 - Math.min(cov.left_pct, cov.right_pct ?? 0)) / 220) : null;
+    const key = this.recs.map((r) => r.view.index).join(",");
+    if (key !== this.fitKey) {
+      this.fitKey = key;
+      this.fitSince = performance.now();
+    }
+    const pending = n < 4 || performance.now() - this.fitSince < FIT_MS;
+    const row = (key: CalibCheck["key"], label: string, value: string, ok: boolean | null, help: string): CalibCheck => ({ key, label, value, ok, help, pending });
+    return [
+      row("fit", "How well the corners fit", fit === null ? "after 4 views" : `${fit.toFixed(2)} px (want < 0.5 px)`, fit === null ? null : fit < 0.5, "How far the detected corners are from where the calibration puts them. Lower is better."),
+      row("coverage_left", "Coverage, left camera", n ? `${cov.left_pct} % of the image (want > 60 %)` : "no view yet", n ? cov.left_pct > 60 : null, "How much of the picture the board corners reached."),
+      row("coverage_right", "Coverage, right camera", n ? `${cov.right_pct ?? 0} % of the image (want > 60 %)` : "no view yet", n ? (cov.right_pct ?? 0) > 60 : null, "The same for the right camera."),
+      row("views", "Views used", `${n} of ${n} (aim for 15–25)`, n >= 12, "Views where both cameras saw enough of the board."),
+      row("tilt", "Largest tilt", n ? (tilted ? "30° (want 20–45°)" : "12° (want 20–45°)") : "no view yet", n ? tilted : null, "Tilted views fix the focal length; flat views alone cannot."),
+      row("height", "Left/right height mismatch", fit === null ? "after 4 views" : `${r2(fit * 0.42).toFixed(2)} px (want < 0.3 px)`, fit === null ? null : fit * 0.42 < 0.3, "The same point must sit at the same height in the left and the right picture."),
+      row("scale", "Scale error", fit === null ? "after 4 views" : "+0.05 % (want within ±0.5 %)", fit === null ? null : true, "The board size measured by the cameras against its printed size."),
+    ];
   }
 
   private liveLines(lines: Record<string, LineInfo>): CalibLines {

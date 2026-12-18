@@ -653,7 +653,15 @@ export type CalibHint = {
   region: [number, number, number, number] | null; // x0, y0, x1, y1 as fractions of the image
   tilt: CalibHintTilt | null;
   distance: "closer" | "farther" | null;
+  /** Camera step: the engine's camera whose picture the region is in ("left" when missing, an older server). */
+  camera?: "left" | "right" | null;
 };
+
+/** Camera step: a row of the live checklist, the same rows, labels and limits the grade judges (calib_results
+ * stereo_checks). ok: true green, false not yet, null not known yet; pending: from the last fit, a newer one is
+ * being worked out. Every row green (the scale aside when not measured) is a good grade. */
+export type CalibCheckKey = "fit" | "coverage_left" | "coverage_right" | "views" | "tilt" | "height" | "scale" | "swapped"; // swapped: only when the cameras are (always red)
+export type CalibCheck = { key: CalibCheckKey; label: string; value: string; ok: boolean | null; help: string; pending: boolean };
 
 export type CalibCoverage = {
   cols: number;
@@ -745,6 +753,13 @@ export type CalibLive = {
   target_views: [number, number];
   imu: CalibImuLive | null;
   focus?: FocusLive;
+  /** A usable frame that is a new view (false: too close to a captured one, so no ring and no "Good spot"); null when
+   * not usable or not capturing; missing from an older server. */
+  new?: boolean | null;
+  /** Camera step: the live checklist (CalibCheck). */
+  checklist?: CalibCheck[];
+  /** Camera step: the engine's camera whose picture misses part of the board seen in the other one, or null. */
+  cut_off?: "left" | "right" | null;
 };
 
 // ------------------------------------------------------------------ M2 request / reply bodies

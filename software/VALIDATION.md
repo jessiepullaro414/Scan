@@ -11477,6 +11477,46 @@ mended and guarded. `tests/test_calib_carry.py`, and the device-target test in
 against the left camera since that recording and the left lens' focus is unchanged. `ohs calibrate stereo` on the
 command line still drops the parts. Cancelling while the parts are carried cancels the camera solve too.
 
+## The camera step says while capturing what the grade will say (FEATURE_PLAN X4z, 2026-12-18)
+
+On 2026-12-17 the owner calibrated the cameras nine times in a row (0.48 to 0.79 px); none was graded good. In the
+last run the one red row was "Largest tilt = 16°": all 26 views were tilted 6 to 16°, 25 of them taken by hand, and in
+9 of the 26 the right picture had 12 or more corners fewer than the left. The capture screen had shown nothing of
+this: its coverage, hints and tilt were about the left picture, and the grade's rows appeared only after Finish.
+
+Now the capture screen has a checklist, **What a good result needs**, with the rows the grade judges and the grade's
+own limits (`calib_results.stereo_checks`, one function for both). From 4 views on the server works the calibration
+out again in a thread of its own after every view taken or deleted (the engine's own steps on the corners already
+found), and the rows show that fit.
+
+- **Every row green means good or better.** A test walks every combination of the rows' limits and compares with the
+  grade; another holds the live fit to the engine's solve on the same views. Until the fit of exactly the current
+  views is ready every row is marked pending and never counts as green; the first version showed "Everything is
+  green" on the previous fit's numbers for a moment, which an independent review caught.
+- **The right picture is guided like the left.** Coverage is counted and hinted per picture, a hint names the picture
+  that lacks the place, and a view where one picture misses part of the board says so.
+- **Tilt is asked for early and measured truthfully.** Once 4 views are in and none is tilted 20° or more, the hint
+  asks for a tilt by direction. On a first calibration the app has only a nominal lens (720 px against the real
+  1040 to 1120), which read a true 20° as 10 to 18°, 30° as 14 to 29° and 40° as 33 to 46° (simulated board): the tilt
+  now stays "after 4 views" until the first fit and is then taken with the fit's own lens.
+- **Swapped cameras** show as a red row while capturing; a row that stays red gets its own hint (for the height row
+  after the wanted views: hold still, drop the worst views or start over).
+
+**Cost.** One live fit takes 0.04 to 0.06 s at 4 to 8 views, 0.1 s at 12 to 16, 0.2 to 0.3 s at 20 to 25 and 0.38 s
+at 30 (this mini PC, 1 or 2 threads); the live picture never waits on it. Past 60 views it uses the engine's own
+choice of 60.
+
+**What the owner's pictures say** (numbers only): corner sharpness (median, left / right) was 0.49 / 0.50 in the run
+of 23:15 and 0.39 / 0.49 and 0.40 / 0.50 in the runs of 23:20 and 23:28: the left picture measured about 20 % softer
+from 23:20, the right did not change, and the edges' directions were even (1.1, at most 1.4), so there is no sign of
+motion blur. Why the left picture softened is not known. The worst run (0.72 px) was sharp: its tilt was weak and the
+engine refused the joint refinement.
+
+`tests/test_calib_guide_stereo.py` (22 tests; the guards were seen failing on the code before), `ui/src/lib/calibChecklist.test.ts`.
+Two independent reviews. A manual capture while the board moves is flagged, not refused.
+
+**Limits.** Not yet tried on the real scanner. A live check of left against right sharpness is not built.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

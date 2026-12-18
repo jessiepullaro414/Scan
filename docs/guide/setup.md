@@ -167,13 +167,15 @@ Steps 4 to 7 all work the same way.
 4. When you have enough views, press **Finish & calibrate** (or **Finish & check**). The app works out the calibration.
 5. The result shows a grade and plain advice. You save it, add views, or start over.
 
-![The Cameras step while capturing: the live picture with the board, the coverage map and the side panel](images/setup-cameras-capture.png)
+![The Cameras step while capturing: both pictures with the board, the coverage map, the blue box in one picture, and the side panel with the checklist What a good result needs](images/setup-cameras-capture.png)
 
-*Capturing views for the camera calibration with the simulator.*
+*Capturing views for the camera calibration in the demo. The checklist on the right shows what is already good.*
 
 ### The capture screen
 
-The live picture shows the corners the app finds on the board. A coloured **coverage map** shows which parts of the picture already have board corners from earlier views; you can hide it with the grid button at the top. For the camera calibration a blue box shows where to put the board next.
+The live picture shows the corners the app finds on the board. A coloured **coverage map** shows which parts of the picture already have board corners from earlier views; you can hide it with the grid button at the top.
+
+For the camera calibration both pictures count the same. A blue box shows where to put the board next. It can be in the left or the right picture: it goes where a picture lacks views most. When only one picture lacks that place, the hint names it, for example **Move the board to the top-left corner of the right picture**. When one picture shows less of the board than the other, that picture says **Part of the board is missing here**.
 
 Below the picture a line tells you what to do:
 
@@ -188,13 +190,16 @@ Below the picture a line tells you what to do:
 
 When the app knows why the board cannot be captured where it is, the line gives that reason instead, for example **Hold still**, **Too close to view 3: move or tilt the board** or **View 4 captured: move the board to a new place**. (The demo's wording differs a little, for example **Hold still: the board is moving**.)
 
+The line turns green, and the ring fills, only at a spot that would give a new view. At a spot too close to a view you have, the line says so and nothing is taken. Move or tilt the board.
+
 The side panel shows:
 
 - **Views**: how many you have against the recommended range. **Finish unlocks at** the minimum. The label changes from **Usable** to **Enough** to **Plenty**.
+- **What a good result needs** (camera calibration only): a checklist with the rows the result is graded on, and the same limits. See [The checklist of the camera step](#the-checklist-of-the-camera-step).
 - **Laser lines** (lasers and check only): for each laser line, how many points lie on the white paper and whether it is **on margin** or **missing**. Each line needs 15 or more points on the white paper around the squares.
 - **Coverage**: the share of each picture that had board corners in at least one view. Aim for more than 60 %. The lens edges distort most, so they need views too.
-- **Variety**: how many views you have per tilt (**Flat**, **Left**, **Right**, **Up**, **Down**) and per distance (**Near**, **Mid**, **Far**). A dashed amber chip is still missing.
-- **Board**: the board's distance in mm, its tilt, and how many corners both cameras see. The bar shows the distance to aim for.
+- **Variety**: how many views you have per tilt (**Flat**, **Left**, **Right**, **Up**, **Down**) and per distance (**Near**, **Mid**, **Far**). A dashed amber chip is still missing. For the camera calibration a view counts as tilted from 20°.
+- **Board**: the board's distance in mm, its tilt, and how many corners both cameras see. The bar shows the distance to aim for. For the camera calibration the tilt turns green from 20°.
 
 The controls:
 
@@ -211,6 +216,40 @@ To delete any other view, press × on it in the strip at the bottom. A speaker b
 
 If a view is refused, a note says **Not captured:** and why.
 
+### The checklist of the camera step
+
+**What a good result needs** lists the rows the camera calibration is graded on:
+
+| Row | Green when |
+|---|---|
+| **How well the corners fit** | Under 0.5 px. |
+| **Coverage, left camera** | The board corners reached more than 60 % of the left picture. |
+| **Coverage, right camera** | The same for the right picture. |
+| **Views used** | 12 or more views were usable in both pictures. |
+| **Largest tilt** | At least one view is tilted 20° or more. |
+| **Left/right height mismatch** | Under 0.3 px. |
+| **Scale error** | Within ±0.5 %. When it cannot be measured, it does not stop a good result. |
+
+From 4 views on, the app works the calibration out again after every view you take or delete. This takes under a second. Until it is done, the rows are estimates: they are dimmed and never count as green. The line under the checklist then says **Working out what the views so far give…**.
+
+When every row is green, the line says **Everything is green: the result will be good. Press Enter, or keep adding views.** This is a promise: a result with every row green is graded good or excellent. Before that, the line says **When every row is green, the result will be good.**
+
+Some rows wait:
+
+- Before 4 views, **How well the corners fit**, **Left/right height mismatch** and **Scale error** say **after 4 views**.
+- On a first camera calibration the app does not know your lenses yet. The tilt is then shown only from the first working out, at 4 views. Until then the **Largest tilt** row says **after 4 views** and the board's tilt is shown as –.
+- If the views do not give a calibration yet, the rows say **not worked out yet**. Add views at new places and tilts.
+
+If the cameras are swapped, the checklist has one more row, **Left and right cameras**, in red. The hint then says **Left and right cameras are swapped: turn on “Swap left and right” in Setup, Connect, connect again and start over**.
+
+The hint follows the checklist. Once you have 4 views and none is tilted 20° or more, the hint asks for the tilt first, for example **Tilt the top of the board away from the scanner, about 30° (4 tilted views to go, one per direction)**. While a row is red, the hint says what to do for that row. For a coverage row it names the place and the picture, for example **Move the board to the top-right corner of the left picture: its corners have not reached there yet**.
+
+The views in the strip at the bottom are checked too:
+
+- A view that fits much worse than the others is marked bad as soon as the app has worked the views out. The hint says **View 4 fits much worse than the others, perhaps blurred: remove it with its × in the row of views below**.
+- A view taken with Space while the board or the scanner moved carries the warning **The board or the scanner was moving when this view was taken, which can blur it**. The view is kept. Remove it if the checklist turns red.
+- A view where one picture shows less of the board carries **Part of the board is missing in the right picture** (or left).
+
 ## Step 4: Cameras
 
 The camera calibration (also called stereo calibration) measures the two cameras. Every other step builds on it.
@@ -219,10 +258,11 @@ You need the printed board, glued flat to glass. The lasers and dots stay off.
 
 1. Press **Start camera calibration**.
 2. Hold the board 200 to 500 mm in front of the scanner, facing it.
-3. Follow the blue box: it shows where to put the board next. Tilt it when asked.
-4. Hold still: the ring fills and the view is taken by itself (or press Space).
-5. Cover every corner and edge of the picture, tilted left, right, up and down, near and far.
-6. At 15 to 25 views, press Enter (**Finish & calibrate**).
+3. Follow the blue box in either picture: it shows where to put the board next.
+4. Tilt the board when asked, about 30°: top away, bottom away, left side farther, right side farther.
+5. Hold still: the ring fills and the view is taken by itself (or press Space).
+6. Cover every corner and edge of both pictures, near and far.
+7. When every row of **What a good result needs** is green, press Enter (**Finish & calibrate**). The result will be good. You can keep adding views first, up to 25.
 
 > **Saving a new camera calibration keeps the lasers and the motion sensor.** Both are measured from the cameras, so the app works them out again with the new cameras, from the views you recorded in the Lasers step and the recording of the Motion sensor step. This adds up to a minute to **Finish & calibrate**. The result page says for each what was done, for example "The laser calibration was carried over to the new camera calibration: it was worked out again from your laser views of 23:22 and came out usable." When a part cannot be carried over (its recording is gone or no longer gives a usable result, and the cameras changed too much to move it over), the result page says so, the step shows **To do** again, and the Scan page reminds you before you start a scan.
 
@@ -471,6 +511,12 @@ The other boxes:
 | **The motion sensor step needs the control board** | The IMU is on the control board. | Connect it, or skip this step. |
 | **The … calibration is in progress** / **Your … result isn't saved yet** | Another calibration session is open. One runs at a time. | Press **Review it** or **Continue …**, or discard it and start this one. |
 | **Not captured:** … | The view could not be used. | Follow the reason, for example move or hold the board still. |
+| **Too close to view 3: move or tilt the board** | The board is where a view already is. Nothing is taken there. | Move or tilt the board to a new spot. |
+| **Part of the board is missing here** / **Part of the board is missing in the right picture** | One picture shows less of the board than the other. | Move the board so both pictures show all of it, unless you are filling the edge of that picture. |
+| **The board or the scanner was moving when this view was taken, which can blur it** | A view taken with Space while the corners moved. | Hold still before pressing Space. Remove the view if the checklist turns red. |
+| **View 4 fits much worse than the others, perhaps blurred: remove it with its × in the row of views below** | One view does not fit the others. | Press × on that view. |
+| **Left and right cameras are swapped: turn on “Swap left and right” in Setup, Connect, connect again and start over** | The right camera's picture arrives as the left one. | Do as it says. |
+| **Left and right still do not match in height: hold the board still for each view, and if this row stays red, press Finish & calibrate and remove the worst views on the result page, or start the step over** | You have the views wanted, but the left/right height row is still red. | Do as it says. |
 | **Not yet: here's why** | The calibration could not be worked out from the views. | Follow the advice and add views. |
 | **Left and right cameras are swapped** | The right camera's picture arrives as the left one. | Turn on **Swap left and right** on the Connect step, reconnect, and start the camera calibration over. |
 | **Save a calibration below the quality bar?** | The result is graded below the bar. | Follow the advice, or **Save anyway**. |

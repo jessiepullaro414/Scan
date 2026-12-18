@@ -251,7 +251,7 @@ type CalibState = "idle" | "capturing" | "armed" | "recording" | "solving" | "re
 type CalibView = { index: number; t: number; auto: boolean; corners_left: number; corners_right: number | null;
                    distance_mm: number | null; tilt_deg: number | null;
                    lines: { vertical: number; horizontal: number } | null;     // laser points on the page margin
-                   thumb_url: string; error_px: number | null; bad: boolean;   // error and bad: after a solve
+                   thumb_url: string; error_px: number | null; bad: boolean;   // error and bad: after a solve (stereo: also live)
                    warnings: string[] };
 type CalibMetric = { label: string; value: string; ok: boolean | null; help: string };
 type CalibAdvice = { text: string;
@@ -281,7 +281,17 @@ type CalibSession = {
 type CalibHint = { text: string;                                   // "Move the board to the top-left corner"
                    region: [number, number, number, number] | null; // x0, y0, x1, y1 as fractions of the image: where to put the board
                    tilt: "left" | "right" | "up" | "down" | "more" | null;
-                   distance: "closer" | "farther" | null };
+                   distance: "closer" | "farther" | null;
+                   camera?: "left" | "right" | null };  // stereo, since 2026-12-18: the picture `region` is in (the engine's camera)
+type CalibCheck = {                  // stereo, since 2026-12-18: one row of the live checklist (the grade's own rows)
+  key: "fit" | "coverage_left" | "coverage_right" | "views" | "tilt" | "height" | "scale" | "swapped";
+  label: string;                     // "How well the corners fit", "Coverage, left camera", … (the result page's labels)
+  value: string;                     // "0.42 px (want < 0.5 px)", or the words of a row not known yet
+  ok: boolean | null;                // true green, false red, null not known yet
+  help: string;
+  pending: boolean;                  // an estimate: the fit of exactly the views captured so far has not come yet
+};
+
 type CalibLive = {
   type: "calib"; t: number; kind: CalibKind; state: CalibState;
   image_size: [number, number];      // full-resolution size of one camera image; every coordinate below is in it
@@ -303,6 +313,10 @@ type CalibLive = {
   diversity: { flat: number; tilt_left: number; tilt_right: number; tilt_up: number; tilt_down: number;
                near: number; mid: number; far: number } | null;                       // captured views per pose bin
   views: number; target_views: [number, number];
+  new?: boolean | null;                    // since 2026-12-18: a usable frame that is a new view (false: too close to a
+                                           // captured view, never taken; null: not usable or not capturing)
+  checklist?: CalibCheck[];                // stereo, since 2026-12-18: what a good result needs, row by row
+  cut_off?: "left" | "right" | null;       // stereo, since 2026-12-18: the picture that misses part of the board now
   imu: { phase: "armed" | "still" | "rotate" | "done"; elapsed_s: number; still_s: number; min_s: number; max_s: number;
          gyro_dps: number; board_pct: number } | null;
   lasers?: CalibLaserRow[];                // lasers only (since 2026-12-16): see "Views per laser"
@@ -511,6 +525,38 @@ Everything in the M2 section is implemented as written, with these clarification
 - `vertical_uv` / `horizontal_uv` are thinned to at most 200 points per line, rounded to 0.1 px.
 - `page` is the paper outline.
 - `ready` means a manual capture would be accepted now.
+- `new` (*since 2026-12-18*): `ready` says only that the frame is usable (enough corners in both pictures). A usable
+  frame too close to a captured view is never taken: `new` is false and `reason` says why ("Too close to view 3: move
+  or tilt the board"). Show the green "good spot" and the steady ring only when `ready` and `new` is not false.
+- **The camera step's live checklist** (stereo, *since 2026-12-18*): `checklist` has the rows the grade judges, with
+  the grade's limits (`calib_results.stereo_checks`, the same function the result's `metrics` come from). From 4
+  views on, the server works the calibration out again in a background thread after every capture or delete (the
+  "live fit": the engine's own steps on the corners already found, about 0.05 s at 4 views to 0.4 s at 30). Past 60
+  views it uses the engine's own choice of 60 views. Until the fit of exactly the views captured so far is ready,
+  every row is an estimate and has `pending` true: the views used and the coverage are counted over all views, and
+  fit, height and scale come from the previous fit. Before the first fit those rows say "after 4 views"; when the
+  fit cannot be worked out they say "not worked out yet". A pending row is never green: "everything green" means the
+  fit of exactly these views has every row green, the scale aside when it is not measured, and that is a good or
+  excellent grade. The key `swapped` appears only when the fit finds the right camera on the left (T_x > 0). It is
+  always red, because such a result grades "failed".
+- **Live tilt on a first camera calibration** (stereo, *since 2026-12-18*): without a saved camera calibration of the
+  same picture size, the live pose uses a nominal lens, which reads a true 25° as 12° to 23°. `tilt_deg` is then
+  null and the tilt row waits, until the first live fit. From then on the live tilt uses the fit's left lens, and
+  each captured view's `tilt_deg` comes from the fit. With a saved calibration nothing changes.
+- **Per-view flags while capturing** (stereo, *since 2026-12-18*): after each live fit, `CalibView.error_px` and
+  `bad` are set as the grade will set them, so a view far worse than the others is marked before Finish. A solve's
+  own numbers replace them. The hint then says "View 4 fits much worse than the others, perhaps blurred: remove it
+  with its × in the row of views below".
+- **Hints that name a picture** (stereo, *since 2026-12-18*): the place hint looks at both pictures and sets
+  `camera`. The text names the picture only when the other picture already has a view there ("Move the board to the
+  top-left corner of the right picture"). Once 4 views are taken and none is tilted 20° or more, the tilt is asked
+  for first ("Tilt the top of the board away from the scanner, about 30° (4 tilted views to go, one per
+  direction)"). While a row of the checklist is red, the hint that would only count views ("Good coverage …",
+  "Enough views …") becomes the next thing to do for that row.
+- New `CalibView.warnings` (stereo, *since 2026-12-18*): "Part of the board is missing in the right picture" (or
+  "left"; it names the picture as the person sees it when the camera is upside down), and "The board or the scanner
+  was moving when this view was taken, which can blur it" on a view taken by hand while the corners moved (not when
+  it is not known, for example on the first frame after a capture). The view is still kept.
 - **Camera exposure** (lasers and check, *since 2026-12-14*, FEATURE_PLAN X4d): the session state has
   `camera_exposure`: number or null, the exposure the step has set (DirectShow / Media Foundation units, log2
   seconds: -6 = 15.6 ms), within [-8, -4]; null when the step does not set it (stereo, motion sensor, simulator,

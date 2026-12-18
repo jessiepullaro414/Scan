@@ -118,14 +118,16 @@ def test_the_tilt_is_said_as_the_person_sees_it():
     every = [(c, r) for c in range(3) for r in range(3)]
     views = _views(every)  # every place done, no tilt yet: the first asked for is the camera's "left"
     h = guide.next_hint("stereo", None, views, SIZE, (15, 25))
-    assert h["tilt"] == "left" and h["text"].endswith("so it faces toward the left"), h
+    # (calguide, 2026-12-17: the tilt words name the board's edge that goes away from the scanner)
+    assert h["tilt"] == "left" and h["text"].startswith("Turn the board so its left side in the picture is farther"), h
     t = guide.next_hint("stereo", None, views, SIZE, (15, 25), turned=True)
-    assert t["tilt"] == "left" and t["text"].endswith("so it faces toward the right"), t
+    assert t["tilt"] == "left" and t["text"].startswith("Turn the board so its right side in the picture is farther"), t
     # left and right done (in the camera's terms): next "up", which the person sees as down
     lr = _views(every, faces=[(-1, 0, -1), (1, 0, -1)])
-    assert guide.next_hint("stereo", None, lr, SIZE, (15, 25))["text"].endswith("back, top edge away from you")
-    assert guide.next_hint("stereo", None, lr, SIZE, (15, 25), turned=True)["text"].endswith(
-        "forward, bottom edge away from you")
+    assert guide.next_hint("stereo", None, lr, SIZE, (15, 25))["text"].startswith(
+        "Tilt the top of the board away from the scanner")
+    assert guide.next_hint("stereo", None, lr, SIZE, (15, 25), turned=True)["text"].startswith(
+        "Tilt the bottom of the board away from the scanner")
 
 
 # --------------------------------------------------------------------------- the laser result's note

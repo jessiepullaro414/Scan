@@ -595,6 +595,10 @@ class CalibrationSession:
             self._depth = safe_call("starting the laser depth refit",
                                     lambda: LiveDepth(calib, spec, paper, tuple(lines) if lines else guide.STANDARD_LINES))
         self._weak_told: int | None = None
+        # stereo: the fit so far, worked out again after each view (calib_guide.LiveStereoFit, the live checklist),
+        # and whether the newest usable frame is a new view (the live message's ``new``)
+        self._fit = guide.LiveStereoFit(spec, on_done=self._fit_done) if kind == "stereo" else None
+        self._live_new: bool | None = None
         # [camera] upside_down (display and words only): the hints say where in the picture as the person sees the
         # turned picture; set by the manager, read live. ``upright``: the notice's vote (ohs.server.upright), one
         # reading per captured view, told to ``on_upright`` (None: no motion sensor, or the setting is on)
@@ -832,6 +836,8 @@ class CalibrationSession:
         self._tell_view(None, "ended")
         if self._depth is not None:
             self._depth.close()
+        if self._fit is not None:
+            self._fit.close()
         if self._preview is not None:
             self._preview.close(timeout=3.0)
         if rec is not None:
@@ -963,8 +969,10 @@ class CalibrationSession:
         reason = None
         capture = False
         outcome = "refused"  # for on_view: this pose gives no view (unless set otherwise below)
+        self._live_new = None
         if state == "capturing" and self.kind != "imu":
             new, close = guide.novelty(d, views) if unusable is None else (False, None)
+            self._live_new = bool(new) if unusable is None else None
             cooled = self._t_last_capture is None or d.t - self._t_last_capture >= guide.COOLDOWN_S
             if unusable is not None:
                 reason = guide.MORE_LIGHT if self._too_dark else unusable[:1].upper() + unusable[1:]
@@ -1400,7 +1408,27 @@ class CalibrationSession:
             msg["lasers"] = self._laser_rows(d, views, msg)
         if self._level_ctl is not None:  # additive: only while the session sets the laser brightness
             msg["laser_level"] = self.laser_level
+        msg["new"] = self._live_new  # additive: a usable frame that is a new view (None: not usable, not capturing)
+        if self._fit is not None:  # additive, camera step: the live checklist, the picture missing part of the board
+            if self.state == "capturing":
+                self._fit.want(views, d.image_size)
+            fit = self._fit.result()
+            safe_call("the live checklist", lambda: guide.stereo_live(msg, d, views, fit, int(self.spec.n_corners),
+                                                                      bool(self.turned())))
         return msg
+
+    def _fit_done(self, res: dict) -> None:
+        """The live fit of the camera step finished (its thread): each view's error and "bad" as the grade will
+        say them, shown while capturing (a solve's own numbers replace them)."""
+        flags = guide.fit_flags(res)
+        with self._lock:
+            if self.state != "capturing" or tuple(v.index for v in self.views) != tuple(res["indices"]):
+                return
+            for v in self.views:
+                f = flags.get(v.index)
+                v.error_px, v.bad = (f["error_px"], f["bad"]) if f else (None, False)
+            guide.apply_fit(self.views, res, self._det)  # a first calibration: the tilts with the fit's lens
+        safe_call("publishing the session", self._on_change)
 
     def _laser_rows(self, d: guide.Detection, views: list, msg: dict) -> list[dict]:
         """The live rows per laser (guide.laser_rows); with both ends full and a laser's depth error still weak, the
@@ -1467,7 +1495,10 @@ class CalibrationSession:
         lo, hi = guide.DISTANCE_RANGE[self.kind]
         if d.distance_mm is not None and not lo <= d.distance_mm <= hi:
             out.append(f"Board at {d.distance_mm:.0f} mm (aim for {lo:.0f}–{hi:.0f} mm)")
-        if self.stereo and d.ids_r is not None and min(len(d.ids_l), len(d.ids_r)) < 0.5 * self.spec.n_corners:
+        side = guide.cut_off(d, int(self.spec.n_corners)) if self.stereo else None
+        if side is not None:  # which picture (both: the old sentence)
+            out.append(guide.cut_off_words(side, bool(self.turned())))
+        elif self.stereo and d.ids_r is not None and min(len(d.ids_l), len(d.ids_r)) < 0.5 * self.spec.n_corners:
             out.append("Part of the board is outside one of the pictures")
         det = self._det
         if det is not None and self.kind in ("lasers", "check") and len(self.lines) < 4:
@@ -1563,6 +1594,8 @@ class CalibrationSession:
                                "Hold the scanner and the board still for a moment, then capture again.")
             if self._light is None:
                 view = self._store(latest[0], d, auto=False, laser_level=self.laser_level)
+                if self.kind == "stereo" and self._steady.still is False:  # taken as asked, said at once
+                    view.warnings.append(guide.MOVING_WARNING)
                 self._steady_reset = True
                 return view
             burst = self._begin_burst(latest[0], d, auto=False)  # no level change until it ends
