@@ -32,6 +32,7 @@ import { Callout, Code, Section } from "../../components/ui/Layout";
 import { Tooltip } from "../../components/ui/Popover";
 import { sentence } from "../../api/http";
 import { adviceButton, emptyAdviceText, resultBadge } from "../../lib/calibWords";
+import { noteNeeds } from "../../lib/calibNotes";
 import { downloadFile, useFetching } from "../../lib/download";
 import { laserColor } from "../../lib/laserSet";
 import { navigate, paths } from "../../lib/router";
@@ -225,26 +226,30 @@ export function ResultView({ kind }: { kind: CalibKind }) {
           </div>
           {saved.notes.length ? (
             <ul className="mt-4 space-y-2">
-              {saved.notes.map((n, i) => (
-                <li key={i}>
-                  <Callout
-                    tone="warn"
-                    icon={TriangleExclamationPoint}
-                    title={sentence(n)}
-                    actions={
-                      /laser/i.test(n) ? (
-                        <Button size="sm" onClick={() => navigate(paths.setup("lasers"))}>
-                          Go to Lasers
-                        </Button>
-                      ) : /imu|motion sensor/i.test(n) ? (
-                        <Button size="sm" onClick={() => navigate(paths.setup("imu"))}>
-                          Go to Motion sensor (IMU)
-                        </Button>
-                      ) : undefined
-                    }
-                  />
-                </li>
-              ))}
+              {saved.notes.map((n, i) => {
+                // a note that needs nothing done (a part carried over, the previous file kept) is information
+                const needs = noteNeeds(n);
+                return (
+                  <li key={i}>
+                    <Callout
+                      tone={needs.tone === "warn" ? "warn" : "neutral"}
+                      icon={needs.tone === "warn" ? TriangleExclamationPoint : Info}
+                      title={sentence(n)}
+                      actions={
+                        needs.page === "lasers" ? (
+                          <Button size="sm" onClick={() => navigate(paths.setup("lasers"))}>
+                            Go to Lasers
+                          </Button>
+                        ) : needs.page === "imu" ? (
+                          <Button size="sm" onClick={() => navigate(paths.setup("imu"))}>
+                            Go to Motion sensor (IMU)
+                          </Button>
+                        ) : undefined
+                      }
+                    />
+                  </li>
+                );
+              })}
             </ul>
           ) : null}
         </div>
