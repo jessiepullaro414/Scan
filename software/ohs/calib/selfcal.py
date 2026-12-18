@@ -150,14 +150,34 @@ def _line_error(c: Closures, r: np.ndarray) -> float:
     return _robust(np.array([np.median(p) for p in parts]))
 
 
+def _nearest_pair(a: np.ndarray, b: np.ndarray) -> tuple[int, int, float]:
+    """``(i, j, distance)`` of the first nearest pair of ``a`` (N,2) and ``b`` (M,2): the least ``np.hypot`` of the
+    N x M table, the first one in row-major order. With the compiled module (``ohs_native.crossing_candidates``) the
+    table is never built: it names the few cells within 1e-9 (relative) of the least squared distance, and ``np.hypot``
+    of just those decides, so the answer is NumPy's own. Without it, or with a number that is not finite, the whole
+    table is made."""
+    from ohs.vision.laser import native  # noqa: PLC0415
+
+    nat = native()
+    if nat is not None and hasattr(nat, "crossing_candidates") and a.dtype == np.float64 and b.dtype == np.float64:
+        cand = nat.crossing_candidates(np.ascontiguousarray(a), np.ascontiguousarray(b))
+        if cand is not None and len(cand):
+            ci, cj = cand[:, 0], cand[:, 1]
+            d = np.hypot(a[ci, 0] - b[cj, 0], a[ci, 1] - b[cj, 1])
+            k = int(np.argmin(d))
+            return int(ci[k]), int(cj[k]), float(d[k])
+    d = np.hypot(a[:, None, 0] - b[None, :, 0], a[:, None, 1] - b[None, :, 1])
+    i, j = np.unravel_index(int(np.argmin(d)), d.shape)
+    return int(i), int(j), float(d[i, j])
+
+
 def _crossing(a: np.ndarray, b: np.ndarray) -> tuple[float, float] | None:
     """Where the upright line ``a`` and the level line ``b`` (left-picture points, (N,2)) cross, or None: both must be
     seen on both sides of the crossing and run smoothly through it (the finder leaves a gap of about 15 px there)."""
     if len(a) < 25 or len(b) < 25:
         return None
-    d = np.hypot(a[:, None, 0] - b[None, :, 0], a[:, None, 1] - b[None, :, 1])
-    i, j = np.unravel_index(int(np.argmin(d)), d.shape)
-    if d[i, j] > 30.0:
+    i, j, dij = _nearest_pair(a, b)
+    if dij > 30.0:
         return None
     c = (a[i] + b[j]) / 2.0
     a, b = a[np.abs(a[:, 1] - c[1]) < 60.0], b[np.abs(b[:, 0] - c[0]) < 60.0]
