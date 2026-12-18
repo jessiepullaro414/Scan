@@ -27,12 +27,10 @@ if not hasattr(native, "associate"):
 
 CAP = Path(os.environ.get("OHS_A4_CAPTURE", "D:/OpenHandScan-work/scratch/a4/cap"))
 
-
 def _same(a: np.ndarray, b: np.ndarray) -> None:
     assert a.dtype == b.dtype and a.shape == b.shape, (a.dtype, b.dtype, a.shape, b.shape)
     assert np.array_equal(a, b, equal_nan=True)
     assert np.array_equal(np.signbit(a), np.signbit(b))  # -0.0 against 0.0 too
-
 
 def _depth(seed: int, h: int = 120, w: int = 160) -> np.ndarray:
     """A tilted plane with a step, holes, NaN, inf, negative and far values."""
@@ -46,14 +44,12 @@ def _depth(seed: int, h: int = 120, w: int = 160) -> np.ndarray:
     d[10:20, 30:60] = 0.0
     return d
 
-
 # ------------------------------------------------------------------------------------------------ with_raw_depth
 def _with_raw_both(monkeypatch: pytest.MonkeyPatch, f: np.ndarray, r: np.ndarray):
     monkeypatch.setattr(L, "_NATIVE", False)
     ref = pl.with_raw_depth(f, r)
     monkeypatch.setattr(L, "_NATIVE", native)
     return ref, pl.with_raw_depth(f, r)
-
 
 @pytest.mark.parametrize("seed", range(5))
 def test_with_raw_depth_synthetic(monkeypatch: pytest.MonkeyPatch, seed: int) -> None:
@@ -62,7 +58,6 @@ def test_with_raw_depth_synthetic(monkeypatch: pytest.MonkeyPatch, seed: int) ->
     ref, got = _with_raw_both(monkeypatch, f, r)
     assert (f <= 0).any() and not np.array_equal(ref, f)  # the comparison is of something
     _same(ref, got)
-
 
 def test_with_raw_depth_nothing_to_fill(monkeypatch: pytest.MonkeyPatch) -> None:
     f = np.full((40, 50), 300.0, np.float32)
@@ -74,7 +69,6 @@ def test_with_raw_depth_nothing_to_fill(monkeypatch: pytest.MonkeyPatch) -> None
     ref, got = _with_raw_both(monkeypatch, f, r)
     _same(ref, got)
 
-
 def test_with_raw_depth_other_types_stay_in_python(monkeypatch: pytest.MonkeyPatch) -> None:
     f = _depth(1).astype(np.float64)
     r = _depth(2)
@@ -83,7 +77,6 @@ def test_with_raw_depth_other_types_stay_in_python(monkeypatch: pytest.MonkeyPat
     ref, got = _with_raw_both(monkeypatch, _depth(1)[:, ::2], _depth(2)[:, ::2])  # not contiguous
     _same(ref, got)
 
-
 @pytest.mark.skipif(not (CAP / "raw_90.npz").exists(), reason="no captured inputs")
 @pytest.mark.parametrize("name", ["raw_30", "raw_90", "raw_150"])
 def test_with_raw_depth_real(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
@@ -91,7 +84,6 @@ def test_with_raw_depth_real(monkeypatch: pytest.MonkeyPatch, name: str) -> None
     ref, got = _with_raw_both(monkeypatch, z["filtered"], z["raw"])
     assert not np.array_equal(ref, z["filtered"])
     _same(ref, got)
-
 
 # ------------------------------------------------------------------------------------------------ _clean_depth
 def _tracker_stub(h: int, w: int, lo: float, hi: float, strides=(8, 4), fx: float = 900.0) -> SimpleNamespace:
@@ -107,13 +99,11 @@ def _tracker_stub(h: int, w: int, lo: float, hi: float, strides=(8, 4), fx: floa
     return SimpleNamespace(K=K, image_size=(w, h), params=SimpleNamespace(depth_min_mm=lo, depth_max_mm=hi),
                            _src_levels=levels)
 
-
 def _clean_native(st: SimpleNamespace, d: np.ndarray) -> np.ndarray:
     """What ``_clean_depth`` becomes with the module: the same lines, the masking compiled."""
     d = np.asarray(d, dtype=np.float32)
     out = native.clean_depth(d, np.float32(st.params.depth_min_mm), np.float32(st.params.depth_max_mm))
     return d if out is None else out
-
 
 @pytest.mark.parametrize("lo,hi", [(50.0, 1200.0), (100.3, 399.7), (0.1, 1e9)])
 @pytest.mark.parametrize("seed", range(3))
@@ -124,7 +114,6 @@ def test_clean_depth_synthetic(seed: int, lo: float, hi: float) -> None:
     assert not np.array_equal(ref, d)
     _same(ref, _clean_native(st, d))
 
-
 def test_clean_depth_threshold_is_float32() -> None:
     """A float32 map is compared with a Python float in float32: values next to the limit decide it."""
     lo = 100.1  # not a float32
@@ -133,7 +122,6 @@ def test_clean_depth_threshold_is_float32() -> None:
     st = _tracker_stub(1, 4, lo, 1000.0)
     _same(MarkerlessTracker._clean_depth(st, d), _clean_native(st, d))
 
-
 @pytest.mark.skipif(not (CAP / "clean_90.npz").exists(), reason="no captured inputs")
 @pytest.mark.parametrize("name", ["clean_30", "clean_90", "clean_150"])
 def test_clean_depth_real(name: str) -> None:
@@ -141,7 +129,6 @@ def test_clean_depth_real(name: str) -> None:
     d = z["depth"]
     st = _tracker_stub(*d.shape, float(z["lo"]), float(z["hi"]))
     _same(MarkerlessTracker._clean_depth(st, d), _clean_native(st, d))
-
 
 # ------------------------------------------------------------------------------------------------ _source_points
 def _source_native(st: SimpleNamespace, depth: np.ndarray) -> list[tuple[np.ndarray, np.ndarray]]:
@@ -156,7 +143,6 @@ def _source_native(st: SimpleNamespace, depth: np.ndarray) -> list[tuple[np.ndar
         out.append(done[o, s])
     return out
 
-
 @pytest.mark.parametrize("strides", [(8, 4), (8, 4, 4), (16, 8, 4)])
 @pytest.mark.parametrize("seed", range(3))
 def test_source_points_synthetic(seed: int, strides: tuple[int, ...]) -> None:
@@ -170,7 +156,6 @@ def test_source_points_synthetic(seed: int, strides: tuple[int, ...]) -> None:
         _same(p0, p1)
         _same(n0, n1)
 
-
 def test_source_points_odd_sizes() -> None:
     for h, w in ((31, 47), (9, 9), (5, 40)):
         d = np.full((h, w), 400.0, np.float32)
@@ -179,7 +164,6 @@ def test_source_points_odd_sizes() -> None:
         for (p0, n0), (p1, n1) in zip(MarkerlessTracker._source_points(st, d), _source_native(st, d)):
             _same(p0, p1)
             _same(n0, n1)
-
 
 @pytest.mark.skipif(not (CAP / "src_90.npz").exists(), reason="no captured inputs")
 @pytest.mark.parametrize("name", ["src_30", "src_90", "src_150"])
@@ -193,7 +177,6 @@ def test_source_points_real(name: str) -> None:
     for (p0, n0), (p1, n1) in zip(ref, got):
         _same(p0, p1)
         _same(n0, n1)
-
 
 # ------------------------------------------------------------------------------------------------ ICP step
 def _associate_py(P, N, R, t, dmax, K, w, h, tvalid, at, normal_cos):
@@ -215,7 +198,6 @@ def _associate_py(P, N, R, t, dmax, K, w, h, tvalid, at, normal_cos):
     ok &= np.einsum("ij,ij->i", N[sel] @ R.T, Nt) > normal_cos
     return Q[ok], Vt[ok], Nt[ok]
 
-
 def _associate_native(P, N, R, t, dmax, K, w, h, tvalid, rays, maps, dense_n, normal_cos):
     """The same with the lookups and gates compiled; the matrix products stay NumPy's."""
     Q = P @ R.T + t
@@ -223,14 +205,12 @@ def _associate_native(P, N, R, t, dmax, K, w, h, tvalid, rays, maps, dense_n, no
     sel, Qs, Vt, Nt, near = native.associate(Q, kk, w, h, tvalid, rays, dmax, maps=maps, dense_n=dense_n)
     return native.normal_gate(Qs, Vt, Nt, near, N[sel] @ R.T, normal_cos)
 
-
 def _rot(rng: np.random.Generator, deg: float) -> np.ndarray:
     a = np.radians(deg) * rng.normal(size=3)
     th = np.linalg.norm(a)
     k = a / max(th, 1e-12)
     Kx = np.array([[0, -k[2], k[1]], [k[2], 0, -k[0]], [-k[1], k[0], 0]])
     return np.eye(3) + np.sin(th) * Kx + (1 - np.cos(th)) * Kx @ Kx
-
 
 def _model(seed: int, h: int = 100, w: int = 140):
     """A GPU view's maps: a tilted plane and a bump, some pixels without a hit; and the source points of a
@@ -249,7 +229,6 @@ def _model(seed: int, h: int = 100, w: int = 140):
     N = nrm[: len(P)] + rng.normal(0, 0.05, (len(P), 3))
     N /= np.linalg.norm(N, axis=1)[:, None]
     return K, w, h, rays, maps, tvalid, P, N
-
 
 @pytest.mark.parametrize("dense", [False, True])
 @pytest.mark.parametrize("seed", range(4))
@@ -274,7 +253,6 @@ def test_associate_synthetic(seed: int, dense: bool) -> None:
             _same(a, b)
     assert n_in > 200
 
-
 def test_associate_edges() -> None:
     """Points on the picture's border, behind the camera, on the rounding half-way marks, and not finite."""
     K, w, h, rays, maps, tvalid, P, N = _model(7)
@@ -296,7 +274,6 @@ def test_associate_edges() -> None:
     for a, b in zip(ref, got):
         _same(a, b)
 
-
 def test_associate_nothing_found() -> None:
     K, w, h, rays, maps, tvalid, P, N = _model(1)
     tvalid[:] = False
@@ -307,7 +284,6 @@ def test_associate_nothing_found() -> None:
     assert len(ref[0]) == 0
     for a, b in zip(ref, got):
         _same(a, b)
-
 
 @pytest.mark.skipif(not (CAP / "icp_90.npz").exists(), reason="no captured inputs")
 @pytest.mark.parametrize("name", ["icp_30", "icp_90", "icp_150"])
@@ -335,7 +311,6 @@ def test_associate_real(name: str) -> None:
                 _same(a, b)
     assert n_in > 1000
 
-
 def _rows_py(Q, Vt, Nt, huber):
     r = np.einsum("ij,ij->i", Q - Vt, Nt)
     ar = np.abs(r)
@@ -345,7 +320,6 @@ def _rows_py(Q, Vt, Nt, huber):
     J[:, 3:] = Nt
     Jw = J * wgt[:, None]
     return r, J, Jw
-
 
 @pytest.mark.parametrize("n", [0, 1, 2, 7, 1000, 60001])
 @pytest.mark.parametrize("huber", [0.5, 3.0, 1e9])
@@ -360,7 +334,6 @@ def test_icp_rows_synthetic(n: int, huber: float) -> None:
         Q[1, 1] = np.inf
     for a, b in zip(_rows_py(Q, Vt, Nt, huber), native.icp_rows(Q, Vt, Nt, huber)):
         _same(a, b)
-
 
 @pytest.mark.skipif(not (CAP / "icp_90.npz").exists(), reason="no captured inputs")
 @pytest.mark.parametrize("name", ["icp_30", "icp_90", "icp_150"])
@@ -378,7 +351,6 @@ def test_icp_rows_real(name: str) -> None:
         for a, b in zip(_rows_py(Q, Vt, Nt, huber), native.icp_rows(Q, Vt, Nt, huber)):
             _same(a, b)
 
-
 # ------------------------------------------------------------------------------------------------ the kernels' order
 @pytest.mark.parametrize("n", [1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 100, 4097])
 def test_einsum_and_norm_order(n: int) -> None:
@@ -389,3 +361,74 @@ def test_einsum_and_norm_order(n: int) -> None:
     p = a * b
     assert np.array_equal(got, (p[:, 0] + p[:, 2]) + p[:, 1])
     assert np.array_equal(np.linalg.norm(a, axis=-1), np.sqrt((a[:, 0] ** 2 + a[:, 1] ** 2) + a[:, 2] ** 2))
+
+# ------------------------------------------------------------------------------------------------ the tracker's methods
+# The methods of MarkerlessTracker themselves, with the module on and off (``OHS_NATIVE=0``): the same objects out.
+def _switch(monkeypatch: pytest.MonkeyPatch, on: bool) -> None:
+    monkeypatch.setattr(L, "_NATIVE", native if on else False)
+
+def test_methods_clean_and_source_points(monkeypatch: pytest.MonkeyPatch) -> None:
+    for seed in range(3):
+        d = _depth(seed)
+        st = _tracker_stub(*d.shape, 50.0, 1200.0)
+        _switch(monkeypatch, False)
+        c0 = MarkerlessTracker._clean_depth(st, d)
+        s0 = MarkerlessTracker._source_points(st, c0)
+        _switch(monkeypatch, True)
+        c1 = MarkerlessTracker._clean_depth(st, d)
+        s1 = MarkerlessTracker._source_points(st, c1)
+        _same(c0, c1)
+        assert len(s0[-1][0]) > 100 and len(s0) == len(s1)
+        for (p0, n0), (p1, n1) in zip(s0, s1):
+            _same(p0, p1)
+            _same(n0, n1)
+    # a map the compiled code does not take (not contiguous, float64) is handled by Python on both sides
+    d = _depth(9)
+    st = _tracker_stub(*d.shape, 50.0, 1200.0)
+    for on in (False, True):
+        _switch(monkeypatch, on)
+        out = MarkerlessTracker._source_points(st, np.asfortranarray(MarkerlessTracker._clean_depth(st, d)))
+        if on:
+            _switch(monkeypatch, False)
+            ref = MarkerlessTracker._source_points(st, np.asfortranarray(MarkerlessTracker._clean_depth(st, d)))
+            for (p0, n0), (p1, n1) in zip(ref, out):
+                _same(p0, p1)
+                _same(n0, n1)
+
+def _view(seed: int, dense: bool):
+    from ohs.track.markerless import _ModelView
+
+    K, w, h, rays, maps, tvalid, P, N = _model(seed)
+    if dense:
+        dn = (rays * maps[:, :1].astype(np.float64), maps[:, 1:4].astype(np.float64))
+        return _ModelView(np.eye(4), tvalid, K, (w, h), dense=dn), K, w, h
+    return _ModelView(np.eye(4), tvalid, K, (w, h), rays=rays, maps=maps), K, w, h
+
+@pytest.mark.parametrize("dense", [False, True])
+@pytest.mark.parametrize("seed", range(3))
+def test_method_icp(monkeypatch: pytest.MonkeyPatch, seed: int, dense: bool) -> None:
+    from ohs.track.markerless import FusionParams
+
+    view, K, w, h = _view(seed, dense)
+    depth = (view.maps[:, 0] if view.maps is not None else view.dense[0][:, 2]).reshape(h, w).astype(np.float32)
+    rng = np.random.default_rng(seed)
+    depth = depth + rng.normal(0, 0.3, depth.shape).astype(np.float32)
+    depth[~view.valid.reshape(h, w)] = 0.0
+    st = _tracker_stub(h, w, 50.0, 1200.0, fx=float(K[0, 0]))
+    st.params = FusionParams()
+    outs = []
+    for on in (False, True):
+        _switch(monkeypatch, on)
+        src = MarkerlessTracker._source_points(st, MarkerlessTracker._clean_depth(st, depth))
+        for extra in (False, True):
+            outs.append(MarkerlessTracker._icp(st, src, view, 1.0, 0.1, extra))
+
+    assert outs[0].n_inliers > 100 and outs[0].iterations > 3
+    for o0, o1 in zip(outs[:2], outs[2:]):
+        for f in o0.__dataclass_fields__:
+            x, y = getattr(o0, f), getattr(o1, f)
+            if isinstance(x, np.ndarray):
+                _same(x, y)
+            else:
+                assert repr(x) == repr(y), f
+

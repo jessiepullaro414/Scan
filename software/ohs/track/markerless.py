@@ -778,7 +778,7 @@ class _ModelView:
 
     @property
     def n_valid(self) -> int:
-        return int(self.valid.sum())
+        return int(np.count_nonzero(self.valid))
 
     @property
     def V(self) -> np.ndarray:
@@ -850,6 +850,33 @@ def _pixel_rays(K: np.ndarray, w: int, h: int) -> np.ndarray:
     y = (vs.ravel() - K[1, 2]) / K[1, 1]
     x = (us.ravel() - K[0, 2] - K[0, 1] * y) / K[0, 0]
     return np.stack([x, y, np.ones_like(x)], axis=1)
+
+
+def _nat() -> Any:
+    """The compiled module's tracker functions (``software/native``, bit for bit the Python code beside each call), or
+    None without them (module missing, ``OHS_NATIVE=0``): the Python code then runs as before."""
+    from ohs.vision.laser import native  # noqa: PLC0415
+
+    nat = native()
+    return nat if nat is not None and hasattr(nat, "icp_rows") else None
+
+
+def _native_view(view: "_ModelView", w: int, h: int) -> tuple | None:
+    """What ``native.associate`` needs of a model view (``rays``, ``maps``, ``dense_n``), or None where the arrays are
+    not the plain contiguous float32 / float64 / bool ones it is written for (the Python code then looks up)."""
+    n = h * w
+    if view.valid.dtype != np.bool_ or view.valid.shape != (n,) or not view.valid.flags.c_contiguous:
+        return None
+
+    def plain(a: Any, cols: int, dt: Any) -> bool:
+        return (isinstance(a, np.ndarray) and a.dtype == dt and a.shape == (n, cols) and a.flags.c_contiguous)
+
+    if view.dense is not None:
+        v, nn = view.dense
+        return (v, None, nn) if plain(v, 3, np.float64) and plain(nn, 3, np.float64) else None
+    if plain(view.rays, 3, np.float64) and plain(view.maps, 4, np.float32):
+        return view.rays, view.maps, None
+    return None
 
 
 def _scene_scale(Q: np.ndarray) -> np.ndarray:
@@ -1173,6 +1200,11 @@ class MarkerlessTracker:
             raise ValueError(f"depth has shape {d.shape}, expected {(h, w)}")
         p = self.params
         # 0 is already "no depth": only the other bad pixels need the copy (none: the input itself)
+        nat = _nat()
+        if (nat is not None and d.ndim == 2 and d.flags.c_contiguous and type(p.depth_min_mm) in (float, int)
+                and type(p.depth_max_mm) in (float, int) and abs(p.depth_min_mm) < 1e38 and abs(p.depth_max_mm) < 1e38):
+            out = nat.clean_depth(d, np.float32(p.depth_min_mm), np.float32(p.depth_max_mm))  # same pixels, one pass
+            return d if out is None else out
         bad = (d != 0) & (~np.isfinite(d) | (d < p.depth_min_mm) | (d > p.depth_max_mm))
         if bad.any():
             d = d.copy()
@@ -1188,8 +1220,15 @@ class MarkerlessTracker:
         out = []
         done: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}  # equal (offset, stride) levels share
         fx = self.K[0, 0]
+        nat = _nat()
         for o, s, rays in self._src_levels:
             if (o, s) in done:
+                out.append(done[o, s])
+                continue
+            if (nat is not None and depth.dtype == np.float32 and depth.ndim == 2 and depth.flags.c_contiguous
+                    and rays.dtype == np.float64 and rays.flags.c_contiguous and rays.shape[2:] == (3,)
+                    and rays.shape[:2] == depth[o::s, o::s].shape and depth[o::s, o::s].size > 0):
+                done[o, s] = nat.source_level(depth, o, s, rays, float(fx))  # the same arithmetic, off Python's lock
                 out.append(done[o, s])
                 continue
             z = depth[o::s, o::s].astype(np.float64)
@@ -1604,10 +1643,18 @@ class MarkerlessTracker:
         total_it = 0
         out = _IcpOutput(np.eye(4))
 
+        nat = _nat()
+        nview = None if nat is None else _native_view(view, w, h)
+        kk = np.array([K[0, 0], K[0, 1], K[0, 2], K[1, 1], K[1, 2]], dtype=np.float64)
+
         def associate(P: np.ndarray, N: np.ndarray, R: np.ndarray, t: np.ndarray,
                       dmax: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
             """Inlier correspondences: (Q, model V, model N) after distance and normal gates."""
             Q = P @ R.T + t
+            if nview is not None:  # the lookups and gates compiled; the matrix products stay NumPy's
+                sel, Qs, Vt, Nt, near = nat.associate(Q, kk, w, h, tvalid, nview[0], float(dmax), maps=nview[1],
+                                                      dense_n=nview[2])
+                return nat.normal_gate(Qs, Vt, Nt, near, N[sel] @ R.T, p.normal_cos)
             z = Q[:, 2]
             zs = np.where(z > 1e-6, z, 1.0)
             u = np.rint(K[0, 0] * Q[:, 0] / zs + K[0, 1] * Q[:, 1] / zs + K[0, 2]).astype(np.int64)
@@ -1636,13 +1683,16 @@ class MarkerlessTracker:
                 Q, Vt, Nt = associate(P, Ns, R, t, dmax)
                 if len(Q) < 6:
                     break
-                r = np.einsum("ij,ij->i", Q - Vt, Nt)
-                ar = np.abs(r)
-                wgt = np.where(ar <= huber, 1.0, huber / np.maximum(ar, 1e-12))
-                J = np.empty((len(r), 6))
-                J[:, :3] = np.cross(Q, Nt)
-                J[:, 3:] = Nt
-                Jw = J * wgt[:, None]
+                if nat is not None:
+                    r, J, Jw = nat.icp_rows(Q, Vt, Nt, float(huber))
+                else:
+                    r = np.einsum("ij,ij->i", Q - Vt, Nt)
+                    ar = np.abs(r)
+                    wgt = np.where(ar <= huber, 1.0, huber / np.maximum(ar, 1e-12))
+                    J = np.empty((len(r), 6))
+                    J[:, :3] = np.cross(Q, Nt)
+                    J[:, 3:] = Nt
+                    Jw = J * wgt[:, None]
                 H = Jw.T @ J
                 g = Jw.T @ r
                 # priors relative to the prediction (left-perturbation Jacobians)

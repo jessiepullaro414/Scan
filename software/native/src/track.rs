@@ -43,8 +43,10 @@ fn cross(a: &[f64], b: &[f64]) -> [f64; 3] {
 /// `ohs.app.pipeline.with_raw_depth`: `filtered` with `raw` wherever `filtered <= 0` and `raw` is finite and
 /// positive. `None` when no pixel changes (Python returns `filtered` itself then).
 pub fn with_raw_depth(f: &[f32], r: &[f32]) -> Option<Vec<f32>> {
-    let hit = |a: f32, b: f32| a <= 0.0 && b.is_finite() && b > 0.0;
-    if !f.iter().zip(r).any(|(&a, &b)| hit(a, b)) {
+    // `&` and `|` (not `&&`): no early exits inside a block, so that the compiler can use vector instructions
+    let hit = |a: f32, b: f32| (a <= 0.0) & b.is_finite() & (b > 0.0);
+    let any_hit = |fc: &[f32], rc: &[f32]| fc.iter().zip(rc).fold(false, |acc, (&a, &b)| acc | hit(a, b));
+    if !f.chunks(4096).zip(r.chunks(4096)).any(|(fc, rc)| any_hit(fc, rc)) {
         return None;
     }
     Some(f.iter().zip(r).map(|(&a, &b)| if hit(a, b) { b } else { a }).collect())
@@ -54,8 +56,9 @@ pub fn with_raw_depth(f: &[f32], r: &[f32]) -> Option<Vec<f32>> {
 /// outside `[lo, hi]` become 0. `lo` and `hi` are compared in float32, as NumPy compares a float32 array with a
 /// Python float. `None` when no pixel changes.
 pub fn clean_depth(d: &[f32], lo: f32, hi: f32) -> Option<Vec<f32>> {
-    let bad = |x: f32| x != 0.0 && (!x.is_finite() || x < lo || x > hi);
-    if !d.iter().any(|&x| bad(x)) {
+    // `&` and `|` (not `&&`): no early exits inside a block, so that the compiler can use vector instructions
+    let bad = |x: f32| (x != 0.0) & (!x.is_finite() | (x < lo) | (x > hi));
+    if !d.chunks(4096).any(|c| c.iter().fold(false, |acc, &x| acc | bad(x))) {
         return None;
     }
     Some(d.iter().map(|&x| if bad(x) { 0.0 } else { x }).collect())
