@@ -11550,6 +11550,33 @@ other failures, lasers not checked, the simulator path, mixed scans; 25 seen fai
 `tests/test_selfcal_make_mesh.py` (a corrected scan at 0.63 px stays Recalibration required, in the new words). An
 independent review found three must-fix and five should-fix items in the first version; all are in.
 
+## The optional compiled module (Rust) gives the same results (docs/RUST_PLAN.md step A, 2026-12-18)
+
+`software/native` builds `ohs_native.pyd`; the laser line extraction, the laser points, five tracker steps,
+`with_raw_depth` and the calibration check's nearest-pair search call it when it is there. Without it, or with
+`OHS_NATIVE=0`, the Python code runs as before. The built file is not in the repository.
+
+Checked before the merge (db28f1a) on a clean export of the merged tree, 19 test files: the four `test_native*`
+files, `test_track_markerless*` (3), `test_track_icp_prior_scale`, `test_track_model_pull`, `test_track_accel_judge`,
+`test_app_pipeline`, `test_app_process_in_turn`, `test_app_process_unchanged`, `test_vision_laser`,
+`test_vision_laser_link`, `test_laser_lines`, `test_calib_selfcal`, `test_calib_check_words`,
+`test_selfcal_make_mesh`.
+
+| Module | Graphics card | Processor (`OHS_COMPUTE=cpu`) |
+|---|---|---|
+| built (`cargo build --release --offline`, 59 s) | 530 passed, 3 skipped | 525 passed, 8 skipped |
+| absent | 267 passed, 7 skipped | 262 passed, 12 skipped |
+
+`tests/test_app_process_unchanged.py` holds its trajectory, points, mesh and report digests in all four runs. No new
+driver timeout (5 before, 5 after).
+
+The branch's own timing, not repeated here: 600 frames of scan 161108 at Standard, three alternating pairs, 152.7 s
+without the module and 139.8 s with it; `mesh.ply`, `trajectory.csv` and `laser_points.ply` byte-identical in all six.
+
+Not checked: the whole test suite with the module; a second recording; the straighten and refine passes; other
+processors or NumPy builds (the compiled 3-vector dot and norm follow NumPy's summing order, pinned by
+`test_einsum_and_norm_order` only). Nothing builds the module automatically: a PC without it runs the Python code.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with
