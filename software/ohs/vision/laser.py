@@ -578,6 +578,20 @@ def native() -> Any:
     return _NATIVE or None
 
 
+def _points_native(K: np.ndarray, name: str) -> Any:
+    """The compiled function ``name`` of the laser points (``native/src/points.rs``) when the module has it and ``K``
+    is a float64 matrix (the arithmetic of the Python code below is float64 throughout, bit for bit), else None."""
+    nat = native()
+    if nat is None or not hasattr(nat, name) or getattr(K, "dtype", None) != np.float64:
+        return None
+    return getattr(nat, name)
+
+
+def _k5(K: np.ndarray) -> np.ndarray:
+    """``[K00, K01, K02, K11, K12]`` for the compiled laser point functions."""
+    return np.array([K[0, 0], K[0, 1], K[0, 2], K[1, 1], K[1, 2]], dtype=np.float64)
+
+
 _LINK_COMPILED: Any = None  # the compiled loop; False: not to be had; None: not tried yet
 _LINK_LOCK = threading.Lock()
 
@@ -1160,6 +1174,24 @@ def triangulate_right(uv_left: np.ndarray, plane: LaserPlane, K: np.ndarray, bas
     seg = np.asarray(right_seg) if right_seg is not None and len(right_seg) == len(R) else np.zeros(len(R), np.int64)
     B = float(baseline_mm)
     Pl = triangulate_plane(uv, K, plane)
+    fast = _points_native(K, "right_candidates")
+    if fast is not None and seg.dtype.kind == "i" and hasattr(native(), "right_finish"):
+        # compiled: the same steps; the products with the plane's normal stay here (BLAS), a tie among equally near
+        # right points is left to SciPy's tree below
+        got = fast(np.ascontiguousarray(uv), np.ascontiguousarray(Pl), np.ascontiguousarray(R),
+                   np.ascontiguousarray(seg, dtype=np.int64), _k5(K), B, float(tol_px))
+        if got is not None:
+            i, u_r = got
+            if len(i) == 0:
+                return P, ok
+            rays = pixels_to_rays(np.stack([u_r, uv[i, 1]], axis=1), K)
+            nrm = np.asarray(plane.normal, dtype=np.float64)
+            fine, Q = native().right_finish(np.ascontiguousarray(rays), np.ascontiguousarray(rays @ nrm),
+                                            np.ascontiguousarray(uv[i, 0]), float(nrm[0]), float(plane.d), _k5(K), B,
+                                            float(tol_px))
+            P[i[fine]] = Q[fine]
+            ok[i[fine]] = True
+            return P, ok
     good = np.all(np.isfinite(Pl), axis=1) & (Pl[:, 2] > 0)
     zs = np.where(good, Pl[:, 2], 1.0)
     x, y = Pl[:, 0] / zs, Pl[:, 1] / zs
@@ -1240,6 +1272,11 @@ def stereo_residual(points_c: np.ndarray, right_uv: np.ndarray, K: np.ndarray, b
     right_uv = np.asarray(right_uv, dtype=np.float64).reshape(-1, 2)
     if len(P) == 0 or len(right_uv) == 0:
         return out
+    fast = _points_native(K, "stereo_residual")
+    if fast is not None:  # compiled, the same arithmetic (the nearest distance does not depend on the tree)
+        got = fast(np.ascontiguousarray(P), np.ascontiguousarray(right_uv), _k5(K), float(baseline_mm), float(tol_px))
+        if got is not None:
+            return got
     finite = np.all(np.isfinite(P), axis=1) & (P[:, 2] > 0)
     if not finite.any():
         return out
@@ -1278,6 +1315,11 @@ def depth_check(points_c: np.ndarray, depth: np.ndarray, K: np.ndarray, sigma: n
         return ok
     h, w = depth.shape[:2]
     o = int(offset_px) if offset_px is not None else max(2, int(round(6.0 * w / 1280.0)))
+    fast = _points_native(K, "depth_check")
+    if (fast is not None and depth.ndim == 2 and depth.dtype == np.float32 and depth.flags.c_contiguous
+            and (sigma is None or (sigma.dtype == np.float32 and sigma.shape == depth.shape
+                                   and sigma.flags.c_contiguous))):
+        return fast(np.ascontiguousarray(P), depth, sigma, _k5(K), float(k), float(min_mm), o, DEPTH_SIGMA_REL)
     z = P[:, 2]
     good = np.isfinite(P).all(axis=1) & (z > 0)
     zs = np.where(good, z, 1.0)
@@ -1643,7 +1685,8 @@ def _plane_labels(uv: np.ndarray, planes: list[LaserPlane], K: np.ndarray, basel
     resid0 = resid
     if right_uv is not None:
         ruv = np.asarray(right_uv, dtype=np.float64).reshape(-1, 2)
-        tree = cKDTree(ruv) if len(ruv) else None  # one tree for every plane of the family
+        # one tree for every plane of the family (the compiled stereo residual needs none: only the left-out rules do)
+        tree = cKDTree(ruv) if len(ruv) and (skip or _points_native(K, "stereo_residual") is None) else None
         for k in range(m):
             resid[k] = stereo_residual(P[k], ruv, K, baseline, p.stereo_tol_px, tree) if ok[k].any() else np.inf
         ok &= np.isfinite(resid)
