@@ -169,6 +169,9 @@ LOST_HINTS = {
                      "before.",
     # ... and a view too weak to hold the position ("A view too weak to hold the position")
     "weak_view": "This view is too flat to follow: tilt the scanner so an edge or a corner is in view.",
+    # a re-lock where the motion sensor says the scanner is not (ohs.track.accel_judge)
+    "imu_disagrees": "The scanner found a place that doesn't fit how it moved: move back over a part you scanned "
+                     "a moment ago.",
     "no_tags": "No AprilTags in view: point at the tagged area",
     "few_tags": "Too few AprilTags in view: keep at least 2-3 tags visible",
 }

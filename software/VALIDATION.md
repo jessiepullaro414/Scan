@@ -11325,6 +11325,42 @@ the 5452 frames of the 36 scorecard recordings (largest near share 0.057). The t
 against every second one, the check alone against the check inside the tracker), and the three tracks have not been
 repeated with the check as it is now: that run is still to come.
 
+## The motion sensor judges a re-lock (FEATURE_PLAN X4w, 2026-12-17)
+
+After a loss the tracker finds a place again by the surface alone, and on a part that looks alike in two places it
+found the wrong one: on the owner's scan of 2026-12-15 (scan 10) the path then lay 92 mm aside for 28 s. The
+accelerometer and the gyro now carry the last two accepted poses across the loss, and a re-lock that does not lie
+where they put it is refused: the frame stays lost and the live view says "The scanner found a place that doesn't
+fit how it moved". The limit is 15 mm, plus 50 mm/s for the time lost past 0.2 s. Past 1 s without tracking, after a
+break in the samples, before gravity is known or over a knock the judge has no vote and the re-lock is taken as before
+(`ohs.track.accel_judge`, `PipelineParams.imu_judge` = "relocks"; "off" = as before).
+
+**The limit** was measured on the stored paths of the owner's scans 10 and 14: of 16,371 poses in stretches known to
+be right, 9 lay above it (0.05 %, quick hand moves); the two wrong re-locks of scan 10 lay 67 and 101 mm off (limits
+36 and 33 mm), the right ones 11 and 35 mm (limits 29 and 44 mm).
+
+**On the scans themselves** (NVIDIA laptop, run like a live scan; the version before the review's mends, with the first
+form of the closer depth search): scan 10 refuses the re-locks 92 and 96 mm off and takes the right one at 159.65 s.
+The depth was asked who is right (the later frames' depth put on the surface from before, share within 3 mm): 0.73 to
+0.83 with the judge at 160 to 185 s, 0.23 to 0.49 without. Scan 160833, closer depth search and judge together: frames followed 87.5 -> 98.0 %. Its re-lock at 104.85 s came
+after 1.6 s lost, so the judge had no vote on it; the depth confirms the stretch won (0.42, 0.74, 0.89 over 105 to
+121 s). One right return (121.25 s) was refused once.
+Scan 161108 is not helped: after 84 s every version is at a wrong place (the scanner was carried round over bare
+cloth). In Make mesh the paths of scan 10 and 160833 are the same with and without the judge.
+
+**A scan it has nothing to say on is unchanged:** the 36 scorecard recordings (72 runs, NVIDIA laptop) are identical
+with the judge on, line for line; it voted on none of them. Reports gain `imu.judge` (mode, on, votes).
+
+**Review** (independent): the lock-out after a refusal is bounded (about 1 s, then no vote); a start 20 mm off is let
+in, 35 mm refused; probes of the time offset, the bias, a knock, the sample order and a 52 Hz stream behave; a judge
+that always agrees fails 18 tests, a flipped gravity sign 19. `tests/test_track_accel_judge.py`: 19 tests.
+
+**Limits.** A slow slide, or one at constant speed, leaves no trace in the accelerometer and passes. The lever arm
+from the motion sensor to the camera is a default measured on the owner's housing from two scans; the calibration
+does not hold it yet. The judge needs the motion sensor
+calibrated and its samples in the recording. Still to come: the three real tracks with the final version (the depth
+search's last check and this in one build).
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

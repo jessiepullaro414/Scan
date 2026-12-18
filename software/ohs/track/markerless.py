@@ -957,6 +957,8 @@ class MarkerlessTracker:
         self._trunc_mm = float(self._gpu.trunc_mm if self._gpu is not None else p.trunc_mm)  # kept after close()
         self._back_mm = self._gpu.back_mm if self._gpu is not None else None
         self._set_camera(K, image_size)
+        #: an :class:`ohs.track.accel_judge.AccelJudge` (set by the pipeline) votes on re-locks, or None
+        self.imu_judge: Any = None
         log.info("MarkerlessTracker: %dx%d, voxel %.2f mm, trunc %.2f mm, model %s (%s), ray cast %dx%d",
                  *self.image_size, p.voxel_mm, self.trunc_mm, self.model_backend, self.model_device, *self._ray_size)
         self.reset()
@@ -1117,6 +1119,8 @@ class MarkerlessTracker:
         #: docstring, "Detailed parts"); :attr:`detail_frame` is the frame that decided it
         self.detail_mode = False
         self.detail_frame: int | None = None
+        if getattr(self, "imu_judge", None) is not None:
+            self.imu_judge.cut()
 
     @property
     def n_integrated(self) -> int:
@@ -1711,6 +1715,8 @@ class MarkerlessTracker:
         t0 = time.perf_counter()
         p = self.params
         self._frame += 1
+        if self.imu_judge is not None:
+            self.imu_judge.saw(t)
         alt_cache: list[np.ndarray] = []
 
         def alt() -> np.ndarray:
@@ -1959,6 +1965,11 @@ class MarkerlessTracker:
             info["weak_jump_mm"] = round(float(np.linalg.norm(c[res.trans_ratios < p.weak_strength])), 3)
             if info["weak_jump_mm"] > p.weak_jump_mm:
                 reason = "weak_view"
+        if reason is None and lost and self.imu_judge is not None:
+            # a re-lock where the IMU does not carry the last poses: refused, the frame stays lost (ohs.track.accel_judge)
+            info["imu_judge"] = self.imu_judge.judge(T_est, t)
+            if info["imu_judge"]["vote"] == "refuses":
+                reason = "imu_disagrees"
         if reason is not None:
             return self._lost_or_reseed(reason, t, info, t0, timings, depth, have_prior)
         weak = None if axis_w is None else (float(res.trans_strength), axis_w)
@@ -2409,6 +2420,8 @@ class MarkerlessTracker:
             self._v_w = None
         self._T_last = np.asarray(T_wc, dtype=np.float64).copy()
         self._t_last = t
+        if self.imu_judge is not None:
+            self.imu_judge.confirm(t, self._T_last)
         self._R_acc = np.eye(3)
         self._uncovered, self._uncovered_s = 0, 0.0
         self._n_lost = 0
@@ -2530,6 +2543,8 @@ class MarkerlessTracker:
         self._weak_mm = 0.0
         self._uncovered += 1
         self._t_call = None
+        if self.imu_judge is not None:
+            self.imu_judge.cut()
         log.info("markerless: marked lost after frame %d (%s)%s: the next frame relocalises around the last good pose",
                  self._frame, reason, f", already lost {was} frames" if was else "")
 

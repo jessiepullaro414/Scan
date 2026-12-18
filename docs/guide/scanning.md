@@ -192,6 +192,7 @@ The badge says what is wrong and what to do. The common reasons:
 | **Surface doesn't match the live preview** | Hold steady; check the part has not moved. |
 | **Moved too fast** | Slow down and return to the last good spot. |
 | **The scanner found a place that doesn't match what it has already seen** | Move back over a part you scanned a moment ago. |
+| **The scanner found a place that doesn't fit how it moved** | Move back over a part you scanned a moment ago. The motion sensor says the scanner cannot have moved that far. After about a second without tracking it no longer has a say. |
 | **The scanner can't check where it is** | Point it at a part you have already scanned. |
 | **This view fits more than one place** | Move to a spot with an edge, a hole or a corner you scanned before. |
 | **This view is too flat to follow** | Tilt the scanner so an edge or a corner is in view. |

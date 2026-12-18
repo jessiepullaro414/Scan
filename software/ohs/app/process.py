@@ -663,6 +663,18 @@ def features_warning(pipe: Any) -> str | None:
             f"{pts:,} laser points were placed at those positions and not checked against depth.")
 
 
+def _judge_row(v: dict[str, Any]) -> dict[str, Any]:
+    """The IMU's vote on a re-lock for the frame's row, with the numbers that decided it: those of the poses a moment
+    before the loss (``"base": "before_loss"``) when the last ones refused, else those of the last accepted poses."""
+    k = "early_" if v.get("early_mismatch_mm") is not None else ""
+    row = {"vote": v.get("vote"), "reason": v.get("why"), "miss_mm": v.get(k + "mismatch_mm"),
+           "limit_mm": v.get(k + "limit_mm"), "gap_s": v.get(k + "gap_s")}
+    if k:
+        row["base"] = "before_loss"
+        row["last_poses_miss_mm"] = v.get("mismatch_mm")
+    return row
+
+
 def _frame_row(res: FrameResult) -> dict:
     info = res.track.info
     row: dict[str, Any] = {"index": res.index, "t": res.t, "ok": bool(res.track.ok),
@@ -681,6 +693,9 @@ def _frame_row(res: FrameResult) -> dict:
     weak = sorted({str(w.get("kind")) for w in info.get("weak") or () if isinstance(w, dict)})
     if weak:
         row["weak"] = weak  # what the surface couldn't pin down in this frame: "slide", "turn"
+    v = info.get("imu_judge")  # the IMU's vote on a re-lock (ohs.track.accel_judge)
+    if v is not None:
+        row["imu_judge"] = _judge_row(v)
     if res.extra.get("near"):
         row["near"] = dict(res.extra["near"])  # depth nearer than the matcher's cut (ohs.app.pipeline, "Near depth")
     if info.get("input") == "alt":
@@ -937,7 +952,7 @@ def process_recording(
               if p.health else None)
     imu = reader.imu_arrays()
     order = np.argsort(imu["t_host"], kind="stable")
-    imu_t, imu_g = imu["t_host"][order], imu["gyro"][order]
+    imu_t, imu_g, imu_a = imu["t_host"][order], imu["gyro"][order], imu["accel"][order]
     offset = float(calib.imu.time_offset) if calib.imu is not None else 0.0
     j_imu = 0
 
@@ -1087,6 +1102,7 @@ def process_recording(
     timings: dict[str, list[float]] = {}
     reasons: Counter = Counter()
     n_prior = 0
+    imu_votes: dict[str, int] = {}  # the IMU's votes on re-locks: "agrees", "refuses", "none: <why>"
     # the mesh model's pool (ENGINE_PLAN R2-5): the frame at which it first had no room for new surface
     pool_of = getattr(pipe.markerless, "capacity_status", None)
     full_at: int | None = None
@@ -1128,7 +1144,7 @@ def process_recording(
             if pipe.gyro_enabled and j_imu < len(imu_t):
                 j_new = int(np.searchsorted(imu_t, frame.t_host - offset + IMU_LOOKAHEAD_S, side="right"))
                 if j_new > j_imu:
-                    pipe.add_imu_arrays(imu_t[j_imu:j_new], imu_g[j_imu:j_new])
+                    pipe.add_imu_arrays(imu_t[j_imu:j_new], imu_g[j_imu:j_new], imu_a[j_imu:j_new])
                     j_imu = j_new
             # in a frame with the dots only no laser line is looked for (it has none: it could only find false ones)
             kw = {"lasers": kinds[pos] == "both"} if in_turn else {}
@@ -1140,6 +1156,10 @@ def process_recording(
             if not res.track.ok:
                 reasons[str(res.track.info.get("reason", "unknown"))] += 1
             n_prior += int(bool(res.track.info.get("gyro_prior", False)))
+            if res.track.info.get("imu_judge") is not None:
+                v = res.track.info["imu_judge"]
+                key = v["vote"] or "none: " + str(v.get("why", "")).split(":")[0]
+                imu_votes[key] = imu_votes.get(key, 0) + 1
             rows.append(_frame_row(res))
             if pool_of is not None and full_at is None and pipe.markerless.pool_full:
                 full_at = int(res.index)
@@ -1213,7 +1233,9 @@ def process_recording(
             },
             "cuts": [[a, b] for a, b in cuts],
             "failures": dict(reasons),
-            "imu": {"samples": int(len(imu_t)), "gyro_prior": pipe.gyro_enabled, "frames_with_prior": n_prior},
+            "imu": {"samples": int(len(imu_t)), "gyro_prior": pipe.gyro_enabled, "frames_with_prior": n_prior,
+                    **({"judge": {"mode": pipe.params.imu_judge, "on": pipe.imu_judge is not None, "votes": imu_votes}}
+                       if pipe.params.imu_judge != "off" else {})},
             "timings_ms": {key: _stats(v) for key, v in timings.items()},
         }
         if mending is not None:
