@@ -221,7 +221,7 @@ class ProcessParams:
 
 #: what a kept frame starts with: the format and its version
 _DC_MAGIC = b"OHSD"
-_DC_VERSION = 1
+_DC_VERSION = 2
 _DC_PROFILES = {None: 0, "cpu": 1, "gpu": 2}
 #: free space left on the drive below which nothing more is kept (the pass then matches again)
 DEPTH_CACHE_RESERVE_BYTES = 2 << 30
@@ -235,9 +235,10 @@ DEPTH_CACHE_WAIT_S = 15.0
 class DepthCache:
     """Each tracked frame's depth (and sigma, and the matcher's sigma profile) kept in ``folder`` by the pass that made
     it, for the later passes of the same run (module docstring, "Depth kept between passes"). One file a frame,
-    ``<index>-<key>.depth``: a header (format, version, the key itself, shape, sigma, profile) and the arrays
-    compressed losslessly (zlib, level 1). ``put`` hands the arrays to one writer thread (``ohs-depth-cache``) and never
-    waits; ``get`` reads a frame's file (or one still waiting for the writer). Whatever goes wrong (no room: less than
+    ``<index>-<key>.depth``: a header (format, version, the key itself, shape, sigma, profile, length, checksum) and, of
+    each array, a bit mask of the pixels that are not +0.0 and those pixels' values (lossless; not compressed further:
+    zlib took longer than a frame, so the writer fell behind and frames were not kept; docs/RUST_PLAN.md). ``put``
+    hands the arrays to one writer thread (``ohs-depth-cache``) and never waits; ``get`` reads a frame's file (or one still waiting for the writer). Whatever goes wrong (no room: less than
     ``reserve_bytes`` free; a write or read that fails; a damaged file) only means the depth is matched again: a pass
     never fails for it. :meth:`flush` waits for the writer, :meth:`close` ends it (the files stay for the next pass),
     :meth:`remove` ends it and deletes the folder; the waits are bounded (``DEPTH_CACHE_WAIT_S``). The constructor
@@ -394,18 +395,32 @@ class DepthCache:
 
         t0 = time.perf_counter()
         d = np.ascontiguousarray(depth, dtype=np.float32)
-        body = d.tobytes() if sigma is None else d.tobytes() + np.ascontiguousarray(sigma, dtype=np.float32).tobytes()
-        data = zlib.compress(body, 1)
+        parts, mask = _dc_pack(d)
+        mode = 0
+        if sigma is not None:
+            sg = np.ascontiguousarray(sigma, dtype=np.float32)
+            if sg.shape != d.shape:
+                raise ValueError("depth and sigma of different shapes")
+            sm = sg.view(np.uint32) != 0
+            if np.array_equal(sm, mask):  # the usual case: a sigma exactly where there is a depth
+                mode = 1
+                parts.append(sg[mask].tobytes())
+            else:
+                mode = 2
+                parts += _dc_pack(sg)[0]
+        body = b"".join(parts)
         kb = key.encode()
         head = _DC_MAGIC + struct.pack("<HH", _DC_VERSION, len(kb)) + kb + struct.pack(
-            "<IIBBQ", d.shape[0], d.shape[1], int(sigma is not None), _DC_PROFILES[profile], len(body))
-        if shutil.disk_usage(self.folder).free - len(head) - len(data) < self.reserve_bytes:
+            "<IIBBQI", d.shape[0], d.shape[1], mode, _DC_PROFILES[profile], len(body), zlib.crc32(body))
+        if shutil.disk_usage(self.folder).free - len(head) - len(body) < self.reserve_bytes:
             self._n["skipped_space"] += 1
             return
         p = self._path(key, index)
         tmp = p.with_name(f"{p.name}.{self._tmp_tag}.tmp")
         try:
-            tmp.write_bytes(head + data)
+            with open(tmp, "wb") as f:
+                f.write(head)
+                f.write(body)
             tmp.replace(p)
         except BaseException:
             try:  # a failed write leaves nothing behind
@@ -414,7 +429,7 @@ class DepthCache:
                 pass
             raise
         self._n["kept"] += 1
-        self._bytes += len(head) + len(data)
+        self._bytes += len(head) + len(body)
         self._write_s += time.perf_counter() - t0
 
     @staticmethod
@@ -431,16 +446,50 @@ class DepthCache:
         if raw[o:o + nk] != key.encode():
             raise ValueError("kept under another key")
         o += nk
-        h, w, has_sigma, prof, n = struct.unpack_from("<IIBBQ", raw, o)
-        o += struct.calcsize("<IIBBQ")
-        body = zlib.decompress(raw[o:])
-        if len(body) != n or n != 4 * h * w * (2 if has_sigma else 1):
+        h, w, mode, prof, n, crc = struct.unpack_from("<IIBBQI", raw, o)
+        o += struct.calcsize("<IIBBQI")
+        body = memoryview(raw)[o:]
+        if len(body) != n or mode not in (0, 1, 2):
             raise ValueError("wrong length")
-        a = np.frombuffer(body, dtype=np.float32)
-        depth = a[:h * w].reshape(h, w).copy()
-        sigma = a[h * w:].reshape(h, w).copy() if has_sigma else None
+        if zlib.crc32(body) != crc:
+            raise ValueError("wrong checksum")
+        depth, mask, at = _dc_unpack(body, 0, h, w)
+        sigma = None
+        if mode == 1:
+            k = int(np.count_nonzero(mask))
+            if at + 4 * k > n:
+                raise ValueError("wrong length")
+            sigma = np.zeros((h, w), dtype=np.float32)
+            sigma[mask] = np.frombuffer(body, dtype=np.float32, count=k, offset=at)
+            at += 4 * k
+        elif mode == 2:
+            sigma, _, at = _dc_unpack(body, at, h, w)
+        if at != n:
+            raise ValueError("wrong length")
         profile = {v: k for k, v in _DC_PROFILES.items()}[prof]
         return depth, sigma, profile
+
+
+def _dc_pack(a: np.ndarray) -> tuple[list[bytes], np.ndarray]:
+    """A float32 picture as ``[bit mask, the values under it]`` and the mask: a pixel is under the mask when any of
+    its 32 bits is set, so what is left out is exactly +0.0 and the picture comes back bit for bit (NaN, -0.0 too)."""
+    mask = a.view(np.uint32) != 0
+    return [np.packbits(mask).tobytes(), a[mask].tobytes()], mask
+
+
+def _dc_unpack(body: Any, at: int, h: int, w: int) -> tuple[np.ndarray, np.ndarray, int]:
+    """The picture :func:`_dc_pack` made at ``body[at:]``, its mask, and where the next part starts."""
+    nb = (h * w + 7) // 8
+    if at + nb > len(body):
+        raise ValueError("wrong length")
+    mask = np.unpackbits(np.frombuffer(body, dtype=np.uint8, count=nb, offset=at), count=h * w).view(bool).reshape(h, w)
+    at += nb
+    k = int(np.count_nonzero(mask))
+    if at + 4 * k > len(body):
+        raise ValueError("wrong length")
+    out = np.zeros((h, w), dtype=np.float32)
+    out[mask] = np.frombuffer(body, dtype=np.float32, count=k, offset=at)
+    return out, mask, at + 4 * k
 
 
 # --------------------------------------------------------------------------- frame selection
