@@ -23,7 +23,7 @@ export const LABEL: Record<HealthState, string> = { valid: "Calibration valid", 
 export const PART_LABEL: Record<HealthPart, string> = { cameras: "Cameras", lasers: "Lasers", imu: "Motion sensor (IMU)" };
 export const STEPS: Record<HealthAction["step"], string> = {
   check: "Run the calibration check",
-  stereo: "Redo the camera calibration, then the lasers and the motion sensor (a new camera calibration needs them again)",
+  stereo: "Redo the camera calibration (the lasers and the motion sensor are kept when they still fit; the app says so when one must be redone)",
   lasers: "Redo the laser calibration",
   imu: "Redo the motion sensor calibration",
 };

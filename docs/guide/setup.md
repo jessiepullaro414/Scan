@@ -357,11 +357,12 @@ As in [Step 5](#step-5-lasers), the picture gets darker while the check runs: th
 2. Show the board at 3 to 5 different distances, with every laser line on its white margin.
 3. Press Enter (**Finish & check**).
 
-The result is one of three:
+The result is one of four:
 
 | Result | Meaning | What to do |
 |---|---|---|
 | **Calibration valid** | The cameras and the lasers match the saved calibration. | Nothing: scan away. |
+| **Usable: Make mesh can correct the height between the cameras** | Everything passed, except that the left and right pictures are 0.3 px to under 0.6 px apart in height. Make mesh corrects this from each scan's own laser lines when the scan shows enough of them (not at Preview quality). The live view and live tracking still use the stored calibration. The calibration status then shows **Check recommended for the cameras**, not **Recalibration required**. This needs a horizontal laser calibrated and `self_calibrate` on (in `config.toml` under `[process]`, on by default). From 0.6 px, without those two, or when anything else fails in the same check, the check fails as before. If the lasers were not checked as well, the result reads **Height mismatch, lasers not checked**: run the check again with the lasers on. | Nothing, or redo the Cameras step when you want the live view and live tracking at their best. |
 | **The calibration needs attention** | Something moved. The advice says which step to redo. | Follow the advice. |
 | **Cameras fine, lasers not checked** | The cameras match the saved calibration, but the check saw no laser point, so it could not judge the lasers. This is neither a pass nor a failure. The calibration's age is not reset, and no **Recalibration required** appears for it. | Turn the lasers on, hold the board so each laser line crosses the white margin around the pattern, and run the check again. |
 
@@ -520,7 +521,7 @@ The other boxes:
 | **Not yet: here's why** | The calibration could not be worked out from the views. | Follow the advice and add views. |
 | **Left and right cameras are swapped** | The right camera's picture arrives as the left one. | Turn on **Swap left and right** on the Connect step, reconnect, and start the camera calibration over. |
 | **Save a calibration below the quality bar?** | The result is graded below the bar. | Follow the advice, or **Save anyway**. |
-| **Saving a new camera calibration resets the lasers and the motion sensor** | A new camera calibration drops the laser and IMU calibration. | Redo **Lasers** and **Motion sensor (IMU)** after saving. |
+| **Saving a new camera calibration keeps the lasers and the motion sensor when they still fit** | The app works the laser and motion sensor calibration out again with the new cameras. | Nothing. When one must be redone, the result page says so and has a button to that step. |
 | **The calibration session was closed** | The device disconnected, or the session was cancelled elsewhere. | Start the step again. The captured views are kept on disk. |
 | **The calibration didn't finish** | Working out the calibration failed. | Try again; your views are kept. |
 | **Class 3R lasers** | The step turns the lasers on. | Point the scanner at a wall or the board. Never look into the beams. |

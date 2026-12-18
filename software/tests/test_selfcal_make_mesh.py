@@ -73,7 +73,11 @@ def test_the_stored_calibration_is_still_judged(rec, tracked, tmp_path):
     assert a["median_px"] > 0.3 and abs(a["median_px"] - b["median_px"]) < 0.02
     assert plain["health_status"]["state"] == tracked.rep["health_status"]["state"] == "recalibrate"
     assert health.lines_of_report(plain) and health.lines_of_report(tracked.rep) == []  # its lasers: not judged by it
-    assert "corrected from its laser lines" in tracked.rep["health_status"]["reason"]
+    # calwords: the status says the stored calibration's mismatch was corrected for this scan; at 0.6 px or more it is
+    # still Recalibration required (ohs.calib.health.MENDED_ROWS_PX)
+    reason = tracked.rep["health_status"]["reason"]
+    assert "Make mesh corrected the calibration for this scan from its own laser lines." in reason, reason
+    assert reason.endswith("A mismatch this large is too much to leave to it."), reason
     assert "corrected" not in plain["health_status"]["reason"]
     item = health.scan_item(tracked.rep, when="2026-12-16T10:00:00+00:00", calibration="stored-one")
     assert item["health"]["calibration"]["id"] == "stored-one"

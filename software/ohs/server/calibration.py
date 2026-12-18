@@ -2364,7 +2364,10 @@ class CalibrationManager:
             ctx.progress(0.93, "Checking the result…", force=True)
             res = calib_results.build_result(kind, value, report if isinstance(report, dict) else {"report": report},
                                              view_ids=snap["views"], target=s.calib, truth=s.truth, sim=s.sim,
-                                             lines=s.lines, turned=bool(s.turned()))
+                                             lines=s.lines, turned=bool(s.turned()),
+                                             lasers_calibrated=calib_results.corrects_height(s.calib),
+                                             self_calibrate=bool(getattr(getattr(st.cfg, "process", None),
+                                                                         "self_calibrate", False)))
             s.carry = None
             if kind == "stereo" and res["grade"] != "failed":  # calkeep: the lasers and the motion sensor carry over
                 s.carry = self._carry(s, value, ctx)
@@ -2384,8 +2387,11 @@ class CalibrationManager:
             safe_call("writing the report", lambda: capture.write_report(full, Path(rec) / f"calib_report_{kind}.json"))
             s.finish_solve(res, full, value)
             if kind == "check":
-                parts = calib_results.check_failed_parts(report if isinstance(report, dict) else {}, bool(s.sim))
-                st.setup.record_last_check(s.target, res["ok"], res["verdict"], parts=parts)
+                mended = res.get("rows_mended_px")  # a height mismatch Make mesh corrects: the cameras did not fail
+                parts = calib_results.check_failed_parts(report if isinstance(report, dict) else {}, bool(s.sim),
+                                                         rows_mended=mended is not None)
+                st.setup.record_last_check(s.target, res["ok"], res["verdict"], parts=parts, rows_mended_px=mended,
+                                           verdict_unmended=res.get("verdict_unmended"))
                 safe_call("publishing the setup", st.setup.publish)
             if res["grade"] == "failed":
                 raise ApiError(422, f"{res['headline']}: {res['verdict']}",

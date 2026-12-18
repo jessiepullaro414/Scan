@@ -3,7 +3,7 @@
  * with what to do and a Start button. While capturing: the live view with its overlays, the side
  * panel and the views strip (keyboard: Space, Enter, Backspace, Esc). After a solve: the result.
  */
-import { Aperture, Crosshair, Grid3x3, Play, RotateCcw, TriangleExclamationPoint, X, Zap } from "lucide-react";
+import { Aperture, Crosshair, Grid3x3, Info, Play, RotateCcw, TriangleExclamationPoint, X, Zap } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { CalibKind, CalibSession } from "../../api/types";
 import { Badge } from "../../components/ui/Badge";
@@ -291,8 +291,8 @@ function Intro({ kind, other }: { kind: CalibKind; other: CalibSession | null })
           </Callout>
         ) : null}
         {dropsOthers ? (
-          <Callout tone="neutral" icon={TriangleExclamationPoint} title="Saving a new camera calibration resets the lasers and the motion sensor">
-            They're measured from the cameras, so they're dropped when you save a new one: redo those two steps after (about 4 minutes).
+          <Callout tone="neutral" icon={Info} title="Saving a new camera calibration keeps the lasers and the motion sensor when they still fit">
+            They're measured from the cameras, so the app works them out again with the new cameras. The result says when one must be redone.
           </Callout>
         ) : null}
         {startError ? <ErrorCallout title={`Couldn't start the ${lcFirst(meta.title)}`} err={startError} here={kind} onRetry={() => void start(kind)} onDismiss={clearError} /> : null}

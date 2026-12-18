@@ -69,7 +69,9 @@ mesh, the tracker's residual and its rotation against the gyro's (also ``jump_de
 ``per_frame`` row). It only measures: the mesh, the poses and the laser points are the same without
 it. Should it fail, the scan is still written and the block is ``{"version", "error"}``.
 ``report["health_status"]`` (H3) is what that block alone says: Valid, Check recommended or
-Recalibration required, the part and why (:func:`ohs.calib.health.scan_status`). It warns only.
+Recalibration required, the part and why (:func:`ohs.calib.health.scan_status`). It warns only. A scan that corrected its
+calibration says so in it, and a left/right height mismatch under 0.6 px that it corrected is "Check recommended" at
+most (:data:`ohs.calib.health.MENDED_ROWS_PX`).
 
 Ground-truth trajectory errors are computed after aligning the estimated world frame with the
 ground truth at the first tracked frame: ``A = T_gt[f] @ inv(T_est[f])`` and per frame
@@ -1466,11 +1468,10 @@ def process_recording(
                 report["health_status"] = calib_health.scan_status(
                     report["health"], tracking_model=report["params"]["compute"]["tracking_model"],
                     lines=calib_health.lines_of_report(report), frames=report["frames"]["processed"],
-                    cpu_path=calib_health.cpu_path_case(report))
-                st = report["health_status"]
-                if mending is not None and mending["used"] and st["state"] != "valid" and st.get("reason"):
-                    # it is about the stored calibration: say that this mesh was not made with it as it is
-                    st["reason"] += " This scan's mesh was made with the calibration corrected from its laser lines."
+                    cpu_path=calib_health.cpu_path_case(report),
+                    # Make mesh corrected the calibration: the status says so itself (and reads the height mismatch
+                    # that was corrected as "Check recommended" under 0.6 px)
+                    mended=bool(mending is not None and mending["used"]))
             except Exception as exc:  # noqa: BLE001 - a status must not cost the scan
                 log.warning("the calibration status of the scan failed: %s", exc, exc_info=True)
         report["per_frame"] = rows

@@ -113,11 +113,13 @@ never blocks a scan. The rules, in the order they are applied:
 4. **The last 2-minute check**, if it ran after the last save: failed is "Recalibration required"
    for the parts it failed (``last_check["parts"]``; unknown for a check from before that key).
    A check with ``ok`` None (the cameras passed, the lasers were not checked) is neither: it finds
-   nothing and does not reset the age, but its cameras' rows count as in order.
+   nothing and does not reset the age, but its cameras' rows count as in order. A check that found a height
+   mismatch Make mesh corrects (``last_check["rows_mended_px"]``, :data:`MENDED_ROWS_PX`) is "Check recommended"
+   for the cameras, whatever else it found; a scan that corrected itself is read the same way (rule 1).
    Its age: when neither it nor a calibration step happened in :data:`BOARD_CHECK_MAX_AGE_DAYS`
    days, "Check recommended" for the calibration as a whole.
 5. **The worst wins**: Recalibration required over Check recommended over Valid; on a tie the
-   cameras first (redoing them redoes the rest), then the lasers, then the IMU. Every finding
+   cameras first (the lasers and the IMU are measured through them), then the lasers, then the IMU. Every finding
    that is not Valid is listed in ``reasons``.
 """
 from __future__ import annotations
@@ -131,8 +133,8 @@ from typing import Any, Sequence
 
 __all__ = ["PARTS", "Limit", "LIMITS", "CPU_PATH", "DROPPED", "laser_family", "values",
            "STATES", "STATE_LABELS", "STEPS", "BOARD_CHECK_MAX_AGE_DAYS", "SCANS_WINDOW", "SCANS_AGREE",
-           "BOTH_LINES_RATIO", "LAUNCH_CHECK_PX", "MIN_FRAMES", "STATUS_VERSION", "read_scan", "scan_status", "status",
-           "scan_item", "trim_block", "calibration_key", "lines_of_report", "cpu_path_case", "CPU_PATH_MIN_WIDTH",
+           "BOTH_LINES_RATIO", "LAUNCH_CHECK_PX", "MENDED_ROWS_PX", "MIN_FRAMES", "STATUS_VERSION", "read_scan", "scan_status", "status",
+           "scan_item", "trim_block", "read_last_check", "calibration_key", "lines_of_report", "cpu_path_case", "CPU_PATH_MIN_WIDTH",
            "CPU_PATH_WEIGHT_THRESHOLD", "CPU_CASES", "TEMPERATURE_C", "temperature_findings", "step_temperature_changes"]
 
 PARTS = ("cameras", "lasers", "imu")
@@ -246,6 +248,13 @@ BOTH_LINES_RATIO = 2.0
 #: scene, 0.05 deg 0.67-0.71 px (the existing "drift" alert, unchanged). So the scans' "recalibrate"
 #: limit is used, as a "check": one look at three idle frames, confirmed by the 2-minute check.
 LAUNCH_CHECK_PX = LIMITS["row_error"].recalibrate
+#: a left/right height mismatch under this (px) that Make mesh corrects from each scan's laser lines
+#: (:mod:`ohs.calib.selfcal`, ``[process] self_calibrate``) is "Check recommended" at most, not "Recalibration
+#: required": a calibration check that found it with the lasers calibrated and the setting on
+#: (``last_check["rows_mended_px"]``, :func:`ohs.server.calib_results.build_result`), and a scan that corrected
+#: itself (:func:`read_scan`'s ``mended``). On three real scans the correction made the scan better on all three
+#: (owner's decision 2026-12-18). From here on it is as before: too much to leave to the correction.
+MENDED_ROWS_PX = 0.6
 #: the fewest processed frames for a scan's laser and IMU signs to be judged. H2's limits were
 #: measured on 90-120-frame scans; on 12-frame pieces of the speckled bracket the true calibration's
 #: horizontal line read 0.04-0.11 mm off the mesh (30 frames: 0.03-0.08; 90 frames: 0.016), past both
@@ -269,8 +278,8 @@ _WARM_UP = "15 to 20 minutes"
 #: the wizard step of each action (``SetupState.steps`` ids) and its words
 STEPS: dict[str, str] = {
     "check": "Run the calibration check",
-    "stereo": "Redo the camera calibration, then the lasers and the motion sensor (a new camera calibration needs them "
-              "again)",
+    "stereo": "Redo the camera calibration (the lasers and the motion sensor are kept when they still fit; the app says "
+              "so when one must be redone)",
     "lasers": "Redo the laser calibration",
     "imu": "Redo the motion sensor calibration",
 }
@@ -327,8 +336,12 @@ def cpu_path_case(report: dict | None) -> str | None:
 
 
 def read_scan(block: dict | None, *, tracking_model: str | None = None, lines: Sequence[str] | None = None,
-              frames: int | None = None, cpu_path: str | None = None) -> dict:
+              frames: int | None = None, cpu_path: str | None = None, mended: bool = False) -> dict:
     """What one scan's health block says, part by part (module docstring, rule 1).
+
+    ``mended``: Make mesh corrected this scan's calibration from its laser lines (``report["self_calibration"]["used"]``):
+    its row error, measured with the stored calibration, is then "check" at most under :data:`MENDED_ROWS_PX`, and its
+    camera finding carries ``mended`` True.
 
     ``tracking_model``: ``report["params"]["compute"]["tracking_model"]`` (``"gpu"``: every kept sign
     holds). ``cpu_path``: :func:`cpu_path_case` of the scan's report (on the CPU path: ``"full"``, every
@@ -359,6 +372,8 @@ def read_scan(block: dict | None, *, tracking_model: str | None = None, lines: S
     sign("row_error", row_lim, row, True)
     if row_lv is not None:
         parts["cameras"] = {"level": row_lv, "kind": "rows", "value": row}
+        if mended and row_lv >= 2:  # the scan corrected it: Part B's level (MENDED_ROWS_PX)
+            parts["cameras"].update(level=1 if _shown(row) < MENDED_ROWS_PX else 2, mended=True)
 
     per_line = _at(block, ("laser_mesh", "per_line"))
     per_line = per_line if isinstance(per_line, dict) else {}
@@ -411,11 +426,29 @@ def _subject(k: int, n: int) -> tuple[str, str]:
 
 #: why the scans' limit for the left/right height mismatch is lower than the calibration check's (UX_PLAN U4)
 _SCANS_FINER = "scans measure this more finely than the calibration check, so their limit is lower)."
+#: what to do about a height mismatch that Make mesh corrects (MENDED_ROWS_PX)
+_MENDED_ACTION = "Redo the camera calibration when you want the live view and live tracking at their best"
+#: what Make mesh does about it, no more (ohs.calib.selfcal: only with enough laser lines, not at Preview quality)
+_MENDED_CAN = ("Make mesh corrects this from each scan's own laser lines when the scan shows enough of them (not at "
+               "Preview quality)")
+
+
+def _shown(v: float) -> float:
+    """A height mismatch as the words show it (two decimals): the band is judged on that, so "0.60 px" is never mild."""
+    return round(abs(float(v)), 2)
 
 
 def _scan_words(part: str, f: dict, subj: str, s: str) -> tuple[str, dict | None, dict | None]:
     """``(sentence, action, then)`` of a scan finding at level 1 or 2."""
     lv = f["level"]
+    if part == "cameras" and f["kind"] == "rows" and f.get("mended"):  # Make mesh corrected it (MENDED_ROWS_PX)
+        head = (f"{subj} show{s} the stored calibration with a left/right height mismatch of {f['value']:.2f} px; Make "
+                f"mesh corrected the calibration for {'this scan' if s else 'them'} from {'its' if s else 'their'} own "
+                "laser lines.")
+        if lv >= 2 or _shown(f["value"]) >= MENDED_ROWS_PX:  # never the mild words from MENDED_ROWS_PX on
+            return f"{head} A mismatch this large is too much to leave to it.", _action("stereo"), None
+        return (f"{head} The live view and live tracking still use the stored calibration: redo the Cameras step when "
+                "you want those at their best.", _action("stereo", _MENDED_ACTION), None)
     if part == "cameras" and f["kind"] == "rows":
         lim = LIMITS["row_error"]
         if lv >= 2:
@@ -489,8 +522,7 @@ def temperature_findings(block: dict | None, limit: float = TEMPERATURE_C) -> li
             what = "camera" if part == "cameras" else "laser"
             reason = (f"The scanner was {d:.1f} °C warmer than when the {words} were calibrated. Calibrate the {words} "
                       f"again once the scanner has been on for {_WARM_UP}.")
-            act = _action(step, f"Once the scanner has been on for {_WARM_UP}, redo the {what} calibration"
-                          + (" (then the lasers and the motion sensor again)" if part == "cameras" else ""))
+            act = _action(step, f"Once the scanner has been on for {_WARM_UP}, redo the {what} calibration")
         else:
             reason = (f"The scanner was {-d:.1f} °C colder than when the {words} were calibrated: let it warm up for "
                       f"{_WARM_UP} before you scan.")
@@ -520,6 +552,8 @@ def _from_scans(readings: list[tuple[dict, dict]], window: int, agree: int) -> t
             if len(hit) >= agree:
                 levels[part] = lv
                 f = dict(hit[0], level=lv)
+                if f.get("mended") and not all(h.get("mended") for h in hit):
+                    f.pop("mended")  # "corrected" is said only when every scan it speaks for was corrected
                 subj, s = _subject(len(hit), len(judged))
                 text, act, then = _scan_words(part, f, subj, s)
                 findings.append({"source": "scans", "level": lv, "part": part, "reason": text, "action": act,
@@ -556,8 +590,11 @@ def _ago(when: datetime | None, now: datetime) -> str:
 
 
 # --------------------------------------------------------------------------- the joined status
-def _launch_finding(lc: dict | None, saved: datetime | None, passed: datetime | None) -> tuple[dict | None, bool]:
-    """``(finding or None, whether it speaks for the calibration)`` from the launch check (rule 3)."""
+def _launch_finding(lc: dict | None, saved: datetime | None, passed: datetime | None,
+                    mended: bool = False) -> tuple[dict | None, bool]:
+    """``(finding or None, whether it speaks for the calibration)`` from the launch check (rule 3). ``mended``: a
+    calibration check after the last save found a height mismatch Make mesh corrects (:func:`read_last_check`): a
+    start-up check under :data:`MENDED_ROWS_PX` is that same mismatch, already in the status, and adds nothing."""
     if not isinstance(lc, dict):
         return None, False
     when = _time(lc.get("when"))
@@ -565,6 +602,8 @@ def _launch_finding(lc: dict | None, saved: datetime | None, passed: datetime | 
         return None, False  # it checked the calibration before the last save
     state = lc.get("state")
     dv = _num(lc.get("dv_px"))
+    if mended and state == "ok" and dv is not None and _shown(dv) < MENDED_ROWS_PX:
+        return None, False
     answered = passed is not None and passed >= when  # a 2-minute check after it found the rows in order
     if state == "ok" and dv is not None and dv >= LAUNCH_CHECK_PX and not answered:
         return ({"source": "launch_check", "level": 1, "part": "cameras",
@@ -614,6 +653,14 @@ def _board_findings(last: dict | None, saved: datetime | None, now: datetime,
         out.append({"source": "board_check", "level": 2, "part": part,
                     "reason": f"The last calibration check did not pass ({_ago(when, now)}): {verdict}.",
                     "action": act, "then": None, "kind": "board_check_failed", "value": parts or None})
+    mended = _num(last.get("rows_mended_px")) if current else None
+    if mended is not None:  # a height mismatch Make mesh corrects (read_last_check): "Check recommended" at most
+        out.append({"source": "board_check", "level": 1, "part": "cameras",
+                    "reason": (f"The last calibration check ({_ago(when, now)}) found a left/right height mismatch of "
+                               f"{mended:.2f} px. {_MENDED_CAN}; the live view and live tracking still use the stored "
+                               "calibration."),
+                    "action": _action("stereo", _MENDED_ACTION), "then": None, "kind": "rows_mended",
+                    "value": mended})
     # its age: from the later of the last passed check and the last calibration step
     fresh = max([t for t in (passed, saved) if t is not None], default=None)
     if fresh is not None:
@@ -625,6 +672,20 @@ def _board_findings(last: dict | None, saved: datetime | None, now: datetime,
                         "reason": f"{what}; a check every {max_age_days:g} days or so catches a slow drift early.",
                         "action": _action("check"), "then": None, "kind": "age", "value": round(days, 1)})
     return out, passed, rows_ok
+
+
+def read_last_check(last: dict | None, mends_rows: bool) -> dict | None:
+    """The last check as the status reads it now. One that found a height mismatch Make mesh corrects
+    (``rows_mended_px``) stands as it is while ``mends_rows``; else (the setting turned off since, or no level laser any
+    more) it is the failed check it would have been: the cameras failed, with its words then (``verdict_unmended``)."""
+    if not isinstance(last, dict) or _num(last.get("rows_mended_px")) is None or mends_rows:
+        return last
+    out = {k: v for k, v in last.items() if k not in ("rows_mended_px", "verdict_unmended")}
+    parts = [p for p in (last.get("parts") or []) if p != "cameras"]
+    verdict = last.get("verdict_unmended") or (f"It found a left/right height mismatch of "
+                                               f"{float(last['rows_mended_px']):.2f} px (want under 0.3 px).")
+    out.update(ok=False, parts=["cameras", *parts], verdict=verdict)
+    return out
 
 
 def _answered(reading: dict, scan_time: datetime | None, passed: datetime | None) -> dict:
@@ -711,13 +772,15 @@ def _cpu_note(readings: list[dict]) -> str | None:
 
 
 def scan_status(block: dict | None, *, tracking_model: str | None = None, lines: Sequence[str] | None = None,
-                frames: int | None = None, cpu_path: str | None = None) -> dict:
+                frames: int | None = None, cpu_path: str | None = None, mended: bool = False) -> dict:
     """The status of one scan, from its own health block alone (written into its ``report.json`` as
     ``health_status``): what this scan saw, with no launch check, board check or other scan, so one
     scan is enough here. The same shape as :func:`status`, plus ``signs`` (what each kept sign read).
     ``cpu_path``: :func:`cpu_path_case` of the scan's report (:func:`read_scan`). The scan's temperature against
-    its camera and laser steps adds its findings too (:func:`temperature_findings`, kind ``"temperature"``)."""
-    r = read_scan(block, tracking_model=tracking_model, lines=lines, frames=frames, cpu_path=cpu_path)
+    its camera and laser steps adds its findings too (:func:`temperature_findings`, kind ``"temperature"``).
+    ``mended``: Make mesh corrected the scan's calibration from its laser lines (:func:`read_scan`); a status that is
+    not valid then says that the mesh was made with the corrected one (the height mismatch's own words say it)."""
+    r = read_scan(block, tracking_model=tracking_model, lines=lines, frames=frames, cpu_path=cpu_path, mended=mended)
     findings, levels, _ = _from_scans([({}, r)], 1, 1)
     findings += temperature_findings(block)  # X4l: warmer or colder than the camera / laser step, a warning only
     judged = ["motion sensor" if p == "imu" else PART_LABELS[p].lower() for p in PARTS if levels[p] is not None]
@@ -726,13 +789,24 @@ def scan_status(block: dict | None, *, tracking_model: str | None = None, lines:
     else:
         valid = "This scan has too little to judge the calibration by."
     note = _cpu_note([r])
-    return _join(findings, levels, valid, note, {"source": "scan", "signs": r["signs"]})
+    out = _join(findings, levels, valid, note, {"source": "scan", "signs": r["signs"]})
+    cam = r["parts"]["cameras"] or {}
+    said = cam.get("mended") and out["reasons"] and out["reasons"][0]["part"] == "cameras" \
+        and out["reasons"][0]["kind"] == "rows"
+    if mended and out["state"] != "valid" and out.get("reason") and not said:
+        # it is about the stored calibration: say that this mesh was not made with it as it is
+        out["reason"] += " This scan's mesh was made with the calibration corrected from its laser lines."
+    return out
 
 
 def status(*, saved: Any = None, launch_check: dict | None = None, last_check: dict | None = None,
            scans: Sequence[dict] = (), now: Any = None, max_age_days: float = BOARD_CHECK_MAX_AGE_DAYS,
-           window: int = SCANS_WINDOW, agree: int = SCANS_AGREE) -> dict:
+           window: int = SCANS_WINDOW, agree: int = SCANS_AGREE, mends_rows: bool = False) -> dict:
     """The calibration's status (module docstring, rules 1-5), for the setup state.
+
+    ``mends_rows``: Make mesh can correct a height mismatch now (``[process] self_calibrate`` on and a level laser,
+    :func:`ohs.server.calib_results.corrects_height`); False, the default, when not known. A last check that found one
+    (``rows_mended_px``) is read with it (:func:`read_last_check`).
 
     ``saved``: when the calibration was last saved (its newest step; ISO text or datetime): checks
     from before it judged another calibration and do not count. ``launch_check``: the setup state's
@@ -750,14 +824,16 @@ def status(*, saved: Any = None, launch_check: dict | None = None, last_check: d
     ({used, window, agree})}``."""
     now_t = _time(now) or datetime.now(timezone.utc)
     saved_t = _time(saved)
+    last_check = read_last_check(last_check, mends_rows)
     board, passed, rows_ok = _board_findings(last_check, saved_t, now_t, max_age_days)
-    launch, launch_ok = _launch_finding(launch_check, saved_t, rows_ok)
+    band = any(f["kind"] == "rows_mended" for f in board)
+    launch, launch_ok = _launch_finding(launch_check, saved_t, rows_ok, mended=band)
     items = sorted((s for s in scans if isinstance(s, dict)),
                    key=lambda s: _time(s.get("when")) or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
     readings = []
     for it in items:
         r = read_scan(it.get("health"), tracking_model=it.get("tracking_model"), lines=it.get("lines"),
-                      frames=it.get("frames"), cpu_path=it.get("cpu_path"))
+                      frames=it.get("frames"), cpu_path=it.get("cpu_path"), mended=it.get("mended") is True)
         readings.append((it, _answered(r, _time(it.get("when")), rows_ok)))
     scan_f, levels, used = _from_scans(readings, window, agree)
     findings = board + scan_f + ([launch] if launch else [])
@@ -820,7 +896,12 @@ def report_status(report: dict) -> dict | None:
     if not isinstance(block, dict) or "error" in block:
         return None
     return scan_status(block, lines=lines_of_report(report), frames=_at(report, ("frames", "processed")),
-                       **path_of(report))
+                       mended=mended_report(report), **path_of(report))
+
+
+def mended_report(report: dict | None) -> bool:
+    """Make mesh corrected this scan's calibration from its laser lines (``report["self_calibration"]["used"]``)."""
+    return _at(report, ("self_calibration", "used")) is True
 
 
 def lines_of_report(report: dict) -> list[str]:
@@ -840,7 +921,8 @@ def scan_item(report: dict, *, when: str | None = None, scan: dict | None = None
     if block is None:
         return None
     return {"health": block, **path_of(report), "lines": lines_of_report(report),
-            "frames": _at(report, ("frames", "processed")), "when": when, "scan": scan, "calibration": calibration}
+            "frames": _at(report, ("frames", "processed")), "when": when, "scan": scan, "calibration": calibration,
+            "mended": mended_report(report)}
 
 
 def _rounded(x: Any) -> Any:

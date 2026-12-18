@@ -1530,7 +1530,7 @@ export class MockCalib {
       headline: ok ? CHECK_STATE.ok : CHECK_HEADLINE_FAILED,
       verdict: ok
         ? `The check passed: left and right match in height to ${dv.toFixed(2)} px${lasers ? ` and the laser points lie within ${dl.toFixed(2)} mm of their lines` : ""}. Nothing to do: scan away.`
-        : `Left and right differ in height by ${dv.toFixed(1)} px: something moved, a knock or heat. Redo the camera calibration, then the lasers and the motion sensor.`,
+        : `The left and right pictures no longer line up (${dv.toFixed(2)} px apart in height; under 0.3 px is wanted): calibrate the cameras again (step 4). The lasers and the motion sensor are kept when they still fit.`,
       metrics: [
         { label: "Left/right height mismatch", value: `${dv.toFixed(2)} px (want < 0.3 px)`, ok, help: "The same board corner must sit at the same height in the left and the right picture." },
         { label: "How well the corners fit", value: `${(0.22 + r() * 0.08 + (drift ? 0.5 : 0)).toFixed(2)} px`, ok: !drift, help: "How well the saved lens model explains the board corners in these views." },

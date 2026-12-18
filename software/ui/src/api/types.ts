@@ -430,7 +430,8 @@ export type SetupState = {
   print_check: PrintCheck | null; // null for the sim target (its board is virtual and exact)
   board: BoardInfo;
   launch_check: LaunchCheck | null;
-  last_check: { when: string; ok: boolean | null; verdict: string; parts?: HealthPart[] } | null;
+  // rows_mended_px: the check found a left/right height mismatch that Make mesh corrects (calwords): "usable", not failed
+  last_check: { when: string; ok: boolean | null; verdict: string; parts?: HealthPart[]; rows_mended_px?: number; verdict_unmended?: string } | null;
   /** H3: the calibration's status (null without a calibration; absent from an older engine). It warns, never blocks. */
   calibration_health?: CalibHealth | null;
 };
@@ -567,6 +568,10 @@ export type CalibResult = {
   planes?: CalibPlaneRow[];
   /** information, not advice (e.g. two lasers of a direction lit from each other's wire); absent when none. */
   notes?: string[];
+  /** check only: the left/right height mismatch (px) Make mesh corrects, when the check passed it as "usable" (calwords). */
+  rows_mended_px?: number;
+  /** check only, with rows_mended_px: what the check says when Make mesh cannot correct it (the setting off since). */
+  verdict_unmended?: string;
 };
 
 export type CalibPlaneRow = {

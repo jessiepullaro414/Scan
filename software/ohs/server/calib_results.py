@@ -710,15 +710,16 @@ def _imu(value: Any, report: dict, truth: tuple | None) -> dict:
 
 
 # --------------------------------------------------------------------------- check
-def check_failed_parts(report: dict, sim: bool = False) -> list[str]:
+def check_failed_parts(report: dict, sim: bool = False, rows_mended: bool = False) -> list[str]:
     """The parts the calibration check found off (``"cameras"``, ``"lasers"``, ``"imu"``), from the
     engine's check report: kept with the last check for the calibration's status to name (H3). On
-    the simulator the IMU part does not count (see :func:`_check`)."""
+    the simulator the IMU part does not count (see :func:`_check`). ``rows_mended``: the check's result found a
+    height mismatch that Make mesh corrects (its ``rows_mended_px``): the cameras did not fail."""
     st = report.get("stereo") or {}
     la = report.get("lasers") or {}
     imu = report.get("imu") or {}
     out = []
-    if st.get("ok") is False:
+    if st.get("ok") is False and not rows_mended:
         out.append("cameras")
     if isinstance(la.get("lasers"), dict) and any(isinstance(e, dict) and e.get("ok") is False
                                                   for e in la["lasers"].values()):
@@ -732,6 +733,47 @@ def check_failed_parts(report: dict, sim: bool = False) -> list[str]:
 #: these the same): mean left/right height mismatch (px) and board scale error (%)
 RECT_DV_PX = 0.3
 RECT_SCALE_PCT = 0.5
+#: from RECT_DV_PX to under this (as shown, two decimals), with a level laser (:func:`corrects_height`) and
+#: ``[process] self_calibrate`` on, and nothing else failing, the height mismatch is one Make mesh can correct from the
+#: scans' laser lines (:mod:`ohs.calib.selfcal`): the check is "usable", not failed
+MENDED_DV_PX = 0.6  # ohs.calib.health.MENDED_ROWS_PX (a test keeps them the same)
+#: what the check says of such a mismatch, and its advice (selfcal corrects a scan only when it sees enough laser lines
+#: and the correction holds on the parts of the scan it was not fitted to; not at Preview quality, not with dots)
+_MENDED_CAN = ("Make mesh corrects this from each scan's own laser lines when the scan shows enough of them (not at "
+               "Preview quality)")
+_MENDED_WORDS = (f"{_MENDED_CAN}. The live view and live tracking still use the stored calibration: redo the Cameras "
+                 "step (step 4) when you want those at their best.")
+_MENDED_ADVICE = "Redo the Cameras step (step 4) when you want the live view and live tracking at their best."
+_REST_KEPT = "The lasers and the motion sensor are kept when they still fit."
+
+
+def corrects_height(calib: Any) -> bool:
+    """Whether Make mesh's correction from the laser lines (:mod:`ohs.calib.selfcal`) can see a left/right height
+    mismatch with ``calib``'s laser sheets: it needs a level line (only a level line closes on the height directly; an
+    upright one sees it only through its slope), among the sheets it measures with (the ones
+    :func:`ohs.calib.selfcal.line_closures` takes: ``ohs.track.curve_ba._curve_lasers``, by
+    :func:`ohs.vision.laser.plane_family`). False without a calibration or laser sheets."""
+    if calib is None or not getattr(calib, "lasers", None):
+        return False
+    from ohs.track.curve_ba import _curve_lasers
+    from ohs.vision.laser import plane_family
+
+    try:
+        _, _, planes, left_out = _curve_lasers(calib)
+    except Exception:  # noqa: BLE001 - a calibration it cannot read: no correction is promised
+        log.warning("could not tell whether the laser sheets see the height between the cameras", exc_info=True)
+        return False
+    return any(plane_family(p) == "horizontal" for n, p in planes.items() if n not in left_out)
+
+
+def _rows_mended(st: dict, la: dict, imu: dict, dv: float | None, scale: float | None, lasers_calibrated: bool,
+                 self_calibrate: bool) -> bool:
+    """The cameras failed the check on the height mismatch alone, nothing else failed, and it is one Make mesh can
+    correct (:data:`MENDED_DV_PX`): from RECT_DV_PX to under MENDED_DV_PX as shown (two decimals), a level laser
+    (``lasers_calibrated``, :func:`corrects_height`), ``self_calibrate`` on, the scale within its limit."""
+    return bool(lasers_calibrated and self_calibrate and st.get("ok") is False and dv is not None
+                and RECT_DV_PX <= dv and round(dv, 2) < MENDED_DV_PX and (scale is None or abs(scale) < RECT_SCALE_PCT)
+                and la.get("ok") is not False and imu.get("ok") is not False)
 
 
 def _check_findings(st: dict, la: dict, imu: dict, dv: float | None, scale: float | None) -> list[str]:
@@ -748,14 +790,14 @@ def _check_findings(st: dict, la: dict, imu: dict, dv: float | None, scale: floa
                        "of both cameras, then run the check again.")
         elif dv >= RECT_DV_PX:
             out.append(f"The left and right pictures no longer line up ({dv:.2f} px apart in height; under "
-                       f"{RECT_DV_PX:g} px is wanted): calibrate the cameras again (step 4), then the lasers.")
+                       f"{RECT_DV_PX:g} px is wanted): calibrate the cameras again (step 4). {_REST_KEPT}")
         elif scale is not None and abs(scale) >= RECT_SCALE_PCT:
             # scale_error_pct = (measured / printed - 1) x 100: positive, the cameras measure the board too large
             out.append(f"The cameras measure the board {abs(scale):.2f} % too {'large' if scale > 0 else 'small'} "
                        f"(within {RECT_SCALE_PCT:g} % is wanted): check that the board was printed at 100 % (the "
                        "100 mm bar), then calibrate the cameras again (step 4).")
         else:
-            out.append("The cameras did not pass the check: calibrate the cameras again (step 4), then the lasers.")
+            out.append(f"The cameras did not pass the check: calibrate the cameras again (step 4). {_REST_KEPT}")
     if isinstance(la.get("lasers"), dict):
         for n, e in la["lasers"].items():
             if not isinstance(e, dict) or e.get("ok") is not False:
@@ -777,7 +819,8 @@ def _check_findings(st: dict, la: dict, imu: dict, dv: float | None, scale: floa
     return out
 
 
-def _check(report: dict, truth: tuple | None, sim: bool = False) -> dict:
+def _check(report: dict, truth: tuple | None, sim: bool = False, lasers_calibrated: bool = False,
+           self_calibrate: bool = False) -> dict:
     st = report.get("stereo") or {}
     la = report.get("lasers") or {}
     imu = report.get("imu") or {}
@@ -791,6 +834,14 @@ def _check(report: dict, truth: tuple | None, sim: bool = False) -> dict:
         elif report["ok"]:
             report["verdict"] = "good"
     dv, scale = _num(st.get("mean_abs_dv_px")), _num(st.get("scale_error_pct"))
+    mended = _rows_mended(st, la, imu, dv, scale, lasers_calibrated, self_calibrate)
+    unmended = None
+    if mended:
+        # a height mismatch Make mesh can correct and nothing else failed: the cameras do not fail the check. What the
+        # check would have said is kept, for when the band no longer applies (the setting off, no level laser)
+        unmended = " ".join(_check_findings(st, la, imu, dv, scale))
+        st = dict(st, ok=True)
+        report = dict(report, stereo=st, ok=None if la.get("not_checked") else True)
     metrics = [
         metric("Left/right height mismatch", "not measured" if dv is None else f"{dv:.2f} px (want < 0.3 px)",
                None if dv is None else dv < 0.3,
@@ -821,6 +872,8 @@ def _check(report: dict, truth: tuple | None, sim: bool = False) -> dict:
                               bool(imu.get("ok")), "How well the motion sensor still matches the camera's motion."))
         if imu.get("ok") is False:
             adv.append(advice("Recalibrate the motion sensor (step 6).", None))
+    if mended:
+        adv.append(advice(_MENDED_ADVICE, "recalibrate_stereo"))
     if st.get("ok") is False:
         adv.insert(0, advice("Recalibrate the cameras (step 4): they may have moved.", "recalibrate_stereo"))
         if scale is not None and abs(scale) >= 0.5 and (dv is None or dv < 0.3):
@@ -830,15 +883,24 @@ def _check(report: dict, truth: tuple | None, sim: bool = False) -> dict:
         adv.insert(0, advice("Turn the lasers on, hold the board so each laser line crosses the white margin "
                              "around the pattern, and run the check again.", "add_views"))
         why = plain_error(la.get("verdict") or "no laser line was seen")
-        verdict = ("The cameras passed the check" + (f": left and right match in height to {dv:.2f} px" if dv is not None
-                                                     else "")
-                   + ". The lasers were not checked: " + why[:1].lower() + why[1:] + ".")
-        r = _result("check", "usable", "Cameras fine, lasers not checked", verdict, metrics, adv, [], truth)
+        cams = (f"Left and right are off by {dv:.2f} px in height (under {RECT_DV_PX:g} px is wanted). {_MENDED_CAN}"
+                if mended else "The cameras passed the check"
+                + (f": left and right match in height to {dv:.2f} px" if dv is not None else ""))
+        verdict = cams + ". The lasers were not checked: " + why[:1].lower() + why[1:] + "."
+        headline = "Height mismatch, lasers not checked" if mended else "Cameras fine, lasers not checked"
+        r = _result("check", "usable", headline, verdict, metrics, adv, [], truth)
         r["ok"] = None
         r["can_save"] = False
+        if mended:
+            r["rows_mended_px"] = round(dv, 4)
+            r["verdict_unmended"] = unmended
         return r
     ok = bool(report.get("ok"))
-    if ok:
+    if ok and mended:
+        grade = "usable"
+        headline = "Usable: Make mesh can correct the height between the cameras"
+        verdict = f"Left and right are off by {dv:.2f} px in height (under {RECT_DV_PX:g} px is wanted). {_MENDED_WORDS}"
+    elif ok:
         wide =(dv is None or dv < 0.15) and all(m < 0.2 for m in meds)
         grade = "excellent" if wide else "good"
         headline = "Calibration valid"
@@ -853,6 +915,10 @@ def _check(report: dict, truth: tuple | None, sim: bool = False) -> dict:
         verdict = " ".join(found) if found else plain_error(report.get("verdict") or "the check failed") + "."
     r = _result("check", grade, headline, verdict, metrics, adv, [], truth)
     r["can_save"] = False
+    if mended:
+        r["ok"] = True  # usable: not failed
+        r["rows_mended_px"] = round(dv, 4)
+        r["verdict_unmended"] = unmended
     return r
 
 
@@ -982,13 +1048,15 @@ def sim_truth(kind: str, value: Any, target: Any, truth: Any) -> tuple[list, dic
 # --------------------------------------------------------------------------- entry points
 def build_result(kind: str, value: Any, report: dict, *, view_ids: Sequence[int] = (), target: Any = None,
                  truth: Any = None, sim: bool | None = None, lines: Sequence[str] | None = None,
-                 turned: bool = False) -> dict:
+                 turned: bool = False, lasers_calibrated: bool = False, self_calibrate: bool = False) -> dict:
     """``CalibResult`` of a successful flow (``value``, ``report`` from ``capture.run_flow``).
 
     ``sim`` (default: a ``truth`` was given) marks a simulator session: its check ignores the
     engine's IMU part, which assumes a still board. ``lines``: the configured lasers, for a laser
     report without ``names`` (default the two standard lasers). ``turned``: [camera] upside_down (the laser
-    result's note on the wiring, :func:`_wired_other_way`).
+    result's note on the wiring, :func:`_wired_other_way`). ``lasers_calibrated`` (the checked calibration has the level
+    laser the correction needs, :func:`corrects_height`) and ``self_calibrate`` (``[process] self_calibrate``): a check's height mismatch from RECT_DV_PX to under
+    MENDED_DV_PX is one Make mesh corrects, and the check is "usable" (``rows_mended_px``), not failed.
     """
     tr = sim_truth(kind, value, target, truth)
     if kind == "stereo":
@@ -998,7 +1066,7 @@ def build_result(kind: str, value: Any, report: dict, *, view_ids: Sequence[int]
     if kind == "imu":
         return _imu(value, report, tr)
     if kind == "check":
-        return _check(report, tr, truth is not None if sim is None else bool(sim))
+        return _check(report, tr, truth is not None if sim is None else bool(sim), lasers_calibrated, self_calibrate)
     raise ValueError(f"unknown calibration kind {kind!r}")
 
 

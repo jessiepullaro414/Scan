@@ -513,7 +513,7 @@ def test_a_scan_warmer_than_the_camera_calibration_warns_about_the_cameras(with_
     assert s["state"] == "check" and s["part"] == "cameras", s["reason"]
     assert s["reason"] == "The scanner was 6.0 °C " + WARMER_CAMERAS, s["reason"]  # 33.00 - 27.05 = 5.95
     assert s["action"] == {"step": "stereo", "text": "Once the scanner has been on for 15 to 20 minutes, redo the camera "
-                                                     "calibration (then the lasers and the motion sensor again)"}
+                                                     "calibration"}
     temp = [r for r in s["reasons"] if r["kind"] == "temperature"]
     assert [(r["part"], r["state"]) for r in temp] == [("cameras", "check"), ("lasers", "check")]
     assert temp[0]["value"] == pytest.approx(5.95) and temp[1]["value"] == pytest.approx(2.89)

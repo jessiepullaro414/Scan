@@ -49,8 +49,18 @@ export const CHECK_HEADLINE_FAILED = "The calibration needs attention";
  * "Excellent" over "Excellent stereo calibration" said it twice).
  */
 export function resultBadge(grade: CalibGrade, kind: CalibKind, ok: boolean | null, headline: string): string | null {
-  // a check's ok is true (passed), false (drifted) or null (the cameras passed, the lasers were not checked)
-  const word = kind === "check" ? (ok === null ? CHECK_STATE.lasersNotChecked : ok ? CHECK_STATE.ok : CHECK_STATE.drifted) : GRADE_WORD[grade];
+  // a check's ok is true (passed), false (drifted) or null (the cameras passed, the lasers were not checked); a check
+  // that passed as "usable" found a height mismatch Make mesh corrects (the server's `rows_mended_px`): its grade
+  const word =
+    kind === "check"
+      ? ok === null
+        ? CHECK_STATE.lasersNotChecked
+        : ok
+          ? grade === "usable"
+            ? GRADE_WORD.usable
+            : CHECK_STATE.ok
+          : CHECK_STATE.drifted
+      : GRADE_WORD[grade];
   return headline.trim().toLowerCase().includes(word.toLowerCase()) ? null : word;
 }
 

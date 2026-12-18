@@ -11517,6 +11517,39 @@ Two independent reviews. A manual capture while the board moves is flagged, not 
 
 **Limits.** Not yet tried on the real scanner. A live check of left against right sharpness is not built.
 
+## A small height mismatch that Make mesh can correct is not a failure (FEATURE_PLAN X4aa, 2026-12-18)
+
+Make mesh corrects the angle between the cameras from a scan's own laser lines when the scan shows enough of them
+(`ohs.calib.selfcal`, `[process] self_calibrate`, on in Studio; not at Preview quality, not with dots, and only when
+the correction holds on the parts of the scan it was not fitted to). On the three real scans the corrected scan was
+better every time (the section on the scan's own calibration, above). Yet the calibration check failed from 0.3 px of
+left/right height mismatch and the status said Recalibration required, which sent the owner through the Cameras step
+again and again for 0.3 to 0.5 px.
+
+Now a check whose **only** fault is that mismatch, from 0.3 px to under 0.6 px as shown (two decimals), with a
+horizontal laser sheet calibrated (only a level line sees the height directly; `calib_results.corrects_height` uses
+the correction's own rule) and the setting on, is "usable" (`rows_mended_px`). The status is Check recommended for the
+cameras at most, and says that the live view and live tracking still use the stored calibration. The status follows
+the setting and the lasers as they are when it is read: switch the setting off later, or lose the horizontal laser,
+and the same recorded check reads Recalibration required again, in its old words. 0.6 px or more, no horizontal
+laser, the setting off, or any other failure in the same check: failed as before.
+
+A scan that corrected itself reads its stored calibration's mismatch the same way (Check recommended under 0.6 px,
+Recalibration required from there, saying in both cases that this scan was corrected); among several scans "corrected"
+is said only when every scan spoken for was corrected.
+
+The words no longer ask for the lasers and the motion sensor after the cameras: they are carried over when they still
+fit (X4y), and the app says when one must be redone.
+
+**Not measured.** The 0.6 px limit is the start-up drift alert's own limit, taken over, not derived. A correction can
+move the laser sheets as well as the camera angle, so how much of a check's mismatch a given scan removes is not shown
+here; the sentences say "can correct", and name when it does not.
+
+Tests: `tests/test_calib_mended_rows.py` (39: the band's edges and rounding, each condition off, also after the fact,
+other failures, lasers not checked, the simulator path, mixed scans; 25 seen failing before),
+`tests/test_selfcal_make_mesh.py` (a corrected scan at 0.63 px stays Recalibration required, in the new words). An
+independent review found three must-fix and five should-fix items in the first version; all are in.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with
