@@ -11,7 +11,7 @@ scan demo (640x400) is pre-generated so ``connect sim`` is instant.
   check, each result checked against the virtual scanner's true calibration (``sim_truth``; run
   with ``-s`` to see the ``SIM_TRUTH`` line), and the device's real calibration path never touched.
 * the device target: a virtual scanner plays the camera; the measured print scale goes into the
-  calibration; saving backs up the old file, drops its lasers and IMU and the camera reloads it.
+  calibration; saving backs up the old file, carries its lasers and IMU over and the camera reloads it.
 * rules: replay refused, lasers without stereo, scan vs calibration (409 both ways), solve with
   too few views, a failed solve back to capturing (views kept), continue, delete a view (the
   recording follows), manual captures, auto on/off, thumbnails, cancel (views stay on disk).
@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import csv
 import json
+import re
 import time
 from pathlib import Path
 
@@ -611,7 +612,7 @@ def test_device_lost_cancels_the_calibration(tmp_path, demo_dir):
 @pytest.mark.slow
 def test_device_target_stereo_is_saved_and_the_camera_reloads_it(tmp_path, demo_dir):
     """The device target: a virtual scanner plays the camera; the measured print scale is used;
-    the save backs up the old file, drops its lasers and IMU, and the connection reloads it."""
+    the save backs up the old file, carries its lasers and IMU over (calkeep), and the connection reloads it."""
     from ohs.sim.board_camera import SimBoardCamera
     from ohs.sim.nominal import nominal_calibration
     from ohs.types import ScannerCalibration
@@ -643,21 +644,86 @@ def test_device_target_stereo_is_saved_and_the_camera_reloads_it(tmp_path, demo_
         saved = _ok(_post(url, "/api/calibration/save"))
         info = saved["session"]["saved"]
         assert info["path"] == str(path) and info["backup"] == str(path.with_name("calibration.json.bak"))
-        assert any("laser calibration and the motion sensor calibration were removed" in n for n in info["notes"]), info["notes"]
+        # calkeep (owner 2026-12-17): the lasers and the motion sensor are carried over, never dropped in silence.
+        # No laser or motion sensor recording was kept here, so both are moved over with the change of the cameras'
+        # calibration: the motion sensor always (with a "may be off" sentence when the left camera changed), the laser
+        # lines when that moves the laser points by under 0.3 mm (else the note says to calibrate the lasers again).
+        # The solve on the nominal file's simulator is the same every run: its left camera differs from the nominal
+        # one enough to move the laser points 17.5 mm (p95, worst laser), and the left camera's rays 5.1 mm at 300 mm
+        laser_note = [n for n in info["notes"] if n.startswith("The laser calibration")]
+        imu_note = [n for n in info["notes"] if n.startswith("The motion sensor calibration")]
+        assert len(laser_note) == 1 and len(imu_note) == 1, info["notes"]
+        assert "was carried over to the new camera calibration" in imu_note[0], imu_note
+        # the simulator is the same every run: this solve's left camera moves the laser points too far to carry them
+        assert "Calibrate the lasers again (step 5)" in laser_note[0], laser_note
+        shift = float(re.search(r"shift by up to ([0-9.]+) mm", laser_note[0]).group(1))
+        assert shift == pytest.approx(17.52, rel=0.05), laser_note
+        assert any(n.startswith("Saving carries the motion sensor") for n in r.get("notes") or []), r.get("notes")
         new = ScannerCalibration.load(path)
-        assert not new.lasers and new.imu is None and new.stereo.baseline == pytest.approx(59.4, abs=0.3)
-        assert ScannerCalibration.load(path.with_name("calibration.json.bak")).lasers  # the old one, kept
+        old = ScannerCalibration.load(path.with_name("calibration.json.bak"))  # the old one, kept
+        assert old.lasers and new.imu is not None and new.stereo.baseline == pytest.approx(59.4, abs=0.3)
+        assert not new.lasers
         # calibration health (FEATURE_PLAN H1): the save stamped the new file; the old one had no such keys,
         # and its backup still has none
-        assert new.id and len(new.id) == 12 and new.created and list(new.steps) == ["stereo"], (new.id, new.steps)
+        assert new.id and len(new.id) == 12 and new.created, (new.id, new.steps)
+        assert list(new.steps) == ["stereo", "imu"], new.steps
         assert new.steps["stereo"]["created"] == new.created
-        assert ScannerCalibration.load(path.with_name("calibration.json.bak")).id is None
+        imu_rec = new.steps["imu"]["carried"]
+        assert imu_rec["how"] == "transformed" and imu_rec["recording"] is None, imu_rec
+        assert imu_rec["shift_mm_total"] == pytest.approx(5.10, rel=0.05), imu_rec  # the left camera's ray change
+        # at most atan(5.10 / 300) = 0.97 deg
+        assert "may be off by up to about 1.0°" in imu_note[0] and "(step 6)" in imu_note[0], imu_note
+        assert old.id is None
         dev = _get(url, "/api/device").json()  # the connection reloaded it
-        assert dev["calibration"]["loaded"] and dev["calibration"]["lasers"] == [] and dev["calibration"]["imu"] is False
+        assert dev["calibration"]["loaded"] and dev["calibration"]["imu"] is True
+        assert dev["calibration"]["lasers"] == []
         assert dev["calibration"]["baseline_mm"] == pytest.approx(59.4, abs=0.3)
         st = {x["id"]: x["state"] for x in saved["setup"]["steps"]}
-        assert saved["setup"]["target"] == "device" and st["stereo"] == "done" and st["lasers"] == "todo"
+        assert saved["setup"]["target"] == "device" and st["stereo"] == "done" and st["imu"] == "done"
+        assert st["lasers"] == "todo"
         assert saved["setup"]["calibration"]["parts"]["stereo"]["session"] == saved["session"]["id"]
+
+
+@pytest.mark.slow
+def test_a_carry_that_fails_at_save_still_saves_the_cameras(tmp_path, demo_dir, monkeypatch):
+    """Review 2026-12-18 (calkeep): the file changed after the solve (another id), so Save carries the parts over
+    the instant way (nothing solved again); when that carry fails, the camera calibration is still saved, the parts
+    are dropped as before calkeep, and the note says to calibrate them again."""
+    import dataclasses
+
+    from ohs.server import calib_carry
+    from ohs.sim.board_camera import SimBoardCamera
+    from ohs.sim.nominal import nominal_calibration
+    from ohs.types import ScannerCalibration
+
+    path = tmp_path / "device" / "calibration.json"
+    path.parent.mkdir()
+    nominal_calibration((1280, 800)).save(path)
+    app = _app(tmp_path, demo_dir, camera_factory=lambda _c: SimBoardCamera("stereo", fps=5.0, **SIM_KW),
+               pico_factory=_no_pico)
+    with ServerThread(app) as srv:
+        url = srv.url
+        _ok(_post(url, "/api/device/connect", {"source": "camera"}))
+        _ok(_post(url, "/api/calibration/start", {"kind": "stereo"}))
+        _views(url, 15, stall_s=8.0)
+        job, s = _solve(url)
+        assert job["state"] == "done" and s["result"]["ok"], s["result"]
+        changed = ScannerCalibration.load(path)
+        dataclasses.replace(changed, id="0123456789ab").save(path)  # the file changed since the solve
+        calls = []
+
+        def broken(*a, **kw):
+            calls.append(kw.get("resolve", True))
+            raise ValueError("a broken carry")
+
+        monkeypatch.setattr(calib_carry, "carry", broken)
+        saved = _ok(_post(url, "/api/calibration/save"))
+        assert calls == [False], calls  # the stale carry of the solve was not used: the instant way was tried
+        notes = saved["session"]["saved"]["notes"]
+        assert any("were removed: calibrate them again (steps 5 and 6)" in n for n in notes), notes
+        new = ScannerCalibration.load(path)
+        assert new.id != "0123456789ab" and not new.lasers and new.imu is None
+        assert new.stereo.baseline == pytest.approx(60.0, abs=0.5)
 
 
 # --------------------------------------------------------------------------- units

@@ -118,7 +118,7 @@ from typing import Any, Callable
 import numpy as np
 
 from ohs import __version__
-from ohs.server import calib_focus
+from ohs.server import calib_carry, calib_focus
 from ohs.server import calib_guide as guide
 from ohs.server import calib_results
 from ohs.server.imaging import encode_jpeg
@@ -573,6 +573,7 @@ class CalibrationSession:
         from ohs.app.live import LatestSlot
 
         self.kind, self.target, self.spec, self.calib, self.paper = kind, target, spec, calib, paper
+        self.carry: dict | None = None  # stereo: the lasers and motion sensor carried over (calib_carry), from the solve
         self.lines = tuple(lines) if lines else guide.STANDARD_LINES  # the configured lasers ([lasers] lines)
         self.hub = hub
         self.rec_base = Path(rec_base)
@@ -2331,11 +2332,21 @@ class CalibrationManager:
             res = calib_results.build_result(kind, value, report if isinstance(report, dict) else {"report": report},
                                              view_ids=snap["views"], target=s.calib, truth=s.truth, sim=s.sim,
                                              lines=s.lines, turned=bool(s.turned()))
+            s.carry = None
+            if kind == "stereo" and res["grade"] != "failed":  # calkeep: the lasers and the motion sensor carry over
+                s.carry = self._carry(s, value, ctx)
+                for part in ("lasers", "imu"):
+                    p = (s.carry or {}).get(part)
+                    if p:
+                        res.setdefault("notes", []).append(calib_carry.words(p, saved=False))
             if snap.get("note"):  # the recording stopped early (the recorder's budget): said first
                 res["advice"].insert(0, calib_results.advice(snap["note"], "start_over"))
             full = jsonable(report if isinstance(report, dict) else {"report": report})
             full = {**full, "studio": {"kind": kind, "session": s.id, "target": s.target, "grade": res["grade"],
                                        "views": snap["views"]}}
+            if s.carry:  # what Save will carry over (calkeep), the values left out
+                full["studio"]["carry"] = jsonable({k: {a: b for a, b in p.items() if a != "value"}
+                                                    for k, p in s.carry.items() if isinstance(p, dict)})
             self.last_report = full
             safe_call("writing the report", lambda: capture.write_report(full, Path(rec) / f"calib_report_{kind}.json"))
             s.finish_solve(res, full, value)
@@ -2369,6 +2380,32 @@ class CalibrationManager:
         self._job = job
         self.publish()
         return job
+
+    def _carry(self, s: Any, value: Any, ctx: Any) -> dict | None:
+        """The saved laser and motion sensor calibration carried over to the new cameras ``value``
+        (:mod:`ohs.server.calib_carry`), worked out in the solve so that Save writes every part at once."""
+        from ohs.server.jobs import JobCancelled
+
+        existing = self.st.setup.load_calibration(s.target)
+        if existing is None or (not existing.lasers and existing.imu is None):
+            return None
+        what = {"lasers": "the laser calibration", "imu": "the motion sensor calibration"}
+        span = {"lasers": (0.94, 0.965), "imu": (0.965, 0.99)}  # one after the other: the bar only goes forward
+
+        def progress(kind: str, k: int, n: int) -> None:
+            ctx.check()
+            lo, hi = span[kind]
+            ctx.progress(lo + (hi - lo) * min(1.0, (k + 1) / max(n, 1)), f"Carrying {what[kind]} over to the new "
+                                                                          "cameras…")
+
+        try:
+            return calib_carry.carry(existing, value, base=s.rec_base, spec=s.spec, paper=s.paper, lines=s.lines,
+                                     progress=progress, cancelled=JobCancelled)
+        except JobCancelled:
+            raise
+        except Exception:  # never at the cost of the camera calibration: Save then moves the parts over itself
+            log.exception("carrying the lasers and the motion sensor over to the new cameras failed")
+            return None
 
     def continue_(self) -> dict:
         with self.st._lock:
@@ -2407,6 +2444,17 @@ class CalibrationManager:
                 temp = safe_call("reading the IMU temperature", lambda: st.devices.imu_temp_c())
             new, _engine_notes = capture.merge_calibration(existing, s.kind, s.value, lasers=s.lines,
                                                            temperature_c=temp)
+            carried = None
+            if s.kind == "stereo" and existing is not None and (existing.lasers or existing.imu is not None):
+                try:
+                    carried = getattr(s, "carry", None)
+                    if not carried or carried.get("base_id") != existing.id:  # the file changed since the solve
+                        carried = calib_carry.carry(existing, s.value, base=s.rec_base, spec=s.spec, paper=s.paper,
+                                                    lines=s.lines, resolve=False)
+                    new = calib_carry.apply(new, existing, carried)
+                except Exception:  # never at the cost of the camera calibration: the parts are dropped, as before
+                    log.exception("carrying the lasers and the motion sensor over at Save failed: they are dropped")
+                    carried = None
             try:
                 backup = capture.save_calibration(new, path)
             except OSError as e:
@@ -2414,14 +2462,17 @@ class CalibrationManager:
                 raise ApiError(500, f"The calibration could not be saved to {path}.",
                                "Check the free disk space and that no other program has the file open, then save "
                                "again.") from e
-            notes = self._notes(s.kind, existing, new, s.value, s.lines)
+            notes = self._notes(s.kind, existing, new, s.value, s.lines, carried)
             if backup is not None:
                 notes.append(f"The previous calibration is kept as {Path(backup).name}.")
             st.setup.record_part(s.target, s.kind, calib_results.part_summary(s.kind, s.report or {}, s.value), s.id)
             if s.kind == "stereo":
                 for part, gone in (("lasers", not new.lasers), ("imu", new.imu is None)):
+                    p = (carried or {}).get(part)
                     if gone:
                         st.setup.drop_part(s.target, part)
+                    elif p and p.get("value") is not None:
+                        st.setup.record_part(s.target, part, calib_carry.summary(p), s.id)
             s.mark_saved({"path": str(path), "backup": str(backup) if backup is not None else None, "notes": notes})
             self._end(s, keep=True)
             if s.target == "device":
@@ -2435,9 +2486,11 @@ class CalibrationManager:
         return {"session": s.to_dict(), "setup": setup_state}
 
     @staticmethod
-    def _notes(kind: str, existing: Any, new: Any, value: Any, lines: Any = None) -> list[str]:
+    def _notes(kind: str, existing: Any, new: Any, value: Any, lines: Any = None, carried: Any = None) -> list[str]:
         notes: list[str] = []
-        if kind == "stereo" and existing is not None:
+        if kind == "stereo" and carried:  # calkeep: what was carried over, from when, or why a step is due again
+            notes.extend(calib_carry.words(p) for p in (carried.get("lasers"), carried.get("imu")) if p)
+        elif kind == "stereo" and existing is not None:
             gone = (["laser calibration"] if existing.lasers else []) + (["motion sensor calibration"]
                                                                          if existing.imu is not None else [])
             if gone:

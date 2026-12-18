@@ -74,6 +74,8 @@ When the calibration status is not valid, a line above the view says so with a b
 
 If **Start scan** is greyed out, the line above it says why, for example **Connect a device to start** or **Choose a project to start**.
 
+If the lasers or the motion sensor are not calibrated, a box on the Scan page says what the scan will lack, for example **The lasers are not calibrated**, with a button to the Setup step that calibrates them. You can still scan: without the lasers the scan gets no laser points, so bare metal and plain surfaces may come out with holes; without the motion sensor the scan follows the part less surely on fast moves and plain surfaces. While you scan, a small label keeps saying it.
+
 When you open the Scan page from **New scan** on Home, the project picker asks **Choose the project for this scan**.
 
 After **Scan your first object** in the Setup wizard, a short guide called **Your first scan** appears. Press **Got it** to close it.

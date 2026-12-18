@@ -299,11 +299,40 @@ def _opt_celsius(x: Any) -> float | None:
     return c if math.isfinite(c) else None
 
 
+_CARRIED_TEXT = ("how", "when", "recording", "recorded", "grade_before", "grade_after", "resolved_grade")
+_CARRIED_MM = ("shift_mm", "shift_mm_total")
+
+
+def _opt_carried(x: Any) -> dict | None:
+    """A step's ``carried`` record (:mod:`ohs.server.calib_carry`), keeping only the entries of the right kind
+    (a hand edited file must not break the next carry)."""
+    if not isinstance(x, dict):
+        return None
+    out: dict = {}
+    for k in _CARRIED_TEXT:
+        if k in x and (x[k] is None or isinstance(x[k], str)):
+            out[k] = x[k]
+    for k in _CARRIED_MM:
+        v = x.get(k)
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0:
+            out[k] = float(v)
+    left = x.get("left_out")
+    if isinstance(left, list) and all(isinstance(n, str) for n in left):
+        out["left_out"] = list(left)
+    return out
+
+
 def _opt_steps(x: Any) -> dict[str, dict] | None:
     if not isinstance(x, dict):
         return None
-    return {str(k): {"created": _opt_str(v.get("created")), "temperature_c": _opt_celsius(v.get("temperature_c"))}
-            for k, v in x.items() if isinstance(v, dict)}
+    out: dict[str, dict] = {}
+    for k, v in x.items():
+        if isinstance(v, dict):
+            out[str(k)] = {"created": _opt_str(v.get("created")), "temperature_c": _opt_celsius(v.get("temperature_c"))}
+            carried = _opt_carried(v.get("carried"))  # carried over to a new camera calibration
+            if carried is not None:
+                out[str(k)]["carried"] = carried
+    return out
 
 
 @dataclass
@@ -316,7 +345,9 @@ class ScannerCalibration:
     exact calibration it was processed with; ``created`` (ISO 8601) and ``temperature_c`` (the IMU
     chip, degC) are of that change. ``steps`` keeps ``{"created", "temperature_c"}`` per part
     (``"stereo"``, ``"lasers"``, ``"imu"``) as it was calibrated last; a part a new stereo
-    calibration dropped is dropped from it too (:func:`ohs.app.capture.merge_calibration`).
+    calibration dropped is dropped from it too (:func:`ohs.app.capture.merge_calibration`). A part the
+    app carried over to a new camera calibration also has ``"carried"`` (how, when, from which
+    recording, the grade before and after: :mod:`ohs.server.calib_carry`).
     """
 
     stereo: StereoCalibration

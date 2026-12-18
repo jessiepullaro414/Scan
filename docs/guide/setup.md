@@ -224,7 +224,7 @@ You need the printed board, glued flat to glass. The lasers and dots stay off.
 5. Cover every corner and edge of the picture, tilted left, right, up and down, near and far.
 6. At 15 to 25 views, press Enter (**Finish & calibrate**).
 
-> Saving a new camera calibration resets the lasers and the motion sensor. They are measured from the cameras, so they are dropped when you save a new one. Redo those two steps afterwards (about 4 minutes).
+> **Saving a new camera calibration keeps the lasers and the motion sensor.** Both are measured from the cameras, so the app works them out again with the new cameras, from the views you recorded in the Lasers step and the recording of the Motion sensor step. This adds up to a minute to **Finish & calibrate**. The result page says for each what was done, for example "The laser calibration was carried over to the new camera calibration: it was worked out again from your laser views of 23:22 and came out usable." When a part cannot be carried over (its recording is gone or no longer gives a usable result, and the cameras changed too much to move it over), the result page says so, the step shows **To do** again, and the Scan page reminds you before you start a scan.
 
 ## Focus the lasers (optional)
 

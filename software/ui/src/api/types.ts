@@ -20,7 +20,13 @@ export type CalibrationInfo = {
   /** U21: which calibration it is (absent from an older engine): the simulator demo's own true one, the simulator's
    * own made in Setup, a replayed recording's own, or the scanner's file. */
   source?: "demo" | "simulator" | "recording" | "scanner";
+  /** calkeep: what a scan with this calibration lacks (absent from an older engine): the lasers or the motion sensor
+   * not calibrated, in plain words, with the Setup step that calibrates it. Empty for a replay or no calibration. */
+  missing?: CalibMissing[];
 };
+
+/** calkeep: one part of the calibration a scan would lack (`CalibrationInfo.missing`). */
+export type CalibMissing = { part: "lasers" | "imu"; step: "lasers" | "imu"; text: string };
 
 export type PicoState = {
   connected: boolean;

@@ -11422,6 +11422,61 @@ on the processor for a 10,000-frame scan (at most 96 frames' depth).
 Also in this change: when the loops moved nothing and then the laser crossings did, Straighten's summary keeps what
 the loops found ("Closed 48 loops … But the laser lines cross: …") instead of saying "No loops found".
 
+## Lasers and motion sensor kept across a camera recalibration (FEATURE_PLAN X4y, 2026-12-18)
+
+Saving a new camera calibration used to drop the laser planes and the motion sensor's mounting, because both are
+written in the left camera's rectified frame. On 2026-12-17 the owner redid the cameras after the Check step failed by
+0.01 px, and the next scan was recorded with neither: no laser points, and live tracking followed 55 % of its frames
+(86 % on the scan after the two steps were redone; two different scans).
+
+Now the parts are carried over when the cameras are saved (`ohs.server.calib_carry`), the best way first:
+
+1. **Worked out again.** The kept recording of the Lasers (or Motion sensor) step is solved again with the new
+   cameras, by the step's own solve and grading. Kept when it grades usable or better.
+2. **Moved over.** Without a usable recording the saved values are turned with the change of the frame. For the lasers
+   this is allowed only while most laser points move by under 0.3 mm (0.15 mm when the recording was solved again
+   and came out poor); above 0.15 mm the lasers grade usable at best; the moves of several recalibrations add up
+   against the same limit.
+3. **Dropped, and said.** Otherwise the step shows **To do** again, the result page says why, and the Scan page says
+   before Start what the scan will lack.
+
+**The owner's evening, replayed** (cameras of 23:22 against those of 23:31: left focal length +0.95 %):
+
+| Laser | Worked out again from the 23:22 views | Left as it was | Moved over |
+|---|---|---|---|
+| vertical | 0.17 / 0.48 mm | 0.71 / 0.94 | 1.96 / 2.19 |
+| horizontal | 0.23 / 0.31 | 1.22 / 1.61 | 1.52 / 1.68 |
+| second vertical | 0.27 / 0.47 | 2.30 / 2.63 | 0.61 / 0.98 |
+| second horizontal | 2.18 / 5.19 | 2.28 / 6.23 | 2.63 / 7.08 |
+
+Distance at 300 mm (median / largest) from the planes of the owner's own redo of the step at 23:48. Worked out again
+the lasers grade usable, as they did at 23:24. The second horizontal laser is about 2 mm from the redo whichever way,
+so that laser's redo itself differs; why is not known. Moving the planes over is refused here: the point-shift test
+gives 18.7 mm for the worst laser (8.6 to 13.6 mm for the others).
+
+**The limit is on the laser points, not on the camera's rays.** A laser point is where a camera ray meets the
+laser's sheet, and it meets it at a shallow angle, so a small change of the ray moves the point several times as
+far: a left focal length 0.2 % longer turns the rays by 0.30 mm at 300 mm and moves the horizontal laser's points by
+0.84 mm (p95 over 150 to 450 mm; 1.46 mm at most). The first version tested the rays and would have carried that; an
+independent review caught it.
+
+**The motion sensor** is turned with the frame while the left camera is described as before (rays within 0.3 mm at
+300 mm), and worked out again from its recording otherwise: on the owner's evening the two differ by 0.35 deg. Two
+motion sensor recordings of that evening, solved with the same cameras, differ by about 1.5 deg, so the step's own
+repeatability is the larger error; that is an open finding.
+
+**Never at the cost of the cameras, never in silence.** A failure while carrying saves the cameras with the parts
+dropped and the old "calibrate them again" note. A laser whose point shift cannot be measured (its sheet does not
+cross the picture between 150 and 450 mm) is not moved over when the left camera changed. A motion sensor that had to
+be turned although the left camera changed says how far off it may be ("up to about 1.0°") and asks for its step when
+you can. Two independent reviews: the first found the ray test too lenient and a Save that could fail; both are
+mended and guarded. `tests/test_calib_carry.py`, and the device-target test in
+`tests/test_server_calibration.py` (which pinned the old drop).
+
+**Limits.** Working a part out again equals redoing the step only if the lasers and the motion sensor have not moved
+against the left camera since that recording and the left lens' focus is unchanged. `ohs calibrate stereo` on the
+command line still drops the parts. Cancelling while the parts are carried cancels the camera solve too.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

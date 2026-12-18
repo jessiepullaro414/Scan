@@ -794,15 +794,26 @@ class Studio:
             self.last_project = project_id
             dev.attach(session)
             session.imu_link_start = safe_call("reading the board's IMU counts", dev.imu_link_counts)
+            # calkeep: what this scan lacks of the calibration is a warning of its own (the Scan page said it before
+            # Start, with the step to do); the start's note keeps what calibrating would not change
+            from ohs.server.devices import calib_missing  # noqa: PLC0415
+
+            lacks = calib_missing(calib, getattr(getattr(self.cfg, "lasers", None), "lines", None), dev.imu_available(),
+                                  dev.source)
+            told = {m["part"] for m in lacks}
             notes = []
-            if calib.imu is None:
-                notes.append("the motion sensor is not calibrated, so it does not help to follow the part")
-            elif not use_imu:
-                notes.append("there is no motion sensor data, so it does not help to follow the part")
-            if not calib.lasers:
+            if not use_imu and "imu" not in told:
+                no_data = "there is no motion sensor data, so it does not help to follow the part"
+                not_cal = "the motion sensor is not calibrated, so it does not help to follow the part"
+                notes.append(no_data if calib.imu is not None or not dev.imu_available() else not_cal)
+            if not calib.lasers and "lasers" not in told:
                 notes.append("the lasers are not calibrated, so there are no laser points")
             self.notify("info", f"Scanning \u201c{scan['name']}\u201d ({mode})."
                         + (f" Note: {'; '.join(notes)}." if notes else ""))
+            if lacks:
+                self.notify("warn", " ".join(m["text"] for m in lacks)
+                            + (" Calibrate them in Setup before the next scan." if len(lacks) > 1 else
+                               " Calibrate it in Setup before the next scan."))
         self.publish_session()
         self.publish_device()
         out = session.state_dict()

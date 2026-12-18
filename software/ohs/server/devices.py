@@ -289,6 +289,37 @@ def _calib_summary(calib: Any, path: str | None, source: str = "scanner") -> dic
             "source": source}
 
 
+#: what a scan lacks without a part of the calibration (calkeep): said on the Scan page before Start and at the start
+_NO_LASERS_WORDS = ("The lasers are not calibrated, so this scan gets no laser points: bare metal and plain surfaces "
+                    "may come out with holes.")
+_NO_IMU_WORDS = ("The motion sensor is not calibrated, so this scan follows the part less surely on fast moves and "
+                 "plain surfaces.")
+
+
+def calib_missing(calib: Any, configured: Any, imu_live: bool, source: str) -> list[dict]:
+    """What the scan will lack: ``[{"part": "lasers" | "imu", "step": the Setup step, "text": plain words}]``,
+    for a scanner or the simulator with a calibration (a replay keeps its recording's; no calibration at all is said
+    elsewhere). Some lasers missing names them; the motion sensor only when the board's motion sensor sends."""
+    if calib is None or source not in ("camera", "sim"):
+        return []
+    from ohs.server.calib_guide import line_label
+
+    out: list[dict] = []
+    have = set(calib.lasers or {})
+    missing = [n for n in (tuple(configured or ()) or ("vertical", "horizontal")) if n not in have]
+    if not have:
+        out.append({"part": "lasers", "step": "lasers", "text": _NO_LASERS_WORDS})
+    elif missing:
+        many = len(missing) > 1
+        names = " and the ".join(line_label(n) for n in missing)
+        out.append({"part": "lasers", "step": "lasers",
+                    "text": f"The {names} laser{'s are' if many else ' is'} not calibrated, so {'their lines give' if many else 'its line gives'} "
+                            "no points in this scan."})
+    if calib.imu is None and imu_live:
+        out.append({"part": "imu", "step": "imu", "text": _NO_IMU_WORDS})
+    return out
+
+
 def _calib_source(c: Any) -> str:
     """Which calibration a connection uses (UX_PLAN U21): ``"demo"`` the simulator demo's own true calibration (its
     recording's), ``"simulator"`` the simulator's own, made in Setup (``<data_dir>/sim``), ``"recording"`` a replayed
@@ -608,7 +639,9 @@ class DeviceManager:
         return {
             "source": c.source, "connected": True, "busy": self.busy,
             "camera": {"connected": True, "info": info}, "pico": pico,
-            "calibration": _calib_summary(c.calib, c.calib_path, _calib_source(c)),
+            "calibration": {**_calib_summary(c.calib, c.calib_path, _calib_source(c)),
+                            "missing": calib_missing(c.calib, getattr(getattr(self.cfg, "lasers", None), "lines", None),
+                                                     self.imu_available(), c.source)},
             "replay": replay,
             "error": self.last_error, "warnings": warnings, "imu_stream": self.imu_available(),
             "launch_check": None if c.launch_check is None else dict(c.launch_check),
