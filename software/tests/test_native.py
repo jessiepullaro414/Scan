@@ -228,3 +228,99 @@ def test_recorded_pictures_are_the_same(monkeypatch: pytest.MonkeyPatch) -> None
         _same(ref.vertical_strength, got.vertical_strength)
         _same(ref.horizontal_strength, got.horizontal_strength)
     assert n > 0
+
+
+@pytest.mark.skipif(not (_REAL / "frames.npy").exists() or not (_REAL / "lp.pkl").exists(), reason="no recorded pictures")
+def test_recorded_pictures_use_the_compiled_crossing_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    frames = np.load(_REAL / "frames.npy")
+    with open(_REAL / "lp.pkl", "rb") as f:
+        lp = pickle.load(f)  # noqa: S301 - the owner's own file
+    seen = []
+    real = L._native_cross
+
+    def counted(*a, **k):
+        r = real(*a, **k)
+        seen.append(r is not None)
+        return r
+
+    monkeypatch.setattr(L, "_native_cross", counted)
+    monkeypatch.setattr(L, "_NATIVE", native)
+    for fr in frames:
+        L.extract_laser_lines(fr, lp)
+    assert len(seen) > 10 and sum(seen) >= 0.9 * len(seen)
+
+
+def _lines(rng: np.random.Generator, n: int, vertical: bool, extent: float = 300.0):
+    """Points of ``n`` roughly straight lines (one segment each, a few with a gap) as the extraction hands them on:
+    ``(points (N, 2), slope, segment)``; a vertical line's point is ``(c, t)``, a horizontal one's ``(t, c)``."""
+    pts, slopes, segs = [], [], []
+    for k in range(n):
+        t0 = rng.uniform(0, extent * 0.4)
+        t = np.arange(t0, t0 + rng.uniform(40, extent * 0.6))
+        t = t[rng.random(len(t)) > 0.05]
+        slope = rng.uniform(-0.8, 0.8)
+        c = rng.uniform(20, extent - 20) + slope * (t - t0) + rng.normal(0, 0.05, len(t))
+        sl = slope + rng.normal(0, 0.01, len(t))
+        pts.append(np.stack([c, t], 1) if vertical else np.stack([t, c], 1))
+        slopes.append(sl)
+        segs.append(np.full(len(t), k, np.int64))
+    return np.concatenate(pts), np.concatenate(slopes), np.concatenate(segs)
+
+
+@pytest.mark.parametrize("lines_per_family", [1, 2])
+@pytest.mark.parametrize("seed", range(12))
+def test_crossing_step_is_the_same(seed: int, lines_per_family: int) -> None:
+    rng = np.random.default_rng(seed)
+    p = replace(L.LaserParams(), lines_per_family=lines_per_family)
+    vert, slv, segv = _lines(rng, 1 + seed % 4, True)
+    horz, slh, segh = _lines(rng, 1 + (seed // 2) % 4, False)
+    ref = L._cross_python(vert, slv, segv, horz, slh, segh, p)
+    got = L._native_cross(vert, slv, segv, horz, slh, segh, p)
+    assert got is not None  # random noise: no two points are equally near
+    for a, b in zip(ref, got):
+        _same(a, b)
+
+
+def test_the_crossing_step_drops_something() -> None:
+    """The comparison above is of something: over these clouds points are dropped."""
+    dropped = 0
+    for seed in range(12):
+        rng = np.random.default_rng(seed)
+        p = replace(L.LaserParams(), lines_per_family=2)
+        vert, slv, segv = _lines(rng, 1 + seed % 4, True)
+        horz, slh, segh = _lines(rng, 1 + (seed // 2) % 4, False)
+        kv, kh = L._cross_python(vert, slv, segv, horz, slh, segh, p)
+        dropped += int((~kv).sum() + (~kh).sum())
+    assert dropped > 50
+
+
+def test_equally_near_points_are_left_to_python() -> None:
+    """Where scipy's tree would pick one of two equally near points by its own order, the compiled step gives up."""
+    p = replace(L.LaserParams(), lines_per_family=1)
+    vert = np.array([[50.0, 10.0], [50.0, 11.0], [50.0, 12.0]])
+    horz = np.array([[49.0, 11.0], [51.0, 11.0], [90.0, 90.0]])  # both horizontal points 1 px from the middle one
+    z = np.zeros(3)
+    s = np.zeros(3, np.int64)
+    assert L._native_cross(vert, z, s, horz, z, s, p) is None
+    # on the edge of the radius
+    horz = np.array([[50.0 + 1.5, 11.0], [90.0, 90.0], [95.0, 95.0]])
+    assert L._native_cross(vert, z, s, horz, z, s, p) is None
+    ref = L._cross_python(vert, z, s, horz, z, s, p)
+    assert len(ref[0]) == 3
+
+
+def test_the_crossing_step_in_place(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Whole extraction, with the compiled crossing step counted: it is what runs on ordinary pictures."""
+    seen = []
+    real = L._native_cross
+
+    def counted(*a, **k):
+        r = real(*a, **k)
+        seen.append(r is not None)
+        return r
+
+    monkeypatch.setattr(L, "_native_cross", counted)
+    monkeypatch.setattr(L, "_NATIVE", native)
+    for seed in range(4):
+        L.extract_laser_lines(_picture(40 + seed, lines=2), replace(L.LaserParams(), lines_per_family=2))
+    assert seen and sum(seen) >= len(seen) // 2

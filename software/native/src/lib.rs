@@ -10,6 +10,7 @@ use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1, PyReadonlyArray2, PyUntyped
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
+mod cross;
 mod laser;
 
 type Centres<'py> = (
@@ -107,6 +108,52 @@ fn convolve_same<'py>(py: Python<'py>, x: PyReadonlyArray1<'py, f64>, k: PyReado
     Ok(out.into_pyarray(py))
 }
 
+fn points(a: &[f64]) -> Vec<(f64, f64)> {
+    a.chunks_exact(2).map(|p| (p[0], p[1])).collect()
+}
+
+/// What `ohs.vision.laser.extract_laser_lines` does between the lines of the two families and `_revalidate`: the
+/// points found by both families and the points of one near a line of the other. Returns `(keep_v, keep_h)`, or None
+/// where a query depends on the order of scipy's `cKDTree` (two points equally near, or one on the edge of the
+/// radius): Python then does the step itself.
+#[pyfunction]
+#[pyo3(signature = (vert, slv, segv, horz, slh, segh, multi, cross_radius, sin_cross, tol))]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn cross_stage<'py>(
+    py: Python<'py>,
+    vert: PyReadonlyArray2<'py, f64>,
+    slv: PyReadonlyArray1<'py, f64>,
+    segv: PyReadonlyArray1<'py, i64>,
+    horz: PyReadonlyArray2<'py, f64>,
+    slh: PyReadonlyArray1<'py, f64>,
+    segh: PyReadonlyArray1<'py, i64>,
+    multi: bool,
+    cross_radius: f64,
+    sin_cross: f64,
+    tol: f64,
+) -> PyResult<Option<(Bound<'py, PyArray1<bool>>, Bound<'py, PyArray1<bool>>)>> {
+    let bad = |what: &str| PyValueError::new_err(format!("{what} is not contiguous"));
+    let (nv, nh) = (vert.shape()[0], horz.shape()[0]);
+    if vert.shape()[1] != 2 || horz.shape()[1] != 2 {
+        return Err(PyValueError::new_err("the points must be (N, 2)"));
+    }
+    let vs = vert.as_slice().map_err(|_| bad("vert"))?;
+    let hs = horz.as_slice().map_err(|_| bad("horz"))?;
+    let slv = slv.as_slice().map_err(|_| bad("slv"))?;
+    let slh = slh.as_slice().map_err(|_| bad("slh"))?;
+    let segv = segv.as_slice().map_err(|_| bad("segv"))?;
+    let segh = segh.as_slice().map_err(|_| bad("segh"))?;
+    if slv.len() != nv || segv.len() != nv || slh.len() != nh || segh.len() != nh {
+        return Err(PyValueError::new_err("the arrays differ in length"));
+    }
+    if !(cross_radius.is_finite() && tol.is_finite() && tol > 0.0) {
+        return Err(PyValueError::new_err("the radii must be finite numbers"));
+    }
+    let (vp, hp) = (points(vs), points(hs));
+    let out = py.allow_threads(|| cross::cross_stage(&vp, slv, segv, &hp, slh, segh, multi, cross_radius, sin_cross, tol));
+    Ok(out.ok().map(|(kv, kh)| (kv.into_pyarray(py), kh.into_pyarray(py))))
+}
+
 type Tail<'py> = (
     Bound<'py, PyArray1<f64>>,
     Bound<'py, PyArray1<f64>>,
@@ -191,6 +238,7 @@ fn ohs_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(centres, m)?)?;
     m.add_function(wrap_pyfunction!(axis_tail, m)?)?;
     m.add_function(wrap_pyfunction!(convolve_same, m)?)?;
+    m.add_function(wrap_pyfunction!(cross_stage, m)?)?;
     m.add_function(wrap_pyfunction!(link_tracks, m)?)?;
     Ok(())
 }

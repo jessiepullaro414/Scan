@@ -1117,6 +1117,42 @@ def _family_duplicates(vert: np.ndarray, slope_v: np.ndarray, horz: np.ndarray, 
     return dup_v, dup_h
 
 
+def _cross_python(vert: np.ndarray, slv: np.ndarray, segv: np.ndarray, horz: np.ndarray, slh: np.ndarray,
+                  segh: np.ndarray, p: LaserParams) -> tuple[np.ndarray, np.ndarray]:
+    """``(keep_v, keep_h)`` of the crossing step: the points both families found are dropped from the family with
+    the larger slope, and the points of one family near a line of the other where the two cross."""
+    keep_v, keep_h = np.ones(len(vert), bool), np.ones(len(horz), bool)
+    dup_v, dup_h = _family_duplicates(vert, slv, horz, slh)
+    keep_v &= ~dup_v
+    keep_h &= ~dup_h
+    if p.cross_radius > 0:
+        dir_v = _unit(slv, np.ones_like(slv))  # (du, dv) of the vertical line
+        dir_h = _unit(np.ones_like(slh), slh)
+        if int(p.lines_per_family) > 1:
+            keep_v &= ~_near_other_lines(vert, dir_v, horz, dir_h, slh, segh, other_vertical=False, radius=p.cross_radius)
+            keep_h &= ~_near_other_lines(horz, dir_h, vert, dir_v, slv, segv, other_vertical=True, radius=p.cross_radius)
+        else:
+            keep_v &= ~_near_other_line(vert, dir_v, horz, dir_h, other_vertical=False, radius=p.cross_radius)
+            keep_h &= ~_near_other_line(horz, dir_h, vert, dir_v, other_vertical=True, radius=p.cross_radius)
+    return keep_v, keep_h
+
+
+def _native_cross(vert: np.ndarray, slv: np.ndarray, segv: np.ndarray, horz: np.ndarray, slh: np.ndarray,
+                  segh: np.ndarray, p: LaserParams) -> "tuple[np.ndarray, np.ndarray] | None":
+    """``(keep_v, keep_h)`` of the crossing step (the points both families found, the points near a line of the
+    other family) from the compiled module, or None: no module, other array types, or a query that depends on the
+    order of scipy's tree (two points equally near, one on the edge of the radius). Python then does the step."""
+    nat = native()
+    if nat is None or not hasattr(nat, "cross_stage") or not math.isfinite(p.cross_radius):
+        return None
+    if (vert.dtype != np.float64 or horz.dtype != np.float64 or slv.dtype != np.float64 or slh.dtype != np.float64
+            or segv.dtype != np.int64 or segh.dtype != np.int64 or vert.ndim != 2 or horz.ndim != 2):
+        return None
+    return nat.cross_stage(np.ascontiguousarray(vert), np.ascontiguousarray(slv), np.ascontiguousarray(segv),
+                           np.ascontiguousarray(horz), np.ascontiguousarray(slh), np.ascontiguousarray(segh),
+                           int(p.lines_per_family) > 1, float(p.cross_radius), float(_SIN_CROSS), 1.5)
+
+
 def extract_laser_lines(img_r: np.ndarray, params: LaserParams | None = None) -> LaserLines:
     """Extract the vertical and horizontal laser lines from a rectified grayscale image."""
     p = params if params is not None else LaserParams()
@@ -1131,19 +1167,7 @@ def extract_laser_lines(img_r: np.ndarray, params: LaserParams | None = None) ->
     vert = np.stack([cv_, tv], axis=1) if len(tv) else np.zeros((0, 2))
     horz = np.stack([th, ch], axis=1) if len(th) else np.zeros((0, 2))
     if len(vert) and len(horz):
-        keep_v, keep_h = np.ones(len(vert), bool), np.ones(len(horz), bool)
-        dup_v, dup_h = _family_duplicates(vert, slv, horz, slh)
-        keep_v &= ~dup_v
-        keep_h &= ~dup_h
-        if p.cross_radius > 0:
-            dir_v = _unit(slv, np.ones_like(slv))  # (du, dv) of the vertical line
-            dir_h = _unit(np.ones_like(slh), slh)
-            if int(p.lines_per_family) > 1:
-                keep_v &= ~_near_other_lines(vert, dir_v, horz, dir_h, slh, segh, other_vertical=False, radius=p.cross_radius)
-                keep_h &= ~_near_other_lines(horz, dir_h, vert, dir_v, slv, segv, other_vertical=True, radius=p.cross_radius)
-            else:
-                keep_v &= ~_near_other_line(vert, dir_v, horz, dir_h, other_vertical=False, radius=p.cross_radius)
-                keep_h &= ~_near_other_line(horz, dir_h, vert, dir_v, other_vertical=True, radius=p.cross_radius)
+        keep_v, keep_h = _native_cross(vert, slv, segv, horz, slh, segh, p) or _cross_python(vert, slv, segv, horz, slh, segh, p)
         vert, sv, segv = _revalidate(vert, sv, keep_v, p, vertical=True, seg=segv)
         horz, sh, segh = _revalidate(horz, sh, keep_h, p, vertical=False, seg=segh)
     log.debug("extract_laser_lines: %d vertical, %d horizontal points", len(vert), len(horz))
