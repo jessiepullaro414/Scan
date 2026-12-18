@@ -2,7 +2,7 @@
 
 Written 2026-12-18, at the owner's request: move the whole code base to Rust, to make the scanner as fast, efficient and accurate as it can be.
 
-**Status (2026-12-18).** Step A1 is built: the module `ohs_native` (`software/native`) and two inner steps of the laser line extraction, identical to the Python code bit for bit (`tests/test_native.py`). Everything else here is a proposal.
+**Status (2026-12-18).** Steps A1 and A2 are built: the module `ohs_native` (`software/native`) and the laser line extraction except its OpenCV filter, identical to the Python code bit for bit (`tests/test_native.py`). Everything else here is a proposal.
 
 ## 1. The rule
 
@@ -64,7 +64,8 @@ Each step is a branch, lands by itself, and leaves a working scanner. Sizes: **S
 The module `ohs_native`, optional, called from Python. Bit-identical throughout.
 
 - **A1 (done).** Laser lines: the ridge candidates and their centres. The extraction takes 11.6 ms a picture in place of 16.4.
-- **A2.** The rest of the laser extraction: linking, the segment checks, the crossing of the two families.
+- **A2 (done).** The rest of the laser extraction, identical to the Python code bit for bit (`tests/test_native.py`, on made-up pictures with every setting of the linking, the checks, the fit and the trimming, and on 48 recorded rectified pictures). Moved, in the order of their cost: the crossing of the two families (`cross_stage`: points found by both, points near a line of the other, the chaining of segments; a grid in place of scipy's `cKDTree`); the linking into tracks, the checks of the segments, the fit along each line and the trimming (`axis_tail`, replacing the numba loop too); the adaptive floor (`noise_threshold`). Measured on the 48 pictures (800 x 1280), alternating Python, A1 and A2 eight times through the waiting line: Python 21.2 ms a picture (median; best 20.3), A1 steps only 15.0 (best 14.0), A2 10.2 (best 9.4). Output identical in every round. What is left: the response filter (`cv2.sepFilter2D`, about 4.5 ms, OpenCV's own order of sums and fused operations, so not copied), the candidates, centres and tail in Rust (about 3.5 ms), and under 1 ms of NumPy calls between them.
+  **Two places stay in Python where the numbers cannot be promised.** (1) The fit along a line sums with `np.convolve`, whose order NumPy leaves to its BLAS library: for windows of up to 15 taps (`smooth_half` up to 7, the default is 6) NumPy adds in order and Rust does the same, checked once per window size on the machine at the first use; longer windows are summed in blocks and run in Python. (2) A crossing query whose nearest point depends on the order of scipy's tree (two points equally near, or one on the edge of the radius) hands the whole step back to Python; on the 48 recorded pictures that is the exception (the test requires 90 % compiled).
 - **A3.** Laser points: planes, triangulation, the stereo check.
 - **A4.** The tracker's processor side: the pairing and the solve of each alignment step, the depth cleaning.
 - **A5.** Reading a recording: PNG decoding and rectifying off Python's lock.

@@ -644,3 +644,36 @@ pub fn axis_tail(t: Vec<i64>, c: Vec<f64>, con: Vec<f64>, wid: Vec<f64>, p: &Tai
     }
     refine(a, r, g, neg_dg, ddg)
 }
+
+/// `np.median` of float32 samples, as NumPy gives it: the middle one, or for an even count the float32 mean of the
+/// two in the middle (their float32 sum, halved).
+fn median_f32(v: &mut [f32]) -> f32 {
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let n = v.len();
+    if n % 2 == 1 {
+        v[n / 2]
+    } else {
+        (v[n / 2 - 1] + v[n / 2]) / 2.0
+    }
+}
+
+/// The adaptive floor of `_extract_axis`: a robust (median / MAD) noise estimate on about 5000 samples of the
+/// response between the borders; `max(min_response, median + noise_k * noise)`. `None` for an empty sample.
+pub fn noise_threshold(resp: &[f32], h: usize, w: usize, b: usize, min_response: f64, noise_k: f64) -> Option<f64> {
+    let (iw, step_r, step_c) = (w - 2 * b, (h / 60).max(1), ((w - 2 * b) / 80).max(1));
+    let mut sub: Vec<f32> = Vec::new();
+    for r in (0..h).step_by(step_r) {
+        for c in (0..iw).step_by(step_c) {
+            sub.push(resp[r * w + b + c]);
+        }
+    }
+    if sub.is_empty() {
+        return None;
+    }
+    let med32 = median_f32(&mut sub.clone());
+    let med = med32 as f64;
+    let mut dev: Vec<f32> = sub.iter().map(|&s| (s - med32).abs()).collect();
+    let noise = 1.4826 * median_f32(&mut dev) as f64;
+    let thr = med + noise_k * noise;
+    Some(if thr > min_response { thr } else { min_response })
+}

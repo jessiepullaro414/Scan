@@ -4,8 +4,12 @@ Optional. With it, some steps of the engine run compiled and without Python's lo
 for each other. Without it the engine runs its Python code and gives the same numbers: every function here must
 match the Python function it stands in for bit for bit, and `tests/test_native.py` holds them against each other.
 
-What is in it so far: two inner steps of the laser line extraction (`ohs/vision/laser.py`): the ridge candidates of
-each row, and their sub-pixel centres.
+What is in it so far: the laser line extraction (`ohs/vision/laser.py`) except the response filter (OpenCV): the
+adaptive floor, the ridge candidates of each row, their sub-pixel centres, the linking into tracks, the checks of the
+segments, the fit along each line, the trimming (`axis_tail`), and the crossing of the two families (`cross_stage`).
+Two places hand a step back to Python where the numbers cannot be promised: the along-line fit with a window of more
+than 15 taps (NumPy's `np.convolve` sums those in blocks), and a crossing query that depends on the order of scipy's
+`cKDTree` (two points equally near).
 
 ## Build
 

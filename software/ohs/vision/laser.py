@@ -880,13 +880,16 @@ def _extract_axis(img: np.ndarray, p: LaserParams) -> tuple[np.ndarray, ...]:
                            borderType=cv2.BORDER_REPLICATE)
     inner = resp[:, b : w - b]
     multi = int(p.lines_per_family) > 1
-    # adaptive floor from a robust (median/MAD) noise estimate on ~5k samples of the response
-    sub = inner[:: max(1, h // 60), :: max(1, (w - 2 * b) // 80)]
-    med = float(np.median(sub))
-    noise = 1.4826 * float(np.median(np.abs(sub - med)))
-    thr = max(p.min_response, med + p.noise_k * noise)
     # the compiled steps (:func:`native`): the same numbers, without Python's lock
     nat = native() if img.dtype == np.uint8 and img.flags.c_contiguous and resp.flags.c_contiguous else None
+    # adaptive floor from a robust (median/MAD) noise estimate on ~5k samples of the response
+    if nat is not None and hasattr(nat, "noise_threshold"):
+        thr = nat.noise_threshold(resp, b, float(p.min_response), float(p.noise_k))
+    else:
+        sub = inner[:: max(1, h // 60), :: max(1, (w - 2 * b) // 80)]
+        med = float(np.median(sub))
+        noise = 1.4826 * float(np.median(np.abs(sub - med)))
+        thr = max(p.min_response, med + p.noise_k * noise)
     if multi:
         if nat is not None:
             t, j = nat.row_candidates(resp, b, thr, int(p.lines_per_family), _nms_radius(p))

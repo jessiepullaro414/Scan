@@ -108,6 +108,19 @@ fn convolve_same<'py>(py: Python<'py>, x: PyReadonlyArray1<'py, f64>, k: PyReado
     Ok(out.into_pyarray(py))
 }
 
+/// The adaptive floor of `ohs.vision.laser._extract_axis` (median and MAD of a sample of the response between the
+/// borders): `max(min_response, median + noise_k * noise)`.
+#[pyfunction]
+fn noise_threshold(py: Python<'_>, resp: PyReadonlyArray2<'_, f32>, b: usize, min_response: f64, noise_k: f64) -> PyResult<f64> {
+    let (h, w) = (resp.shape()[0], resp.shape()[1]);
+    if 2 * b >= w || h == 0 {
+        return Err(PyValueError::new_err("the border is wider than the picture"));
+    }
+    let data = resp.as_slice().map_err(|_| PyValueError::new_err("resp is not contiguous"))?;
+    py.allow_threads(|| laser::noise_threshold(data, h, w, b, min_response, noise_k))
+        .ok_or_else(|| PyValueError::new_err("no samples"))
+}
+
 fn points(a: &[f64]) -> Vec<(f64, f64)> {
     a.chunks_exact(2).map(|p| (p[0], p[1])).collect()
 }
@@ -239,6 +252,7 @@ fn ohs_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(axis_tail, m)?)?;
     m.add_function(wrap_pyfunction!(convolve_same, m)?)?;
     m.add_function(wrap_pyfunction!(cross_stage, m)?)?;
+    m.add_function(wrap_pyfunction!(noise_threshold, m)?)?;
     m.add_function(wrap_pyfunction!(link_tracks, m)?)?;
     Ok(())
 }

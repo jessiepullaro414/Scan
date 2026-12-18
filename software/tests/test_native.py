@@ -324,3 +324,22 @@ def test_the_crossing_step_in_place(monkeypatch: pytest.MonkeyPatch) -> None:
     for seed in range(4):
         L.extract_laser_lines(_picture(40 + seed, lines=2), replace(L.LaserParams(), lines_per_family=2))
     assert seen and sum(seen) >= len(seen) // 2
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_noise_threshold_is_the_same(seed: int) -> None:
+    """The adaptive floor of the extraction, on pictures of several sizes (odd and even sample counts)."""
+    p = L.LaserParams()
+    W = int(p.window)
+    b = W + max(1, int(p.border))
+    for h, w in ((240, 320), (241, 333), (97, 131), (480, 640), (59, 100)):
+        img = _picture(seed, lines=1 + seed % 3, h=h, w=w)
+        resp = cv2.sepFilter2D(img, cv2.CV_32F, L._ridge_kernel(p.ridge_sigma), L._gauss_kernel(p.along_sigma),
+                               borderType=cv2.BORDER_REPLICATE)
+        inner = resp[:, b: w - b]
+        sub = inner[:: max(1, h // 60), :: max(1, (w - 2 * b) // 80)]
+        med = float(np.median(sub))
+        noise = 1.4826 * float(np.median(np.abs(sub - med)))
+        for min_response, k in ((p.min_response, p.noise_k), (0.0, 3.0), (1e-3, 0.0), (500.0, 6.0)):
+            ref = max(min_response, med + k * noise)
+            assert native.noise_threshold(resp, b, float(min_response), float(k)) == ref
