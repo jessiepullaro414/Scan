@@ -29,3 +29,6 @@ sim_data/
 Thumbs.db
 .vscode/
 .idea/
+
+# The compiled parts of the engine (software/native, Rust): build output
+software/native/target/

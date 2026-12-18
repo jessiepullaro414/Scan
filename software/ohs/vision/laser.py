@@ -119,6 +119,7 @@ image (same row, ``u_r = u_l - f*B/z``) and requiring a right-image ridge point 
 """
 from __future__ import annotations
 
+import functools
 import logging
 import math
 import os
@@ -553,6 +554,86 @@ def _link_tracks(t: np.ndarray, c: np.ndarray, p: "LaserParams") -> np.ndarray:
     return lab
 
 
+_NATIVE: Any = None  # the compiled module; False: not to be had or switched off; None: not tried yet
+
+
+def native() -> Any:
+    """The compiled module ``ohs_native`` (``software/native``, Rust), or None without it.
+
+    It gives the same numbers as the Python code here, bit for bit (``tests/test_native.py``), and runs without
+    Python's lock, so the laser threads of a scan no longer wait for the tracker's and for each other. Optional:
+    without it everything runs as before. ``OHS_NATIVE=0`` in the environment switches it off."""
+    global _NATIVE
+    if _NATIVE is None:
+        mod: Any = False
+        if os.environ.get("OHS_NATIVE", "1").strip().lower() not in ("0", "off", "no", "false"):
+            try:
+                import ohs_native  # noqa: PLC0415
+
+                mod = ohs_native
+            except ImportError:
+                pass
+            except Exception as e:  # noqa: BLE001 - a broken build must not stop a scan
+                log.warning("the compiled module ohs_native could not be loaded (%s): running without it", e)
+        _NATIVE = mod
+    return _NATIVE or None
+
+
+_TAIL_OK: dict[tuple[int, int], bool] = {}  # (compiled module, half window): may it do the rest of the extraction
+
+
+def _native_tail_ok(nat: Any, p: "LaserParams") -> bool:
+    """May the compiled module do the extraction from the centres on (``axis_tail``) with these settings?
+
+    Its one sum that NumPy does in an order of its own is ``np.convolve``, the along-line fit: NumPy hands it to its
+    BLAS library, and the compiled code adds the taps in order, one multiply and one add each. For windows of up to
+    15 taps (``smooth_half`` up to 7) the two agree on the machines tried (the BLAS code sums a short vector in
+    order); a longer window is summed in blocks, so the Python code stays for it. The first call for a window size
+    compares the two sums on made-up data, and when they differ the Python code stays. The settings the compiled
+    code reads as whole numbers must be whole."""
+    if not hasattr(nat, "axis_tail"):
+        return False
+    for v in (p.smooth_half, p.end_trim, p.max_gap):
+        if float(v) != int(v):
+            return False
+    half = int(p.smooth_half) if p.smooth_half > 0 else 3
+    if half > 7:
+        return False
+    key = (id(nat), half)
+    ok = _TAIL_OK.get(key)
+    if ok is None:
+        ok = True
+        rng = np.random.default_rng(20261218)
+        try:
+            for n in (2 * half + 3, 57, 200, 1000):
+                for _ in range(3):
+                    x = rng.random(n) * (rng.random(n) > 0.4)
+                    for k in _fit_kernels(half):
+                        if not np.array_equal(np.convolve(x, k, "same"), nat.convolve_same(x, k)):
+                            ok = False
+        except Exception as e:  # noqa: BLE001 - the Python code is always there
+            log.warning("the compiled laser extraction could not be checked (%s): running without it", e)
+            ok = False
+        if not ok:
+            log.info("the compiled along-line fit differs from NumPy's on this machine: that step stays in Python")
+        _TAIL_OK[key] = ok
+    return ok
+
+
+def _points_native(K: np.ndarray, name: str) -> Any:
+    """The compiled function ``name`` of the laser points (``native/src/points.rs``) when the module has it and ``K``
+    is a float64 matrix (the arithmetic of the Python code below is float64 throughout, bit for bit), else None."""
+    nat = native()
+    if nat is None or not hasattr(nat, name) or getattr(K, "dtype", None) != np.float64:
+        return None
+    return getattr(nat, name)
+
+
+def _k5(K: np.ndarray) -> np.ndarray:
+    """``[K00, K01, K02, K11, K12]`` for the compiled laser point functions."""
+    return np.array([K[0, 0], K[0, 1], K[0, 2], K[1, 1], K[1, 2]], dtype=np.float64)
+
+
 _LINK_COMPILED: Any = None  # the compiled loop; False: not to be had; None: not tried yet
 _LINK_LOCK = threading.Lock()
 
@@ -707,6 +788,14 @@ def _seg_max(values: np.ndarray, seg: np.ndarray) -> np.ndarray:
     return out
 
 
+@functools.lru_cache(maxsize=32)
+def _fit_kernels(half: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The kernels of :func:`_local_linear_fit`: ``g``, ``-d * g`` and ``d * d * g`` over ``d = -half .. half``."""
+    d = np.arange(-half, half + 1, dtype=np.float64)
+    g = np.exp(-0.5 * (d / max(half / 2.0, 1.0)) ** 2)
+    return g, -d * g, d * d * g
+
+
 def _local_linear_fit(t: np.ndarray, c: np.ndarray, w: np.ndarray, seg: np.ndarray, half: int) -> tuple[np.ndarray, np.ndarray]:
     """Local-linear fit of ``c(t)`` (Gaussian weights, +-half samples): ``(value, slope)`` per point.
 
@@ -727,14 +816,13 @@ def _local_linear_fit(t: np.ndarray, c: np.ndarray, w: np.ndarray, seg: np.ndarr
     cd = np.zeros(n)
     wd[pos] = w
     cd[pos] = c * w
-    d = np.arange(-half, half + 1, dtype=np.float64)
-    g = np.exp(-0.5 * (d / max(half / 2.0, 1.0)) ** 2)
+    g, neg_dg, ddg = _fit_kernels(half)
     # np.convolve(x, k)[i] = sum_d x[i - d] k(d): neighbour offset (j - i) = -d
     S0 = np.convolve(wd, g, "same")
-    S1 = np.convolve(wd, -d * g, "same")
-    S2 = np.convolve(wd, d * d * g, "same")
+    S1 = np.convolve(wd, neg_dg, "same")
+    S2 = np.convolve(wd, ddg, "same")
     T0 = np.convolve(cd, g, "same")
-    T1 = np.convolve(cd, -d * g, "same")
+    T1 = np.convolve(cd, neg_dg, "same")
     S0, S1, S2, T0, T1 = S0[pos], S1[pos], S2[pos], T0[pos], T1[pos]
     det = S0 * S2 - S1 * S1
     ok = det > 1e-9 * np.maximum(S0, 1e-12) ** 2
@@ -806,14 +894,22 @@ def _extract_axis(img: np.ndarray, p: LaserParams) -> tuple[np.ndarray, ...]:
                            borderType=cv2.BORDER_REPLICATE)
     inner = resp[:, b : w - b]
     multi = int(p.lines_per_family) > 1
+    # the compiled steps (:func:`native`): the same numbers, without Python's lock
+    nat = native() if img.dtype == np.uint8 and img.flags.c_contiguous and resp.flags.c_contiguous else None
     # adaptive floor from a robust (median/MAD) noise estimate on ~5k samples of the response
-    sub = inner[:: max(1, h // 60), :: max(1, (w - 2 * b) // 80)]
-    med = float(np.median(sub))
-    noise = 1.4826 * float(np.median(np.abs(sub - med)))
-    thr = max(p.min_response, med + p.noise_k * noise)
+    if nat is not None and hasattr(nat, "noise_threshold"):
+        thr = nat.noise_threshold(resp, b, float(p.min_response), float(p.noise_k))
+    else:
+        sub = inner[:: max(1, h // 60), :: max(1, (w - 2 * b) // 80)]
+        med = float(np.median(sub))
+        noise = 1.4826 * float(np.median(np.abs(sub - med)))
+        thr = max(p.min_response, med + p.noise_k * noise)
     if multi:
-        t, j = _row_candidates(inner, thr, int(p.lines_per_family), _nms_radius(p))
-        j = j + b
+        if nat is not None:
+            t, j = nat.row_candidates(resp, b, thr, int(p.lines_per_family), _nms_radius(p))
+        else:
+            t, j = _row_candidates(inner, thr, int(p.lines_per_family), _nms_radius(p))
+            j = j + b
     else:
         j = np.argmax(inner, axis=1)
         rows = np.arange(h)
@@ -824,15 +920,27 @@ def _extract_axis(img: np.ndarray, p: LaserParams) -> tuple[np.ndarray, ...]:
     if len(t) < 2:
         return empty
     # sub-pixel centre, re-centred once on the first estimate (only rows whose window moves)
-    c, con, wid, ok = _half_level_centres(img, t, j, W)
-    j2 = np.clip(np.rint(np.where(ok, c, j)).astype(np.int64), b, w - b - 1)
-    redo = j2 != j
-    if redo.any():
-        c[redo], con[redo], wid[redo], ok[redo] = _half_level_centres(img, t[redo], j2[redo], W)
-    sel = ok & (con >= p.min_contrast) & (np.abs(c - j2) <= W - 1)
-    t, c, con, wid = t[sel], c[sel], con[sel], wid[sel]
+    if nat is not None:
+        t, c, con, wid = nat.centres(img, np.ascontiguousarray(t, np.int64), np.ascontiguousarray(j, np.int64), W, b,
+                                     float(p.min_contrast))
+    else:
+        c, con, wid, ok = _half_level_centres(img, t, j, W)
+        j2 = np.clip(np.rint(np.where(ok, c, j)).astype(np.int64), b, w - b - 1)
+        redo = j2 != j
+        if redo.any():
+            c[redo], con[redo], wid[redo], ok[redo] = _half_level_centres(img, t[redo], j2[redo], W)
+        sel = ok & (con >= p.min_contrast) & (np.abs(c - j2) <= W - 1)
+        t, c, con, wid = t[sel], c[sel], con[sel], wid[sel]
     if len(t) < 2:
         return empty
+    if nat is not None and _native_tail_ok(nat, p):
+        # the rest of the extraction, compiled: the same numbers (see :func:`_native_tail_ok`)
+        half = int(p.smooth_half) if p.smooth_half > 0 else 3
+        fl = np.array([p.family_sep, p.max_step, p.max_gap, p.min_segment, p.width_tol, p.rel_contrast,
+                       p.outlier_px, p.max_slope], np.float64)
+        out = nat.axis_tail(t, c, con, wid, multi, fl, _nms_radius(p), int(p.smooth_half) if p.smooth_half > 0 else 0,
+                            bool(p.smooth), int(p.end_trim) if p.end_trim > 0 else -1, *_fit_kernels(half))
+        return empty if out is None else out
     seg = np.zeros(0, np.int64)
     if multi:
         # several candidates per row: link them into tracks, drop where two lines merge
@@ -1026,6 +1134,42 @@ def _family_duplicates(vert: np.ndarray, slope_v: np.ndarray, horz: np.ndarray, 
     return dup_v, dup_h
 
 
+def _cross_python(vert: np.ndarray, slv: np.ndarray, segv: np.ndarray, horz: np.ndarray, slh: np.ndarray,
+                  segh: np.ndarray, p: LaserParams) -> tuple[np.ndarray, np.ndarray]:
+    """``(keep_v, keep_h)`` of the crossing step: the points both families found are dropped from the family with
+    the larger slope, and the points of one family near a line of the other where the two cross."""
+    keep_v, keep_h = np.ones(len(vert), bool), np.ones(len(horz), bool)
+    dup_v, dup_h = _family_duplicates(vert, slv, horz, slh)
+    keep_v &= ~dup_v
+    keep_h &= ~dup_h
+    if p.cross_radius > 0:
+        dir_v = _unit(slv, np.ones_like(slv))  # (du, dv) of the vertical line
+        dir_h = _unit(np.ones_like(slh), slh)
+        if int(p.lines_per_family) > 1:
+            keep_v &= ~_near_other_lines(vert, dir_v, horz, dir_h, slh, segh, other_vertical=False, radius=p.cross_radius)
+            keep_h &= ~_near_other_lines(horz, dir_h, vert, dir_v, slv, segv, other_vertical=True, radius=p.cross_radius)
+        else:
+            keep_v &= ~_near_other_line(vert, dir_v, horz, dir_h, other_vertical=False, radius=p.cross_radius)
+            keep_h &= ~_near_other_line(horz, dir_h, vert, dir_v, other_vertical=True, radius=p.cross_radius)
+    return keep_v, keep_h
+
+
+def _native_cross(vert: np.ndarray, slv: np.ndarray, segv: np.ndarray, horz: np.ndarray, slh: np.ndarray,
+                  segh: np.ndarray, p: LaserParams) -> "tuple[np.ndarray, np.ndarray] | None":
+    """``(keep_v, keep_h)`` of the crossing step (the points both families found, the points near a line of the
+    other family) from the compiled module, or None: no module, other array types, or a query that depends on the
+    order of scipy's tree (two points equally near, one on the edge of the radius). Python then does the step."""
+    nat = native()
+    if nat is None or not hasattr(nat, "cross_stage") or not math.isfinite(p.cross_radius):
+        return None
+    if (vert.dtype != np.float64 or horz.dtype != np.float64 or slv.dtype != np.float64 or slh.dtype != np.float64
+            or segv.dtype != np.int64 or segh.dtype != np.int64 or vert.ndim != 2 or horz.ndim != 2):
+        return None
+    return nat.cross_stage(np.ascontiguousarray(vert), np.ascontiguousarray(slv), np.ascontiguousarray(segv),
+                           np.ascontiguousarray(horz), np.ascontiguousarray(slh), np.ascontiguousarray(segh),
+                           int(p.lines_per_family) > 1, float(p.cross_radius), float(_SIN_CROSS), 1.5)
+
+
 def extract_laser_lines(img_r: np.ndarray, params: LaserParams | None = None) -> LaserLines:
     """Extract the vertical and horizontal laser lines from a rectified grayscale image."""
     p = params if params is not None else LaserParams()
@@ -1040,19 +1184,7 @@ def extract_laser_lines(img_r: np.ndarray, params: LaserParams | None = None) ->
     vert = np.stack([cv_, tv], axis=1) if len(tv) else np.zeros((0, 2))
     horz = np.stack([th, ch], axis=1) if len(th) else np.zeros((0, 2))
     if len(vert) and len(horz):
-        keep_v, keep_h = np.ones(len(vert), bool), np.ones(len(horz), bool)
-        dup_v, dup_h = _family_duplicates(vert, slv, horz, slh)
-        keep_v &= ~dup_v
-        keep_h &= ~dup_h
-        if p.cross_radius > 0:
-            dir_v = _unit(slv, np.ones_like(slv))  # (du, dv) of the vertical line
-            dir_h = _unit(np.ones_like(slh), slh)
-            if int(p.lines_per_family) > 1:
-                keep_v &= ~_near_other_lines(vert, dir_v, horz, dir_h, slh, segh, other_vertical=False, radius=p.cross_radius)
-                keep_h &= ~_near_other_lines(horz, dir_h, vert, dir_v, slv, segv, other_vertical=True, radius=p.cross_radius)
-            else:
-                keep_v &= ~_near_other_line(vert, dir_v, horz, dir_h, other_vertical=False, radius=p.cross_radius)
-                keep_h &= ~_near_other_line(horz, dir_h, vert, dir_v, other_vertical=True, radius=p.cross_radius)
+        keep_v, keep_h = _native_cross(vert, slv, segv, horz, slh, segh, p) or _cross_python(vert, slv, segv, horz, slh, segh, p)
         vert, sv, segv = _revalidate(vert, sv, keep_v, p, vertical=True, seg=segv)
         horz, sh, segh = _revalidate(horz, sh, keep_h, p, vertical=False, seg=segh)
     log.debug("extract_laser_lines: %d vertical, %d horizontal points", len(vert), len(horz))
@@ -1126,6 +1258,24 @@ def triangulate_right(uv_left: np.ndarray, plane: LaserPlane, K: np.ndarray, bas
     seg = np.asarray(right_seg) if right_seg is not None and len(right_seg) == len(R) else np.zeros(len(R), np.int64)
     B = float(baseline_mm)
     Pl = triangulate_plane(uv, K, plane)
+    fast = _points_native(K, "right_candidates")
+    if fast is not None and seg.dtype.kind == "i" and hasattr(native(), "right_finish"):
+        # compiled: the same steps; the products with the plane's normal stay here (BLAS), a tie among equally near
+        # right points is left to SciPy's tree below
+        got = fast(np.ascontiguousarray(uv), np.ascontiguousarray(Pl), np.ascontiguousarray(R),
+                   np.ascontiguousarray(seg, dtype=np.int64), _k5(K), B, float(tol_px))
+        if got is not None:
+            i, u_r = got
+            if len(i) == 0:
+                return P, ok
+            rays = pixels_to_rays(np.stack([u_r, uv[i, 1]], axis=1), K)
+            nrm = np.asarray(plane.normal, dtype=np.float64)
+            fine, Q = native().right_finish(np.ascontiguousarray(rays), np.ascontiguousarray(rays @ nrm),
+                                            np.ascontiguousarray(uv[i, 0]), float(nrm[0]), float(plane.d), _k5(K), B,
+                                            float(tol_px))
+            P[i[fine]] = Q[fine]
+            ok[i[fine]] = True
+            return P, ok
     good = np.all(np.isfinite(Pl), axis=1) & (Pl[:, 2] > 0)
     zs = np.where(good, Pl[:, 2], 1.0)
     x, y = Pl[:, 0] / zs, Pl[:, 1] / zs
@@ -1206,6 +1356,11 @@ def stereo_residual(points_c: np.ndarray, right_uv: np.ndarray, K: np.ndarray, b
     right_uv = np.asarray(right_uv, dtype=np.float64).reshape(-1, 2)
     if len(P) == 0 or len(right_uv) == 0:
         return out
+    fast = _points_native(K, "stereo_residual")
+    if fast is not None:  # compiled, the same arithmetic (the nearest distance does not depend on the tree)
+        got = fast(np.ascontiguousarray(P), np.ascontiguousarray(right_uv), _k5(K), float(baseline_mm), float(tol_px))
+        if got is not None:
+            return got
     finite = np.all(np.isfinite(P), axis=1) & (P[:, 2] > 0)
     if not finite.any():
         return out
@@ -1244,6 +1399,11 @@ def depth_check(points_c: np.ndarray, depth: np.ndarray, K: np.ndarray, sigma: n
         return ok
     h, w = depth.shape[:2]
     o = int(offset_px) if offset_px is not None else max(2, int(round(6.0 * w / 1280.0)))
+    fast = _points_native(K, "depth_check")
+    if (fast is not None and depth.ndim == 2 and depth.dtype == np.float32 and depth.flags.c_contiguous
+            and (sigma is None or (sigma.dtype == np.float32 and sigma.shape == depth.shape
+                                   and sigma.flags.c_contiguous))):
+        return fast(np.ascontiguousarray(P), depth, sigma, _k5(K), float(k), float(min_mm), o, DEPTH_SIGMA_REL)
     z = P[:, 2]
     good = np.isfinite(P).all(axis=1) & (z > 0)
     zs = np.where(good, z, 1.0)
@@ -1609,7 +1769,8 @@ def _plane_labels(uv: np.ndarray, planes: list[LaserPlane], K: np.ndarray, basel
     resid0 = resid
     if right_uv is not None:
         ruv = np.asarray(right_uv, dtype=np.float64).reshape(-1, 2)
-        tree = cKDTree(ruv) if len(ruv) else None  # one tree for every plane of the family
+        # one tree for every plane of the family (the compiled stereo residual needs none: only the left-out rules do)
+        tree = cKDTree(ruv) if len(ruv) and (skip or _points_native(K, "stereo_residual") is None) else None
         for k in range(m):
             resid[k] = stereo_residual(P[k], ruv, K, baseline, p.stereo_tol_px, tree) if ok[k].any() else np.inf
         ok &= np.isfinite(resid)

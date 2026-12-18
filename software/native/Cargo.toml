@@ -1,0 +1,20 @@
+[package]
+name = "ohs_native"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Compiled parts of the OpenHandScan engine: the same results as the Python code, without Python's lock"
+publish = false
+
+[lib]
+name = "ohs_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.23", features = ["extension-module", "abi3-py310", "generate-import-lib"] }
+numpy = "0.23"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
