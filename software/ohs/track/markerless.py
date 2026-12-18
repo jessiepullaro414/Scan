@@ -1683,7 +1683,7 @@ class MarkerlessTracker:
                 Q, Vt, Nt = associate(P, Ns, R, t, dmax)
                 if len(Q) < 6:
                     break
-                if nat is not None:
+                if nat is not None and Q.dtype == Vt.dtype == Nt.dtype == np.float64:
                     r, J, Jw = nat.icp_rows(Q, Vt, Nt, float(huber))
                 else:
                     r = np.einsum("ij,ij->i", Q - Vt, Nt)
