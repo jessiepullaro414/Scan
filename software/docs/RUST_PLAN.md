@@ -68,7 +68,7 @@ The module `ohs_native`, optional, called from Python. Bit-identical throughout.
 - **A3.** Laser points: planes, triangulation, the stereo check.
 - **A4.** The tracker's processor side: the pairing and the solve of each alignment step, the depth cleaning.
 - **A5.** Reading a recording: PNG decoding and rectifying off Python's lock.
-- **A6.** The calibration check before a scan (`ohs/calib/selfcal.py`), which runs the laser extraction on up to several hundred frames.
+- **A6.** The calibration check before a scan (`ohs/calib/selfcal.py`), which runs the laser extraction on up to 300 pictures of the recording.
 
 **Gate:** a measured gain on a whole Make mesh, through the waiting line, on at least two recordings.
 
@@ -84,7 +84,7 @@ The module `ohs_native`, optional, called from Python. Bit-identical throughout.
 
 Marching cubes, the fixed order, the cleaning and the export (`ohs/track/export.py`, `ohs/mesh/order.py`), without Open3D. Poisson surfaces written anew or kept as an option that needs Open3D.
 
-**Gate:** the scorecard, since Open3D's own order of operations cannot be copied. Thin walls checked by `tests/test_thin_*` and the wall study.
+**Gate:** the scorecard, since Open3D's own order of operations cannot be copied. Thin walls checked by `tests/test_recon_thin_feature.py`, `tests/test_mesh_thin_parts.py` and the wall study (`tools/wall_thickness_study.py`).
 
 ### D. Working on the part (L)
 
