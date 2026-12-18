@@ -13,6 +13,7 @@ use pyo3::prelude::*;
 mod cross;
 mod laser;
 mod points;
+mod selfcal;
 mod track;
 
 type Centres<'py> = (
@@ -449,6 +450,7 @@ fn ohs_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(link_tracks, m)?)?;
     register_points(m)?;
     register_track(m)?;
+    selfcal::register(m)?;
     Ok(())
 }
 
