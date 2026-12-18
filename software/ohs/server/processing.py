@@ -835,6 +835,17 @@ def straighten_tags_used(rep: dict | None) -> int | None:
     return len(tg.get("used") or [])
 
 
+def crossings_only_words(verdict: str | None, lasers: str) -> str:
+    """Straighten's summary when its loops moved nothing and then the laser crossings did (``lasers``: "lined the scan
+    up on ..."). ``verdict``: the engine's sentence about the loops, or None. It is kept, without its "so the scan is
+    unchanged", when places were compared or loops closed: "No loops found" would be wrong then."""
+    v = (verdict or "").strip()
+    if not v or v.startswith("No loops found"):
+        return f"No loops found, but the laser lines cross: {lasers}"
+    v = v.replace(", so the scan is unchanged", "")
+    return f"{v.rstrip('.')}. But the laser lines cross: {lasers}"
+
+
 #: what the laser crossings' report says when they were not run because the tags held the scan
 TAGS_HELD_CROSSINGS = "The tags held the scan, so the laser crossings were not used to move it."
 
@@ -2882,7 +2893,7 @@ class ProcessManager:
                 lasers = (f"lined the scan up on {crossings:,} laser crossings (median miss {crep['miss_mm']['before']:.2f} "
                           f"-> {crep['miss_mm']['after']:.2f} mm, the camera moved by up to {crep['moved_mm']:.1f} mm)")
                 verdict = (f"{verdict.rstrip('.')}; then {lasers}" if looped else
-                           f"No loops found, but the laser lines cross: {lasers}")
+                           crossings_only_words(verdict, lasers))
                 if isinstance(crep.get("warning"), str) and crep["warning"]:  # ENGINE_PLAN X0a: it may be fooled
                     verdict = f"{verdict.rstrip('.')}. {crep['warning']}"
             # R2-5: what its own (last) fuse warned (a full pool...): not the track's, nor the crossings' (in the summary)

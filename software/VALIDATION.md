@@ -11361,6 +11361,47 @@ does not hold it yet. The judge needs the motion sensor
 calibrated and its samples in the recording. Still to come: the three real tracks with the final version (the depth
 search's last check and this in one build).
 
+## The depth pictures check Straighten (FEATURE_PLAN X4x, 2026-12-17)
+
+Straighten's own test of a loop is fooled where a part repeats or is mostly flat. On simulated plates with rows of
+holes (holes-high, tracked paths of the build of 2026-12-17 morning) it closed loops between holes that only looked
+alike and bent a good path: seed 0 from 2.35 to 16.84 mm RMS against the true path, seed 2 from 2.24 to 8.83 mm.
+
+So before the straightened path is used, the depth pictures are asked which path they fit (`depth_check` in
+`ohs.track.posegraph`): up to 24 pairs of keyframes per path, far apart along the scan and looking at the same place;
+each frame's raw depth is put into the other frame by the tracked and by the straightened path. `fit` is the share of
+points within 3 mm, `thru` the share the other frame sees through by more than 10 mm. The straightened path is used when
+it fits clearly better (0.02 or more, with at most a tenth of the pairs against it) or as well with no pair against it;
+otherwise the scan stays as tracked, Straighten reads **Skipped** and says why, and the refuted loops do not reach the
+tags' step. The rule was written from two scenes (holes-high seed 0 and the 78 mm orbit) before the others were tried.
+
+| Case (stored paths) | fit, tracked / straightened | thru | Decision | Against the true path (RMS mm) |
+|---|---|---|---|---|
+| holes-high seed 0 | 0.790 / 0.748 | 0.007 / 0.035 | tracked | stays 2.35 (straightened: 16.84) |
+| holes-high seed 2 | 0.793 / 0.776 | 0.008 / 0.016 | tracked | stays 2.24 (straightened: 8.83) |
+| holes-high seed 1 | equal within 0.001 | equal | straightened | 1.70 -> 1.59 |
+| orbit, 78 mm gap | 0.066 / 0.651 | 0.320 / 0.040 | straightened | the gap closes |
+| orbit with drift, 2 seeds | +0.038, +0.165 | | straightened | 1.51 -> 1.40, 1.95 -> 1.33 |
+| owner's scans 10 and 14 | equal within 0.003 | equal | straightened | (no true path) |
+
+Seed 2 is refused by the seen-through share alone (+0.008 against a limit of 0.005): a thin margin.
+
+**Scorecard** (36 recordings, 72 runs, NVIDIA laptop, with the closer depth search and the motion sensor's judge in):
+every row identical to the run without the check. Straighten found loops on 30 runs; on 28 the passes already lined up
+and the check did not run; on the two it ran (holes-high seeds 0 and 2, 23 and 28 loops, with today's tracked paths)
+it found the straightened path fits as well (24 pairs judged, none against, fit 0.832 both) and used it, as before.
+
+**Review** (independent, two rounds): a single poor pair no longer vetoes a clear gain; pairs only one path brings
+together count; a pair the straightened path alone has a say on counts against it when it fits 0.05 under the scan's
+level. Eight stored decisions unchanged by the mends. `tests/test_track_posegraph_depth_check.py`: 13 tests, six
+planted faults caught.
+
+**Limits.** A slide along a bare flat plate leaves no trace in depth, so the check cannot see it. It costs about 3 s
+on the processor for a 10,000-frame scan (at most 96 frames' depth).
+
+Also in this change: when the loops moved nothing and then the laser crossings did, Straighten's summary keeps what
+the loops found ("Closed 48 loops … But the laser lines cross: …") instead of saying "No loops found".
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

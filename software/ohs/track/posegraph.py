@@ -95,6 +95,26 @@ Method
    inv(T_in)`` (a rigid change of the world around it) is applied to every tracked frame from the
    two keyframes around it, and the two results are blended by time (rotation slerp, translation
    lerp). So every frame keeps its tracked pose relative to its neighbouring keyframes.
+7b. **The depth check** (:func:`depth_check`). The loops' own test is fooled where a part repeats or is mostly
+   flat (simulated holes-high plates: the path's median error 1.1 -> 9.8 mm). So the depth pictures are asked which
+   path they fit: up to 24 keyframe pairs per path, far apart along the scan and looking at the same place by the
+   tracked or the straightened path (the candidates' gate without the large-drift widening); each frame's raw depth is
+   put into the other frame by a path and compared along its rays: ``fit`` (within 3 mm) and ``thru`` (the other
+   frame measured more than 10 mm farther: it sees through the point). The rule:
+   (1) a pair is two-sided when both paths land 500 points on the other frame's depth, one-sided when one does and
+   the other lands under a quarter of its points (others are set aside); dfit, dthru: the straightened minus the
+   tracked shares, pooled over the two-sided pairs; the scan's level: the lower quartile of their better fit (0.5
+   without). (2) a pair is against the straightened path when, two-sided, the tracked fit is 0.05 higher or the
+   straightened seen-through 0.03 higher; when the straightened path has its say there but the tracked path not
+   (one-sided or set aside) and it fits 0.05 under the level; or when only the tracked path brings it together and
+   it fits at the level. (3) straightened when dthru <= 0.005 and either dfit >= 0.02 with at most a tenth of the
+   pairs against, or |dfit| < 0.02 with none against; with no two-sided pair, when none is against
+   (``why`` ``none_against``, no shares). Otherwise the tracked poses are returned (reason ``depth_disagrees``) and the refuted loops do not reach
+   the tags' step; no pair at all: the straightened path (nothing to say against the loops). The rule was fixed on two
+   simulated scenes (holes-high seed 0, the 78 mm orbit) before it was tried on others (the one-sided pairs and the
+   share against were mended after a review; no stored decision changed); it cannot see a slide along a bare flat
+   plate (no trace in depth), and on holes-high seed 2 it refused by the seen-through share alone (+0.008 against
+   0.005). About 3 s on the processor for a 10,000-frame real scan.
 
 8. **Tags as anchors** (``params.tags``, ENGINE_PLAN X8 step 2; :mod:`ohs.track.tag_anchors`). Loops cannot see
    a slide along a plain surface; AprilTags in view (on the table along a long part and across its ends) can. A quick
@@ -125,13 +145,13 @@ Report
 and orientation, by the loops and the tags together), ``verdict`` (plain words), ``changed`` (the poses
 differ from the input: the poses changed, by the loops or the tags), ``reason`` (the loops' own outcome:
 ``straightened``, ``too_short``, ``no_candidates``, ``not_verified``, ``disagree``,
-``already_straight``, ``not_better``, ``bends_too_much``; what the tags did is ``tags["acted"]`` and
+``already_straight``, ``not_better``, ``bends_too_much``, ``depth_disagrees``; what the tags did is ``tags["acted"]`` and
 ``tags["reason"]``, step 8), ``candidates`` (per candidate: frames,
 accepted, why not, ``large`` (checked against the large-drift bounds), ``via`` (``tracked`` or
 ``global``: where ICP started), fitness, overlap, RMS, how far ICP moved, measurable directions
 ``dof``, kept by the graph), ``drift_scale`` (step 4, large drift), ``residual_mm`` (loops
-before / after, largest odometry chi-square), ``timings_s``,
-``compute`` (where the depth ran) and, when the recording has true poses, ``ground_truth``:
+before / after, largest odometry chi-square), ``depth_check`` (step 7b's numbers, only when it ran),
+``timings_s``, ``compute`` (where the depth ran) and, when the recording has true poses, ``ground_truth``:
 ``before`` / ``after`` (:func:`ohs.app.process.trajectory_errors` summaries, aligned at the first
 frame) and ``revisits`` (at the candidates' frame pairs: ``gap_mm``, the distance between the two
 passes' surfaces along their normals, i.e. doubled surfaces; ``offset_mm``, how far the observed
@@ -1123,6 +1143,134 @@ def _revisit_errors(gt: dict[int, np.ndarray], poses: dict[int, np.ndarray], pai
     return out
 
 
+# --------------------------------------------------------------------------- the depth check (after step 7)
+_DEPTH_FIT_MM = 3.0  # a point fits the other frame's depth within this, along the other frame's ray
+_DEPTH_THRU_MM = 10.0  # the other frame measured this much farther: it sees through the point (a wrong place)
+_DEPTH_SAY = 500  # points of a pair (both ways) landing on the other frame's depth: the path has a say on the pair
+_DEPTH_PAIRS = 24  # pairs per path
+
+
+def _depth_pairs(T_kfs: Sequence[np.ndarray], travel: np.ndarray, p: StraightenParams) -> list[tuple[int, int]]:
+    """Keyframe pairs far apart along the scan that look at the same place by any of the paths (the loop candidates'
+    gate without the large-drift widening): the best ``_DEPTH_PAIRS`` of each path, spaced like the candidates."""
+    out: list[tuple[int, int]] = []
+    gap = max(1, int(p.loop_min_keyframes))
+    for T in T_kfs:
+        if len(T) <= gap:
+            continue
+        z = T[:, :3, 2]
+        look = T[:, :3, 3] + float(p.view_distance_mm) * z
+        ia, ib = np.triu_indices(len(T), k=gap)
+        dist = np.linalg.norm(look[ia] - look[ib], axis=1)
+        ang = np.degrees(np.arccos(np.clip(np.einsum("ij,ij->i", z[ia], z[ib]), -1.0, 1.0)))
+        ok = (dist <= p.loop_max_dist_mm) & (ang <= p.loop_max_angle_deg) & (travel[ib] - travel[ia] >= p.loop_min_travel_mm)
+        ia, ib, dist, ang = ia[ok], ib[ok], dist[ok], ang[ok]
+        mine: list[tuple[int, int]] = []
+        for k in np.argsort(dist / p.loop_max_dist_mm + ang / p.loop_max_angle_deg, kind="stable"):
+            a, b = int(ia[k]), int(ib[k])
+            if any(abs(a - a2) <= p.candidate_spacing and abs(b - b2) <= p.candidate_spacing for a2, b2 in mine):
+                continue
+            mine.append((a, b))
+            if len(mine) >= _DEPTH_PAIRS:
+                break
+        out += [ab for ab in mine if ab not in out]
+    return out
+
+
+def _depth_counts(X_b: np.ndarray, d_a: np.ndarray, K: np.ndarray, T_ab: np.ndarray) -> np.ndarray:
+    """``(points, hit, fit, thru, front)`` of frame b's depth points (frame C) put into frame a by ``T_ab`` and
+    compared with a's depth at the nearest pixel, along a's ray."""
+    Y = X_b @ T_ab[:3, :3].T + T_ab[:3, 3]
+    Y = Y[Y[:, 2] > 1.0]
+    z = Y[:, 2]
+    x, y = Y[:, 0] / z, Y[:, 1] / z
+    u = np.rint(K[0, 0] * x + K[0, 1] * y + K[0, 2]).astype(np.int64)
+    v = np.rint(K[1, 1] * y + K[1, 2]).astype(np.int64)
+    h, w = d_a.shape
+    inside = (u >= 0) & (u < w) & (v >= 0) & (v < h)
+    za = d_a[v[inside], u[inside]].astype(np.float64)
+    has = za > 0
+    z, x, y, za = z[inside][has], x[inside][has], y[inside][has], za[has]
+    dr = (z - za) * np.sqrt(x * x + y * y + 1.0)
+    return np.array([len(X_b), len(dr), (np.abs(dr) < _DEPTH_FIT_MM).sum(), (dr < -_DEPTH_THRU_MM).sum(),
+                     (dr > _DEPTH_THRU_MM).sum()], dtype=np.float64)
+
+
+def _depth_decide(counts: list[tuple[np.ndarray, np.ndarray]]) -> dict:
+    """The straightened path is used when the depth fits it clearly better with at most a tenth of the pairs against
+    it, or as well with none against it (module docstring, step 7b)."""
+    def sh(c: np.ndarray, k: int) -> float:
+        return float(c[k] / max(c[1], 1.0))
+
+    both = [(t, s) for t, s in counts if t[1] >= _DEPTH_SAY and s[1] >= _DEPTH_SAY]
+    # one-sided: one path brings the two frames together, the other hardly (under a quarter of its points)
+    only_t = [t for t, s in counts if t[1] >= _DEPTH_SAY and s[1] < t[1] / 4]
+    # the other pairs where the straightened path has its say (one-sided or set aside): its fit is evidence whatever
+    # the tracked path lands
+    say_s = [s for t, s in counts if s[1] >= _DEPTH_SAY and t[1] < _DEPTH_SAY]
+    judged = len(both) + len(say_s) + len(only_t)
+    out: dict[str, Any] = {"pairs": len(both), "only_straightened": len(say_s), "only_tracked": len(only_t)}
+    if not judged:
+        return {"used": "straightened", "why": "cannot_tell", **out}
+    # what this scan's pairs reach: the lower quartile of the better fit on the pairs both paths bring together
+    level = float(np.percentile([max(sh(t, 2), sh(s, 2)) for t, s in both], 25)) if both else 0.5
+    against = sum(1 for t, s in both if sh(t, 2) - sh(s, 2) > 0.05 or sh(s, 3) - sh(t, 3) > 0.03) \
+        + sum(1 for s in say_s if sh(s, 2) < level - 0.05) + sum(1 for t in only_t if sh(t, 2) >= level)
+    out.update(judged=judged, against=against, level=round(level, 3))
+    if not both:  # nothing compared both ways: the straightened path stands only when no pair is against it
+        return {"used": "tracked" if against else "straightened", "why": "depth_against" if against else "none_against",
+                **out, "fit": None, "thru": None, "dfit": None, "dthru": None}
+    T = np.sum([t for t, _ in both], axis=0)
+    S = np.sum([s for _, s in both], axis=0)
+    dfit, dthru = sh(S, 2) - sh(T, 2), sh(S, 3) - sh(T, 3)
+    if dfit >= 0.02 and dthru <= 0.005 and against <= judged / 10:
+        why = "fits_better"
+    elif abs(dfit) < 0.02 and dthru <= 0.005 and not against:
+        why = "fits_as_well"
+    else:
+        why = "depth_against"
+    return {"used": "tracked" if why == "depth_against" else "straightened", "why": why, **out,
+            "fit": [round(sh(T, 2), 3), round(sh(S, 2), 3)], "thru": [round(sh(T, 3), 3), round(sh(S, 3), 3)],
+            "dfit": round(dfit, 3), "dthru": round(dthru, 3)}
+
+
+def depth_check(reader: Any, calib: Any, rows: Sequence[TrajectoryRow], kf_pos: Sequence[int],
+                poses_new: dict[int, np.ndarray], p: StraightenParams, depth_params: Any = None,
+                check: Callable[[], None] | None = None) -> dict:
+    """Which path the depth pictures fit: the tracked one (``rows``) or ``poses_new`` (module docstring, step 7b).
+    Returns ``used`` (``straightened`` / ``tracked``), ``why``, the pairs and the pooled shares (``fit``, ``thru``:
+    [tracked, straightened]), ``frames`` (depth computed) and ``seconds``."""
+    t0 = time.perf_counter()
+    kf_frames = [int(rows[k][0]) for k in kf_pos]
+    T_t = np.stack([np.asarray(rows[k][3], dtype=np.float64) for k in kf_pos])
+    T_s = np.stack([np.asarray(poses_new.get(f, rows[k][3]), dtype=np.float64) for f, k in zip(kf_frames, kf_pos)])
+    pairs = _depth_pairs([T_t, T_s], _cumulative_travel(rows)[list(kf_pos)], p)
+    pos_of = {int(i): k for k, i in enumerate(reader.indices)}
+    clouds = KeyframeClouds(reader, calib, replace(p, filter_px=0.0), depth_params)  # raw depth: no smoothing
+    depth: dict[int, np.ndarray] = {}
+
+    def get(pos: int) -> tuple[np.ndarray, np.ndarray]:
+        if pos not in depth:
+            depth[pos] = clouds.depth(pos)
+        z = depth[pos][clouds._o::clouds.stride, clouds._o::clouds.stride].astype(np.float64)
+        return depth[pos], (clouds._rays * z[..., None])[z > 0]
+
+    counts = []
+    for a, b in pairs:
+        if check is not None:
+            check()
+        pa, pb = pos_of.get(kf_frames[a]), pos_of.get(kf_frames[b])
+        if pa is None or pb is None:
+            continue
+        (da, Xa), (db, Xb) = get(pa), get(pb)
+        row = []
+        for T in (T_t, T_s):
+            T_ab = invert_se3(T[a]) @ T[b]
+            row.append(_depth_counts(Xb, da, clouds.K, T_ab) + _depth_counts(Xa, db, clouds.K, invert_se3(T_ab)))
+        counts.append((row[0], row[1]))
+    return {**_depth_decide(counts), "frames": len(depth), "seconds": round(time.perf_counter() - t0, 2)}
+
+
 def straighten_trajectory(
     rec_path: str | Path,
     calib: Any,
@@ -1524,6 +1672,21 @@ def _straighten_loops(
     report["correction_deg"] = float(turned.max())
     timings["interpolation"] = time.perf_counter() - t0
     steps.step()
+    # 7b. the depth check: the depth pictures must fit the straightened path clearly better, or as well
+    t0 = time.perf_counter()
+    report["depth_check"] = {**depth_check(reader, calib, rows, kf_pos, poses, p, depth_params, steps.check),
+                             "loops": n_loops}
+    timings["depth_check"] = time.perf_counter() - t0
+    if report["depth_check"]["used"] == "tracked":
+        report["loops_accepted"], report["loops"] = 0, []
+        if ctx is not None:  # the refuted loops must not reach the tags' step
+            ctx["loops"] = []
+        report["correction_mm"], report["correction_deg"] = 0.0, 0.0
+        for c in report["candidates"]:
+            c["kept"] = False
+        return finish(dict(poses_in), "depth_disagrees",
+                      f"Found {_plural(n_loops, 'loop')}, but the depth pictures fit the scan as it was tracked better "
+                      "than the straightened one, so the scan is unchanged.")
     where = _where(idx[m_max], idx[0], idx[-1])
     return finish(poses, "straightened",
                   f"Closed {_plural(n_loops, 'loop')}: {where} moved {moved.max():.1f} mm into place"
