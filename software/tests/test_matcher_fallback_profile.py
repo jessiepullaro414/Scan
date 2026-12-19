@@ -163,8 +163,20 @@ def rec_full(tmp_path_factory):
                           realistic=True, seed=4, depth_every=0)
 
 
-@pytest.mark.parametrize("recon", ["open3d", "confidence"])  # compute / compute_with_sigma
+def _same_but_ray_start(pipe, got, want) -> None:
+    """``got`` (a tracker's settings after frames) is ``want`` in every field; only the ray cast's start may differ,
+    and only as the near depth sets it for each frame (pipeline, "Near depth"): the near limit on a frame searched
+    down to it, else the start the scan would have without the near depth."""
+    assert replace(got, depth_min_mm=want.depth_min_mm) == want
+    starts = {float(want.depth_min_mm)}
+    if pipe.near is not None:
+        assert float(want.depth_min_mm) == min(float(pipe.near.z_min), pipe._ray_start_ordinary)
+        starts = {float(pipe.near.z_min), pipe._ray_start_ordinary}
+    assert float(got.depth_min_mm) in starts, (got.depth_min_mm, starts)
+
+
 @pytest.mark.parametrize("flip", [None, False])
+@pytest.mark.parametrize("recon", ["open3d", "confidence"])  # compute / compute_with_sigma
 def test_after_a_fallback_the_open3d_model_gets_the_processor_paths_defaults(rec_full, monkeypatch, flip, recon):
     """A graphics-card matcher that fails mid-scan at full resolution with the Open3D tracking model (review 1,
     pipeline F2): from the frame it fails on, the scan runs with what the CPU path's defaults table gives for the
@@ -201,7 +213,7 @@ def test_after_a_fallback_the_open3d_model_gets_the_processor_paths_defaults(rec
         assert pipe.detail_hole_px == (2 if on else 6)
         tp = pipe.tracker.params
         assert (tp.velocity_max_accel, tp.raycast_weight_threshold) == (VELOCITY_MAX_ACCEL, CPU_RAYCAST_WEIGHT_THRESHOLD)
-        assert tp == pipe.track_fusion_params
+        _same_but_ray_start(pipe, tp, pipe.track_fusion_params)
         assert (pipe.depth_params, pipe.fusion_params) == before  # what the scan started with (the report's params)
     changed = {"velocity_max_accel": VELOCITY_MAX_ACCEL, "raycast_weight_threshold": CPU_RAYCAST_WEIGHT_THRESHOLD}
     if on:
@@ -235,7 +247,7 @@ def test_after_a_fallback_the_gpu_tracking_model_keeps_the_graphics_card_paths_d
         pipe.add_imu(reader.imu_samples())
         res = [pipe.process(reader.frame(i)) for i in range(3)]
         assert est.backend == "cpu" and est.params.flip_average is False and pipe.detail_hole_px == 6
-        assert pipe.tracker.params == tp0
+        _same_but_ray_start(pipe, pipe.tracker.params, tp0)
     assert res[1].extra["gpu_fallback_profile"] == {"defaults": "graphics card", "changed": {}}
     row = _frame_row(res[1])
     (fb,) = fallback_entries(row["gpu_fallback"], row["index"], "stand-in card", row.get("gpu_fallback_profile"))

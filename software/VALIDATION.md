@@ -11692,6 +11692,25 @@ the module 389 passed, 4 skipped (10 files, with the four compiled-module files)
 cache and near-depth tests on the graphics card (67 passed). Graphics-card path here, 2026-12-19: the same files and
 the four compiled-module files with the re-lock and Studio files, 16 in all, 451 passed, 3 skipped, no driver timeout.
 
+## The whole test suite on the laptop (fa43519, 2026-12-18)
+
+Run on the owner's laptop (RTX 3070 Ti), compiled module not built, hardware tests left out: processor path 4468
+passed, 119 skipped, 5 failed (2 h 22 min); graphics-card path 4563 passed, 23 skipped, 6 failed (1 h 49 min).
+
+- Five failures were the same tests in both runs, `tests/test_matcher_fallback_profile.py` (four on the processor
+  path, one more on the graphics card): they compared a tracker's settings after some frames with the settings the scan
+  started with, field for field. Since the near depth (1ef7c0f, 2026-12-17) the start of the tracker's ray cast is set
+  for each frame, so that one field differs by design. The code was right and the tests outdated; they had not been in
+  that commit's checks. The tests now compare every other field and require the start to be one of the two values the
+  near depth gives it. After the change, on the development PC: 10 passed on the graphics card, 9 passed and 1 skipped
+  on the processor path.
+- One failure in each run was `tests/test_recording_compact.py::test_a_file_that_stays_held_is_still_an_error`, a
+  timing assertion (the waits summed to 187 s where 0.5 to 3 s is allowed) on a loaded machine; it passed when run
+  again on the same code. Left as it is, known to be sensitive to load.
+
+The run does not cover the three commits after fa43519 (the 3D views' recovery, the re-lock rule, the kept-depth
+files); those have their own checks above.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with
