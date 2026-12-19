@@ -195,6 +195,15 @@ with the stereo check but without the depth check (it has no depth of its own), 
 caller places its pose between the dot frames beside it and adds its points with
 :meth:`FramePipeline.add_laser_frame`. Neither changes anything for a frame that holds both lights.
 
+**The live picture start** (:meth:`FramePipeline.enable_picture_start`; :mod:`ohs.track.picture_start`; a live
+session with ``[live] picture_start``, off by default; Make mesh never). As soon as a frame's left picture is rectified,
+a step on one worker thread follows corners from the last picture the scan's tracker accepted into it, while the
+matcher makes the depth; just before the tracker runs it is collected (at most ``wait_ms`` waited) and, when it passed
+its gates, its pose replaces the tracker's prediction as the start (``info["start"]`` ``"picture"``; else
+``"prediction"`` and ``info["picture_start_why"]``); the frame's wait for it is ``timings_ms["picture_start_wait"]``
+(part of ``track``). The reference's depth is the matcher's map of the accepted frame.
+Only the scan's tracker gets it (not the detail probe); gates and rules are as without it. Off, nothing runs.
+
 **Near depth** (``PipelineParams.near_depth``; :mod:`ohs.vision.near_depth`; owner's scan 14, 2026-12-16). The matcher
 searches ``DepthParams.min_depth_mm`` (150 mm) and beyond. A quarter-size check on every frame (a few ms on the
 processor) finds the share of the view nearer than that; on a frame where it is real (with a small hysteresis from the
@@ -1130,6 +1139,8 @@ class FramePipeline:
         self.features_laser_points = 0
         self.features_longest_run = 0
         self._fo_feat_run = 0
+        #: the live picture start (enable_picture_start; ohs.track.picture_start): None, off (always in Make mesh)
+        self._ps: Any = None
         self._closed = False
         log.info(
             "FramePipeline: %s, scale %.2f (%dx%d), depth %s, lasers %s, gyro prior %s, voxel %.1f mm, tracking %s",
@@ -1554,6 +1565,8 @@ class FramePipeline:
             t0 = time.perf_counter()
             left_r, right_r = self.rectifier.rectify(frame.left, frame.right)
             tim["rectify"] = _ms(t0)
+        if self._ps is not None and pose is None and p.mode == "markerless" and self.tracker is not None:
+            self._ps_begin(left_r, t)  # the picture start runs beside the depth, collected when the tracker runs
 
         # the laser lines are extracted in two CPU threads while the depth runs (on the GPU, or in
         # SGBM's own threads) and, when they take longer than it, while the frame is tracked
@@ -1689,6 +1702,14 @@ class FramePipeline:
                 self._fo_frame = (left_r, right_r, futs)
             track = self._track_markerless(depth, t, tim, extra, sigma)
             self._fo_frame = None
+            if self._ps is not None:
+                w = self._ps.take_wait()
+                if w is not None:  # what the frame waited for the step (inside "track")
+                    tim["picture_start_wait"] = w
+                why = self._ps.after_frame(self.tracker, track, depth, t)
+                if why is not None and isinstance(track.info, dict):
+                    track.info.setdefault("start", "prediction")
+                    track.info["picture_start_why"] = why
         else:
             track = self.markers.track(left_r, right_r, t)
             if track.ok:
@@ -1905,7 +1926,7 @@ class FramePipeline:
         if self.gyro is not None and self._t_prev is not None and self.gyro.covers(self._t_prev, t):
             R_prior = self.gyro.relative_rotation(self._t_prev, t)
         if not self.dual_model:
-            res = self.tracker.track(depth, None, t, R_prior)
+            res = self._track_main(depth, None, t, R_prior)
         else:
             tf = time.perf_counter()
             d_track = self.tracking_input(depth)
@@ -1936,10 +1957,10 @@ class FramePipeline:
                 if fo_on:
                     self._fo_valid = fo_valid()
             elif not fo_on:
-                res = self.tracker.track(d_track, None, t, R_prior,
-                                         alt_depth=lambda: with_raw_depth(d_track, self._detail_raw(depth)))
+                res = self._track_main(d_track, None, t, R_prior,
+                                       alt_depth=lambda: with_raw_depth(d_track, self._detail_raw(depth)))
             else:
-                res = self.tracker.track(d_track, None, t, R_prior, alt_depth=alt_depth)
+                res = self._track_main(d_track, None, t, R_prior, alt_depth=alt_depth)
                 if not self._fo_broken:
                     self._fo_valid = fo_valid()
                     res = self._features_step(res, t, R_prior, extra, tim)
@@ -1960,6 +1981,48 @@ class FramePipeline:
                 continue
             tim["track_integrate" if (k == "integrate" and self.dual_model) else k] = float(v)
         return res
+
+    # ------------------------------------------------------------------ the live picture start
+    @property
+    def picture_start(self) -> Any:
+        """The picture start's runner (:class:`ohs.track.picture_start.PictureStartRunner`; its ``stats()``), None
+        while it is off."""
+        return self._ps
+
+    def enable_picture_start(self, params: Any = None) -> bool:
+        """Switch the picture start on for this pipeline (a live session with ``[live] picture_start``;
+        :mod:`ohs.track.picture_start`): from the next frame its step runs on one worker thread beside the depth and
+        gives the scan's tracker its start pose when it is ready in time. ``params``: a
+        :class:`~ohs.track.picture_start.PictureStartParams` (None: the defaults). False (and nothing changes) for a
+        pipeline that does not track markerless. Make mesh never calls it: off, nothing runs and nothing is copied."""
+        if self._ps is not None:
+            return True
+        if self.params.mode != "markerless" or self.tracker is None:
+            return False
+        from ohs.track.picture_start import PictureStartRunner
+
+        self._ps = PictureStartRunner(self.K, self.image_size, params)
+        return True
+
+    def _ps_begin(self, left_r: np.ndarray, t: float) -> None:
+        """Start this frame's step (its gyro rotation as the tracker will get it). Never fails the frame."""
+        try:
+            R_prior = None
+            if self.gyro is not None and self._t_prev is not None and self.gyro.covers(self._t_prev, t):
+                R_prior = self.gyro.relative_rotation(self._t_prev, t)
+        except Exception as e:  # noqa: BLE001 - the tracker finds the same failure in its own turn
+            self._ps.begin_failed(self.tracker, e)
+            return
+        self._ps.begin(self.tracker, left_r, t, R_prior)
+
+    def _track_main(self, *args: Any, **kw: Any) -> TrackResult:
+        """The scan's tracker's ``track`` for this frame, with the picture start's pose when there is one."""
+        if self._ps is not None:
+            T = self._ps.collect(self.tracker)
+            if T is not None:
+                kw["T_start"] = T
+                kw["start_strong"] = self._ps.last_start_strong  # trusted on a weak view only when strong
+        return self.tracker.track(*args, **kw)
 
     # ------------------------------------------------------------------ feature odometry (module docstring)
     def _laser_mask(self, lines: LaserLines | None) -> np.ndarray | None:
@@ -2120,7 +2183,7 @@ class FramePipeline:
         if self._probe is None:
             self._probe = MarkerlessTracker(self.K, self.image_size, self.track_fusion_params)
             self._near_ray_start()  # its ray cast starts where this frame's does ("Near depth")
-        res = self.tracker.track(d_track, None, t, R_prior)
+        res = self._track_main(d_track, None, t, R_prior)
         res_p = self._probe.track(with_raw_depth(d_track, self._detail_raw(depth)) if alt is None else alt,
                                   None, t, R_prior)
         self._probe_res = res_p
@@ -2156,7 +2219,7 @@ class FramePipeline:
             if self._probe is None:
                 self._probe = probe = MarkerlessTracker(self.K, self.image_size, self.track_fusion_params)
                 self._near_ray_start()  # its ray cast starts where this frame's does ("Near depth")
-            res = self.tracker.track(d_track, None, t, R_prior)
+            res = self._track_main(d_track, None, t, R_prior)
             self._probe_res = self._probe.track(alt, None, t, R_prior)
             self._probe_left = max(self._probe_left - 1, 0)
             # the pose shown; which tracker goes on is decided at the end
@@ -2166,7 +2229,7 @@ class FramePipeline:
             res = self._probe_track(d_track, depth, t, R_prior, alt)
             probe = self._probe if self._probe is not None else self.tracker  # the probe, or it took over
         else:
-            res = self.tracker.track(d_track, None, t, R_prior, alt_depth=alt)
+            res = self._track_main(d_track, None, t, R_prior, alt_depth=alt)
         if not held and not res.ok:  # nothing tracked yet: the start begins with the first frame that is
             return res
         e = _Held(len(self._trajectory), float(t), d_track, alt, depth, sigma, R_prior is not None)
@@ -2691,6 +2754,8 @@ class FramePipeline:
         self._near_frames = [0, 0]
         self.reset_features()
         self._fo_broken = False
+        if self._ps is not None:
+            self._ps.reset_reference()
 
     def close(self) -> None:
         """Release the voxel grids and trackers. The pipeline cannot be used afterwards."""
@@ -2707,6 +2772,8 @@ class FramePipeline:
         if self._laser_pool is not None:
             self._laser_pool.shutdown(wait=True)
             self._laser_pool = None
+        if self._ps is not None:  # its worker ends; its numbers stay readable
+            self._ps.close()
         self._filter_pending = None  # a filter that was started and not collected is waited for here
         if isinstance(self._track_filter_gpu, TrackingFilterGpu):
             self._track_filter_gpu.close()

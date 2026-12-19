@@ -183,6 +183,9 @@ class LiveConfig:
     # ENGINE_PLAN X4q-5 (2026-12-15): the next frame's depth is made while a frame is tracked (ohs.app.pipeline,
     # "Depth one frame ahead"); off until measured on the graphics card
     depth_ahead: bool = False
+    # 2026-12-19: live tracking starts ICP from a pose found from the pictures beside the depth (ohs.track.picture_start;
+    # FramePipeline.enable_picture_start); live sessions only, never Make mesh; off until measured in replays
+    picture_start: bool = False
 
 
 #: the smallest recorder budget the settings allow (``[live] max_waiting_mb`` / ``max_waiting_seconds``): 64 MB is
@@ -752,6 +755,12 @@ _KEY_DOCS = {
         "thread on the processor; queued on the graphics card), so more frames a second are tracked. The\n"
         "same frames give the same model; each frame waits a little longer before it is shown.\n"
         "false: one frame after the other, as before (the default)."
+    ),
+    "live.picture_start": (
+        "true: while scanning, each frame's tracking starts from a pose found by following corners of the\n"
+        "pictures from the last tracked frame (in a second thread, while the frame's depth is made), so a\n"
+        "fast hand or a slow computer loses the scan less often. The tracking still decides every pose.\n"
+        "Make mesh never uses it. false: the tracker's own prediction, as before (the default)."
     ),
     "recording.uncompressed_while_scanning": (
         "true: a scan's frames are written uncompressed while it runs (the PNG compression would take\n"

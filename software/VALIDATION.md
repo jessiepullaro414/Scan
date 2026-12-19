@@ -11696,6 +11696,9 @@ carry, the calibration correction in Make mesh, the whole Make mesh in Studio, i
 the module 389 passed, 4 skipped (10 files, with the four compiled-module files). The branch's session ran the depth
 cache and near-depth tests on the graphics card (67 passed). Graphics-card path here, 2026-12-19: the same files and
 the four compiled-module files with the re-lock and Studio files, 16 in all, 451 passed, 3 skipped, no driver timeout.
+On the laptop (RTX 3070 Ti, 5f58828, module not built): the depth-cache and Make-mesh-unchanged tests 23 passed, 3
+skipped on the graphics card (the three compare with the processor path's reference and are skipped there by design),
+26 passed on the processor path.
 
 ## The whole test suite on the laptop (fa43519, 2026-12-18)
 
@@ -11773,6 +11776,80 @@ picture: what a perfect cheap pose chain would hand over. Scan 10, 60 s, graphic
 Not valid, and not in the table: an earlier set of 23 runs whose replay wrote its recording to the USB drive D:; in
 13 of them the recorder stopped ("the disk could not keep up") and the session followed only part of the minute, and
 the drive dropped off USB for 9 s during the last one. Replays write to the NVMe drive since.
+
+## The picture start for live tracking (off by default, 2026-12-19)
+
+What it is: in a live scan, for each followed picture, corners of the last accepted picture are tracked into the new
+left picture (Lucas-Kanade, the turn taken from the motion sensor when it is calibrated), and with the accepted
+picture's depth that gives the camera's position at the new picture. The tracker starts ICP from there instead of from
+its own prediction. While lost, a picture whose step passed becomes the next reference with the carried position, for
+at most 4 s. The step runs on its own thread beside the depth stage. `[live] picture_start`, default off; Make mesh
+never uses it. With the switch off, results are bit for bit those of the code before it (a 20-frame simulated scan,
+both copies, and the tests of the off path).
+
+Why: the replays above. The tracker's own prediction is 8 to 10 mm off at a followed picture; the step's start is
+0.4 to 0.6 mm (median) from where ICP then settles.
+
+One-minute replays of the two real recordings through the app's own live session, graphics card unless noted, the
+committed code, the switch on against off. "Lost" is the share of the minute.
+
+| Replay | Off (all runs taken tonight) | On (committed code) |
+|---|---|---|
+| Scan 10, 150 ms added to each followed picture | 91, 91, 91, 91, 10 % | 4.8, 4.9, 4.6 % |
+| The same, processor path | 86, 86 % | 0.9 % |
+| The 23:32 scan, normal speed | 0, 27, 28, 27, 30, 32 % | 25.3, 0.5, 1.7 % |
+| Scan 10, normal speed | 0 to 0.1 % at 11.4 to 11.5 pictures a second | 0 % at 10.7 a second |
+
+- Cost: the step takes 8 to 11 ms on its thread and 5 ms more between pictures to prepare the next reference; the
+  frame itself waits 0.01 ms for it. Followed pictures a second still drop by 6 to 10 % (10.3 to 10.7 against 11.4),
+  because the depth stage beside it slows from 28 to about 30 ms and the frame from 78 to 82-85 ms.
+- The same step before the review's fixes, same replays: scan 10 with 150 ms added 2.2, 2.8, 4.7, 2.6, 3.2, 4.6 %;
+  the 23:32 scan 0, 6.2, 9.3, 4.6, 0.1 and once 65.9 %. In the 65.9 % run and the 25.3 % run above tracking was lost
+  on a picture for which the step had no start, and afterwards the step could not match (few tracks on every lost
+  picture: the reference is the last accepted picture, which the camera has left). Getting back after a loss is
+  today's re-lock; the picture start does not fix it. Run to run the replays differ this much with the switch off
+  too.
+- Scan 10 with 300 ms added (2.6 followed pictures a second): 98 % lost with or without it, as with the perfect
+  start above.
+- The guard against light that is fixed to the scanner (`static_light`) refused 0 to 6 of about 700 steps a minute on
+  the real recordings. Late steps and errors: none in any replay.
+- No re-lock landed more than 10 mm off Make mesh's path in the committed code's replays of scan 10. In the earlier
+  replays four re-locks did (26, 28, 51 and 55 mm; fitness 0.26 to 0.80, some with about 320 inliers of 8,000), all
+  from today's own re-lock starts, none from a picture start: with the switch off a slowed scan never came back at
+  all, so these had not been seen. Open, not part of this change.
+- The 23:32 scan has no Make mesh path, so "tracked" there is the tracker's own verdict, not checked against
+  anything. On that scan about half the followed pictures are weak views (the model gives little grip along some
+  direction; 276 to 397 of about 700 a minute consulted the weak-view gate with a picture start that met the bar
+  below, 9 to 20 with one that did not), and its losses begin at that gate. On scan 10 the gate is consulted 0 to 1
+  times a minute.
+
+Guards, from an independent review in three rounds (all its must-fixes are in): a step is refused when over 10 % of
+its tracks stand still although the prediction moves them by more than 3 px (light fixed to the scanner; a simulated
+dot pattern in a dim room passed the plain gates 25 mm off before this); in the tracked state a start further from
+the prediction than 30 mm or 300 mm/s times the time since the reference is not used (on the recordings the two
+differ by at most 25 mm at normal speed and 48 mm on the slowed PC); on a weak view the gate is measured from the
+picture start only when the step has at least 60 inliers, an RMS of at most 1 px and inliers spread over a quarter of
+the picture, otherwise from the tracker's prediction as before; the re-lock compares the picture start with today's
+own start, so "two places fit alike" still refuses.
+
+Why it is off by default (the review's verdict, and mine): a start that is wrong in a consistent way (repeated
+texture such as threads or knurling, a hand or a large moving background filling the view) looks as strong as a true
+one, and on a weak view it would be trusted and fused, up to the distance limit above. Not shown to happen, and not
+ruled out: no recording with repeated texture or a hand in view exists yet, and the spread measure is a bounding box
+(two clusters in opposite corners count as wide). Wanted before default-on: a harder spread measure, such
+recordings, and for the trusted weak-view frames the distance between start and prediction along the weak
+directions.
+
+Tests: `tests/test_track_picture_start.py` (49) and `tests/test_app_pipeline_picture_start.py` (15), each new or
+changed test seen failing for its own reason with the piece taken out (the first round's tests were written after the
+code and shown failing only against the old copy; the later rounds redid that properly). Processor path, one file a
+command: those two, the live session's load and capture tests, config, the re-lock rule, the fallback profile, Make
+mesh unchanged, the markerless tracker, its re-lock and weak-view tests, the pipeline, its features and sparse probe,
+the tracker's start: all pass. Graphics-card path: eleven of those files, 240 passed, 3 skipped, no driver timeout.
+
+Not built, tried first and set aside: a follower that tracks every picture on its own thread (the first design's
+step 4). On scan 10 it took 20 ms a picture, cut the followed pictures by about 20 %, was 4 to 10 mm off in the worst
+tenth, and followed a projected dot pattern as if it were the part. Nothing of it is in the code.
 
 ## What the metrics mean
 

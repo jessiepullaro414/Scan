@@ -1746,9 +1746,51 @@ class MarkerlessTracker:
         return out
 
     # ------------------------------------------------------------------ public API
+    def predict_motion(self, t: float | None, R_prior: np.ndarray | None = None) -> dict | None:
+        """The relative motion :meth:`track` would start from for a frame at ``t`` with ``R_prior``, without changing
+        anything (the picture start, :mod:`ohs.track.picture_start`, starts its step from it): ``{"X_pred": 4x4 (last
+        good camera -> this frame's camera, T_pred = T_last @ X_pred), "have_gyro": the rotation is the gyro's,
+        "lost": lost frames so far, "frame": calls so far, "T_last": the last good pose}``; None before the first
+        frame. The same arithmetic as the prediction in :meth:`track` (tracked: motion model; lost: gyro_reloc or
+        last_good)."""
+        if not self._initialized:
+            return None
+        p = self.params
+        lost = self._n_lost
+        R_acc = self._R_acc
+        have_prior = R_prior is not None
+        if have_prior:
+            R_acc = R_acc @ np.asarray(R_prior, dtype=np.float64).reshape(3, 3)
+            if lost and self._uncovered:
+                have_prior = False
+        if lost == 0:
+            R_rel, t_rel = np.eye(3), np.zeros(3)
+            if p.constant_velocity and self._last_step is not None:
+                R_s, t_s, dt_s = self._last_step
+                ratio = 1.0
+                if dt_s and t is not None and self._t_last is not None and dt_s > 0:
+                    ratio = float(np.clip((t - self._t_last) / dt_s, 0.0, 3.0))
+                t_rel = ratio * t_s
+                R_rel = so3_exp(ratio * so3_log(R_s))
+            if have_prior:
+                R_rel = R_acc
+            X = make_se3(R_rel, t_rel)
+        elif have_prior:
+            X = make_se3(R_acc)
+        else:
+            X = np.eye(4)
+        return {"X_pred": X, "have_gyro": bool(have_prior), "lost": int(lost), "frame": int(self._frame),
+                "T_last": np.array(self._T_last, dtype=np.float64, copy=True)}
+
+    def picture_start_state(self) -> dict:
+        """What the picture start checks between frames: started, calls so far, lost frames, the last good pose."""
+        return {"initialized": bool(self._initialized), "frame": int(self._frame), "lost": int(self._n_lost),
+                "T_last": np.array(self._T_last, dtype=np.float64, copy=True)}
+
     def track(self, depth_mm: np.ndarray, intensity: np.ndarray | None = None, t: float | None = None,
               R_prior: np.ndarray | None = None,
-              alt_depth: np.ndarray | Callable[[], np.ndarray] | None = None) -> TrackResult:
+              alt_depth: np.ndarray | Callable[[], np.ndarray] | None = None,
+              T_start: np.ndarray | None = None, start_strong: bool | None = None) -> TrackResult:
         """Track one depth frame against the model and fuse it on success.
 
         ``depth_mm`` (H,W) float mm, 0/NaN invalid; ``t`` camera timestamp (s, optional, used for
@@ -1761,6 +1803,15 @@ class MarkerlessTracker:
         Whichever registered the frame is what gets fused. ``info["input"]`` is ``"alt"`` for a
         frame that used it, and ``info["trans_strength"]`` says how well the registered input held
         its weakest translation (module docstring, "Detailed parts").
+
+        ``T_start``: a start pose found elsewhere for this frame (the live picture start,
+        :mod:`ohs.track.picture_start`): it replaces the prediction (tracked, gyro_reloc or last_good) as the start
+        and as the pose the gates measure the jump from; every gate and rule is as without it, except: a
+        relocalisation compares it with today's own start ("today") instead of the velocity starts (it holds that
+        motion already), and on a weak view the weak-view gate measures the move from it only when
+        ``start_strong`` (the step's own evidence is strong: ``PictureStartParams.weak_*``), otherwise from today's
+        own start as without it (``info["picture_start_weak"]``: "trusted" / "not_trusted"). ``info["start"]`` is
+        then ``"picture"`` (kept by a reseeded frame). None: today's start.
         """
         t0 = time.perf_counter()
         p = self.params
@@ -1837,6 +1888,9 @@ class MarkerlessTracker:
         else:
             name = "last_good"
             T_pred = self._T_last.copy()
+        T_today = T_pred  # today's own start (with a picture start: the re-lock's second start, the weak-view gate's)
+        if T_start is not None:  # the picture start (ohs.track.picture_start) replaces the prediction
+            T_pred = np.array(T_start, dtype=np.float64, copy=True).reshape(4, 4)
         # the gyro prior's uncertainty grows with the number of frames integrated since the last good pose
         rot_sigma = np.radians(p.gyro_sigma_deg * np.sqrt(lost + 1) if have_prior else p.rot_sigma_deg)
 
@@ -1875,6 +1929,8 @@ class MarkerlessTracker:
                                 "n_valid_px": n_valid_px, "T_pred": T_pred}
         if gap is not None:
             info["gyro_gap"] = gap
+        if T_start is not None:
+            info["start"] = "picture"
         if view is not None and view.n_small is not None:  # rule (a) made both casts
             n1, n2 = int(view.n_full), int(view.n_small)
             stats.update(n_full_px=n1, n_small_px=n2, sparse_ratio=round(n1 / max(n2, 1), 4), sparse_rule="pixels")
@@ -1960,8 +2016,12 @@ class MarkerlessTracker:
             # has seen empty space or when two places fit alike (module docstring, "A relocalisation it can stand
             # behind")
             te = time.perf_counter()
-            res, T_est, view, reason, info["relock"] = self._relock_compare(src_res, view, res, T_est, reason, T_pred,
-                                                                            widen, rot_sigma, t)
+            # with a picture start the other start is today's own (gyro_reloc / last_good), not the velocity starts:
+            # those move the prediction by the velocity since the last good pose, which the picture start holds
+            # already; two places that fit alike are still refused
+            res, T_est, view, reason, info["relock"] = self._relock_compare(
+                src_res, view, res, T_est, reason, T_pred, widen, rot_sigma, t,
+                extra_starts=None if T_start is None else [("today", T_today)])
             timings["relock"] = 1e3 * (time.perf_counter() - te)
             info["empty_frac"] = info["relock"].get("empty_frac")
             info["empty_counts"] = info["relock"].get("counts")
@@ -2011,7 +2071,14 @@ class MarkerlessTracker:
                 and res.trans_strength < p.weak_strength):
             # a view too weak to hold the position, and the pose moved where it holds it weakly (module docstring, "A
             # view too weak to hold the position"; FusionParams.weak_strength)
-            c = (view.T_wc[:3, :3] @ res.trans_vecs).T @ (T_est[:3, 3] - T_pred[:3, 3])
+            # from a picture start: measured from it only when the step's own evidence is strong (start_strong);
+            # otherwise from today's own start, as without the picture start
+            T_from = T_pred
+            if T_start is not None:
+                info["picture_start_weak"] = "trusted" if start_strong else "not_trusted"
+                if not start_strong:
+                    T_from = T_today
+            c = (view.T_wc[:3, :3] @ res.trans_vecs).T @ (T_est[:3, 3] - T_from[:3, 3])
             info["weak_jump_mm"] = round(float(np.linalg.norm(c[res.trans_ratios < p.weak_strength])), 3)
             if info["weak_jump_mm"] > p.weak_jump_mm:
                 reason = "weak_view"
@@ -2275,7 +2342,8 @@ class MarkerlessTracker:
 
     def _relock_compare(self, src: list[tuple[np.ndarray, np.ndarray]], view: _ModelView, res: _IcpOutput,
                         T_est: np.ndarray, reason: str | None, T_pred: np.ndarray, widen: float, rot_sigma: float,
-                        t: float | None) -> tuple[_IcpOutput, np.ndarray, _ModelView, str | None, dict]:
+                        t: float | None,
+                        extra_starts: list | None = None) -> tuple[_IcpOutput, np.ndarray, _ModelView, str | None, dict]:
         """A relocalisation (module docstring, "A relocalisation it can stand behind"): the frame's registration from
         the prediction (``res``, ``T_est``, ``reason``: what :meth:`track` found) and from each extra start
         (:meth:`_relock_starts`; each cast with the first view's border, gated from its own start and from the
@@ -2286,7 +2354,8 @@ class MarkerlessTracker:
         "relock_unjudged" when none of them could be measured, "relock_unsure" when another equal is a different pose
         (``relock_agree_mm``, :data:`RELOCK_AGREE_DEG`) with a fitness within ``relock_unsure_fitness`` of the kept
         one's. Returns ``(res, T_est, view, reason, info["relock"])``; with no result that passes the gates, the
-        first one's."""
+        first one's. ``extra_starts`` (a frame with the picture start): ``[(name, start pose)]`` in place of the
+        velocity starts (today's own start), each only when :data:`RELOCK_MIN_OFFSET_MM` or more from the prediction."""
         p = self.params
         # (start name, start pose, ICP result, pose, view, gate reason, empty_frac); each measured before the next cast
         n0: dict = {}
@@ -2294,7 +2363,12 @@ class MarkerlessTracker:
         cands: list[tuple[str, np.ndarray, _IcpOutput | None, np.ndarray | None, _ModelView | None, str | None,
                           float | None, dict]] = [("rest", T_pred, res, T_est, view, reason, ef0, n0)]
         last = view
-        for name, T_s in self._relock_starts(T_pred, t):
+        if extra_starts is None:
+            starts = self._relock_starts(T_pred, t)
+        else:
+            starts = [(n, np.asarray(T_s, dtype=np.float64)) for n, T_s in extra_starts
+                      if float(np.linalg.norm(np.asarray(T_s)[:3, 3] - T_pred[:3, 3])) >= RELOCK_MIN_OFFSET_MM]
+        for name, T_s in starts:
             if last.maps is not None:  # a GPU view lives in the staging buffer, which the next cast overwrites
                 last.maps = last.maps.copy()
             v = self._raycast(T_s, border_mm=view.border_mm)
@@ -2636,7 +2710,7 @@ class MarkerlessTracker:
         self._accept(T, t, consecutive=False)
         out = {"first_frame": True, "reseeded": True, "reseed_dropped": n_old, "reseed_lost": n_lost,
                "reseed_reason": reason, "gyro_prior": have_prior, "n_valid_px": info.get("n_valid_px")}
-        for k in ("input", "sparse_model", "raycast_border_mm", "n_model_px"):
+        for k in ("input", "sparse_model", "raycast_border_mm", "n_model_px", "start"):
             if k in info:
                 out[k] = info[k]
         return self._finish(TrackResult(T.copy(), True, out), t, t0, timings)

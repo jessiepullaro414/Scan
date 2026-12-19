@@ -341,6 +341,8 @@ class ScanSession:
         self._next_item: tuple | None = None
         self.ahead_discarded = 0  # frames taken ahead and then not processed (a command, the loop's end)
         self._mesh_copyable = False  # the pipeline's reconstruction can be copied for the worker (set by ohs-scan)
+        # [live] picture_start (off by default): the pipeline's picture start runner, for its numbers (set by ohs-scan)
+        self._picture_start: Any = None
         self._mesh_remote: Any = None
         self._remote_busy = False  # a copy is with the mesh thread / the worker: no second copy meanwhile
         self._mesh_force_next = False  # a forced snapshot (rewind) that the worker did not make: made at once in place
@@ -458,6 +460,7 @@ class ScanSession:
         s.update(self._mesh_counts())
         s["live_processing"] = self._processing_state()
         s["mesh_worker"] = self._mesh_worker_state()
+        s.update(self._picture_start_stats())
         return s
 
     def _processing_state(self) -> dict:
@@ -668,7 +671,7 @@ class ScanSession:
             s = safe_call("closing the recording", lambda: rec.close(
                 mode=self.mode, live_stats={"processed": self.n_processed, "tracked": self.n_tracked,
                                             "lost": self.n_lost, "laser_points": self._laser_total,
-                                            **self._mesh_counts()},
+                                            **self._mesh_counts(), **self._picture_start_stats()},
                 cuts=[list(c) for c in self._cuts], active_s=round(self._active_s, 3), imu_link=link))
             if s:  # the frames that could not be written are not counted as recorded
                 summary.update(n_frames=int(s.get("n_written", s["n_frames"])), duration_s=float(s["duration_s"]),
@@ -789,6 +792,7 @@ class ScanSession:
         # the gauge only advises: never at the cost of the live view
         safe_call("setting the distance gauge's near end", lambda: self._distance.set_near_end(pipe.near_end_mm))
         self._mesh_copyable = copyable(getattr(pipe, "markerless", None))
+        self._enable_picture_start(pipe)
         self._ready.set()
         try:
             self._loop(pipe, tools)
@@ -804,6 +808,24 @@ class ScanSession:
         finally:
             self._fail_commands("the scan stopped")
             safe_call("closing the live pipeline", pipe.close)
+
+    def _enable_picture_start(self, pipe: Any) -> None:
+        """``[live] picture_start``: the pipeline's tracker starts from a pose found from the pictures
+        (:mod:`ohs.track.picture_start`); its numbers go into the live stats and the recording. Never at the cost of the
+        scan: a failure leaves it off."""
+        if not bool(getattr(self.cfg.live, "picture_start", False)):
+            return
+        enable = getattr(pipe, "enable_picture_start", None)
+        if enable is not None and safe_call("switching the picture start on", enable):
+            self._picture_start = getattr(pipe, "picture_start", None)
+
+    def _picture_start_stats(self) -> dict:
+        """The picture start's block of the live stats (empty while it is off)."""
+        ps = self._picture_start
+        if ps is None:
+            return {}
+        st = safe_call("reading the picture start's numbers", ps.stats)
+        return {"picture_start": st} if st is not None else {}
 
     def _loop(self, pipe: Any, tools: ViewTools) -> None:
         try:
