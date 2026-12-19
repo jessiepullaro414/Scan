@@ -11653,6 +11653,32 @@ engine job on the card), and the scorecard scenes with the rule on. Known limits
 frames left out; a join shows that the re-lock and the held run agree, not that the run is right; pauses under 0.75 s
 count as tracking; times count from the first processed frame.
 
+## The kept-depth files without compression (docs/RUST_PLAN.md, merged 2026-12-18)
+
+Make mesh keeps each frame's depth on disk between its passes (`DepthCache` in `ohs/app/process.py`). Compressing one
+frame with zlib took about 230 ms, longer than a frame takes to process, so the writer fell behind, frames were
+dropped, and the Straighten pass worked them out again on the graphics card. Format 2 stores a bit mask of the pixels
+that hold a depth and the values under it, with a crc32 and no compression. Files of format 1 are treated as missing.
+
+| | Format 1 (zlib) | Format 2 |
+|---|---|---|
+| Write, read of one frame | about 230 ms to compress | 21 ms, 23 ms |
+| Frames kept by the first pass (1,200 processed) | 1,040 | 1,200 |
+| First pass: run time, processor time | 353 s, 717 s | 346 s, 462 s |
+| Straighten pass | 173 s | 130 s |
+| Size of one frame's file | 1.75 MB | 2.4 MB |
+
+The timing rows are the branch's own measurement on the development PC: one pair of runs back to back on 1,200 frames
+of one recording, mesh, camera path and laser points identical between the two. Not repeated, and not measured on a
+whole scan. A whole 5,869-frame scan holds about 7 GB of these files while a job runs; they are deleted at its end and
+the free-space guard is unchanged.
+
+Checks on the merged code (the tree of 22f46ff), processor path, clean copy: without the compiled module 187 passed,
+4 skipped (12 files: depth cache, near depth, Make mesh unchanged and in turn, the pipeline, the re-lock rule and its
+carry, the calibration correction in Make mesh, the whole Make mesh in Studio, its cuts, turn and bookkeeping); with
+the module 389 passed, 4 skipped (10 files, with the four compiled-module files). The branch's session ran the depth
+cache and near-depth tests on the graphics card (67 passed). Not run here on the graphics-card path.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with
