@@ -11711,6 +11711,44 @@ passed, 119 skipped, 5 failed (2 h 22 min); graphics-card path 4563 passed, 23 s
 The run does not cover the three commits after fa43519 (the 3D views' recovery, the re-lock rule, the kept-depth
 files); those have their own checks above.
 
+## Live follow-along: what it does today, replayed (before-numbers for the slow-PC work, 2026-12-19)
+
+The app's own live scan session (recorder, previews, mesh snapshots, newest-picture slot) fed 60 s of a real recording
+at the camera's pace (`scratch/x4q/live_replay.py` through `scratch/liveq/liveq_before.py`), development PC (Ryzen 7
+7735U, Radeon 680M), code of 22f46ff with the compiled module, recording written uncompressed to the NVMe drive. "PC
+made slower" adds a sleep after each followed picture, no load. Every run covered its whole minute; no driver timeout.
+
+| Recording, path | Runs | Pictures followed a second | Time with tracking lost | Longest loss |
+|---|---|---|---|---|
+| Scan 10 (2026-12-15), graphics card | 3 | 11.5, 11.5, 11.6 | 0.1 %, 0 %, 0 % | 0.1 s |
+| Scan 10, graphics card, PC made 150 ms slower a picture | 3 | 4.4, 4.4, 4.4 | 91 %, 91 %, 91 % | 55 s |
+| Scan 10, graphics card, PC made 300 ms slower a picture | 3 | 2.6, 2.6, 2.7 | 98 %, 95 %, 95 % | 58 s |
+| Scan 10, processor path | 2 | 7.9, 9.2 | 0.3 %, 0 % | 0.2 s |
+| Scan 10, processor path, 150 ms slower | 2 | 4.2, 4.3 | 86 %, 86 % | 49 s |
+| Scan of 2026-12-17 23:32, graphics card | 3 | 12.9, 14.2, 13.9 | 0 %, 27 %, 28 % | 16 s |
+| The same with scan 10's motion-sensor calibration | 3 | 13.1, 13.5, 13.5 | 27 %, 24 %, 24 % | 14 s |
+| Scan of 23:32, processor path | 2 | 9.4, 8.9 | 9 %, 13 % | 3 s |
+
+What the numbers say:
+
+- Today the session follows 1 picture in 4 to 5 on the graphics card (a followed picture takes 64 to 78 ms: depth
+  about 28 ms, tracking 27 to 38 ms) and skips the rest.
+- Scan 10 holds at 8 to 12 followed pictures a second and is lost for nearly the whole minute at 4.4: once lost at
+  that rate it does not find its place again. This is the number the slow-PC work has to beat.
+- The 23:32 scan is lost for a quarter of the minute in most graphics-card runs and not at all in one: one moment
+  decides, and which pictures happen to be followed differs from run to run. One run of a setting is not a measurement.
+- The motion-sensor calibration lent from scan 10 did not help that scan (24 to 27 % against 0 to 28 %): the study's
+  guess that the missing calibration explained that night's losses is not confirmed by these runs.
+- On that scan the processor path lost tracking more often but for shorter (12 and 18 losses, longest 3 s) than the
+  graphics-card path (1 to 4 losses, longest 12 to 16 s). Two and three runs; not looked into.
+- A cheap picture-to-picture step on the processor (rectify at half size, pyramidal Lucas-Kanade forward and back,
+  PnP) costs 2.7 ms a picture at 640 x 400 (median; p90 3.3 ms) and 1.3 ms at 320 x 200; the existing feature step
+  costs 5.6 ms. Following every picture between two heavy ones is affordable on this processor.
+
+Not valid, and not in the table: an earlier set of 23 runs whose replay wrote its recording to the USB drive D:; in
+13 of them the recorder stopped ("the disk could not keep up") and the session followed only part of the minute, and
+the drive dropped off USB for 9 s during the last one. Replays write to the NVMe drive since.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with
