@@ -11745,6 +11745,26 @@ What the numbers say:
   PnP) costs 2.7 ms a picture at 640 x 400 (median; p90 3.3 ms) and 1.3 ms at 320 x 200; the existing feature step
   costs 5.6 ms. Following every picture between two heavy ones is affordable on this processor.
 
+**The slow-PC design's premise, tested before building it (2026-12-19).** In the same replays the tracker's starting
+pose was replaced, inside the measuring script only, by the pose Make mesh's path gives relative to the last accepted
+picture: what a perfect cheap pose chain would hand over. Scan 10, 60 s, graphics card unless said; share of time lost:
+
+| PC made slower by | Today | Good start while tracking | Good start while tracking and after a loss |
+|---|---|---|---|
+| 150 ms a picture (4.1 to 4.4 followed a second) | 91 %, 91 %, 91 % | 3.3 %, 91 %, 2.7 % | 2.5 %, 2.6 %, 3.1 % |
+| 150 ms, processor path | 86 %, 86 % | 0.4 % | not run |
+| 300 ms a picture (2.6 followed a second) | 98 %, 95 %, 95 % | 98 %, 98 %, 96 % | 97 %, 70 %, 96 % |
+
+- At 4 followed pictures a second a good starting pose is the whole difference, and it is needed in the lost state
+  too: with it only while tracking, one run of three still lost the scan at 5 s and never found it again. ICP landed
+  0.5 mm (median) from the given start; today's own prediction is 8 to 10 mm off while tracking and 35 to 40 mm off at
+  the re-lock. No re-lock landed more than 10 mm off Make mesh's path.
+- At 2.6 followed pictures a second a good start is not enough: tracking is lost half a second into the scan, on a
+  model one picture old, and later attempts are refused because the small model is out of view or gives few inliers.
+  Nothing is added to the model while it is lost, so it never grows. That case needs something more than the chain
+  (not designed yet).
+- The oracle is an upper bound: a real chain drifts between its corrections.
+
 Not valid, and not in the table: an earlier set of 23 runs whose replay wrote its recording to the USB drive D:; in
 13 of them the recorder stopped ("the disk could not keep up") and the session followed only part of the minute, and
 the drive dropped off USB for 9 s during the last one. Replays write to the NVMe drive since.
