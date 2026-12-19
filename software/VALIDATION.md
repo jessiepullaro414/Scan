@@ -11648,8 +11648,20 @@ passed, 4 skipped; UI 110 passed. `tests/test_app_process_unchanged.py`: traject
 unchanged, the report digests follow the new keys. Two rounds of independent review and a final re-check (fit to
 commit).
 
-Not done: the tests on the graphics-card path of the development PC (its driver timed out twice that day with no
-engine job on the card), and the scorecard scenes with the rule on. Known limits: the tracking model keeps the
+Graphics-card path of the development PC (2026-12-19, merged main 22f46ff, compiled module built, on the owner's
+word): 16 test files (the re-lock rule and its carry, the pipeline, Make mesh unchanged and in turn, the depth cache,
+near depth, the calibration correction, the whole Make mesh in Studio with its cuts, turn and bookkeeping, the four
+compiled-module files) 451 passed, 3 skipped; no driver timeout (7 before and after).
+
+**The piston scan remade on the development PC** (161108, Standard, Radeon 680M, 2026-12-18): 2388 frames tracked of
+2935; here the rule left out 95 frames in 12 places (the laptop: 16 in 7), every one after 80.9 s, where the motion
+sensor refused other re-locks by 100 to 490 mm. How far off these 95 frames sat was not measured. Against the mesh made
+on 2026-12-16 (before the week's fixes) the new mesh is not visibly better and not closer to the calipers: the plain
+part of the upper piston reads 82.04 mm against 82.31 mm (calipers 83.47 mm); the largest path jump warned about is
+24 mm against 103 mm. The flat top of the stack stands 145.2 mm above the table in the new mesh and 144.5 mm in the
+old one: two makes of one recording differ by 0.7 mm there.
+
+Not done: the scorecard scenes with the rule on. Known limits: the tracking model keeps the
 frames left out; a join shows that the re-lock and the held run agree, not that the run is right; pauses under 0.75 s
 count as tracking; times count from the first processed frame.
 
@@ -11677,7 +11689,8 @@ Checks on the merged code (the tree of 22f46ff), processor path, clean copy: wit
 4 skipped (12 files: depth cache, near depth, Make mesh unchanged and in turn, the pipeline, the re-lock rule and its
 carry, the calibration correction in Make mesh, the whole Make mesh in Studio, its cuts, turn and bookkeeping); with
 the module 389 passed, 4 skipped (10 files, with the four compiled-module files). The branch's session ran the depth
-cache and near-depth tests on the graphics card (67 passed). Not run here on the graphics-card path.
+cache and near-depth tests on the graphics card (67 passed). Graphics-card path here, 2026-12-19: the same files and
+the four compiled-module files with the re-lock and Studio files, 16 in all, 451 passed, 3 skipped, no driver timeout.
 
 ## What the metrics mean
 
