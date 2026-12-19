@@ -11610,6 +11610,49 @@ Not checked: Align and the second-pass reference picture (same wrapper, not trie
 Known limit: if no context can be made in the instant between the test and the rebuild, the page shows its error
 screen. A restore logs harmless "object does not belong to this context" warnings in the browser console.
 
+## A re-lock nothing confirmed must hold for a second before Make mesh uses it (FEATURE_PLAN X4ac, 2026-12-18)
+
+Found on the owner's piston scan (161108): the last 16 kept frames (80.95 to 83.35 s) were misplaced by 2.8 to 32 mm
+(median 5.5 mm). They came in through seven re-locks after tracking losses, each lost again within 0.2 s, and none of
+them had a vote of the motion-sensor judge ("no base pose", a knock, or a gap past what the sensor knows). Fitness,
+inliers and rmse did not separate them from good re-locks. An earlier attempt, carrying the pose across the loss, was
+left out: it misplaced 41 frames on the same scan.
+
+The rule (`ohs/app/pipeline.py`, "A re-lock on probation"; Make mesh only, tracked markerless scans; live scanning
+and the tracking model are unchanged; `PipelineParams.relock_probation=False` is exactly the behaviour before):
+
+- A re-lock the judge did not confirm holds its frames and laser points back until tracking has gone on for 1 s
+  without a break. Then they are fused in order as before. Lost again first, or the scan ends: they are left out,
+  counted (`failures.relock_unproven`, `imu.relock_probation`) and said in a warning in plain words.
+- A re-lock the judge agrees with, right after such a held run, vouches for the run only when the two miss each other
+  by at most 3 mm (`RELOCK_JOIN_MAX_MISS_MM`); the judge's own 15 mm only says nothing jumped.
+- At most 90 frames are held; a stretch that keeps breaking up past that is left out and said as such.
+
+Whole real scans on the laptop (RTX 3070 Ti), Make mesh Standard, rule on against off:
+
+| Scan | Tracked frames, on / off | Left out | Where those frames sat (against the mesh without them) | Mesh |
+|---|---|---|---|---|
+| 161108 (piston) | 2388 / 2404 | 16 in 7 places | median 5.51 mm, 16 % of points within 1 mm | off has 12,751 vertices over 2 mm from on's mesh (3,282 over 15 mm); on has 9 over 5 mm from off's |
+| 160627 | 2862 / 2871 | 9 in 3 places | median 2.52 mm, 26 % within 1 mm | off has 3,058 vertices over 2 mm from on's mesh (172 over 15 mm); on has none over 5 mm |
+| 160833 | 3953 / 3953 | 0 | one re-lock held and proven (31 frames, 0.94 mm) | identical |
+| scan 10 | 5280 / 5280 | 0 | one join (miss 1.36 mm): 18 frames at 1.35 mm kept, as off | identical |
+| 191005 | 8819 / 8819 | 0 | two re-locks held and proven (60 frames, 0.82 mm) | identical |
+
+Frames kept by both sit in the same place (largest difference 0.008 mm, 0.006 degrees). Run time and memory are
+unchanged (161108: 762 s against 728 s, 2.35 against 2.40 GB). The final version was run on 161108, 160627 and scan
+10; 160833 and 191005 on the version before the 3 mm limit, where they had no join.
+
+Checks on the development PC, processor path, clean copy of main with the change: 15 core test files 311 passed, 4
+skipped; the whole Make mesh in Studio and the scorecard tests (6 files) 100 passed; with the compiled module 337
+passed, 4 skipped; UI 110 passed. `tests/test_app_process_unchanged.py`: trajectory, laser points and mesh digests
+unchanged, the report digests follow the new keys. Two rounds of independent review and a final re-check (fit to
+commit).
+
+Not done: the tests on the graphics-card path of the development PC (its driver timed out twice that day with no
+engine job on the card), and the scorecard scenes with the rule on. Known limits: the tracking model keeps the
+frames left out; a join shows that the re-lock and the held run agree, not that the run is right; pauses under 0.75 s
+count as tracking; times count from the first processed frame.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

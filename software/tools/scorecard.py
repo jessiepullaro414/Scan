@@ -1369,7 +1369,13 @@ def _app_fuse(rec: Path, out: Path, pp, poses: dict) -> None:
     # with a calibration the scan mended (process.self_calibrate), the one its camera path was tracked with
     pp = dataclasses.replace(pp, self_calibration=_track_report(out.parent).get("self_calibration"))
     # Straighten's fuses keep no depth: the fine pass on thin walls (process.fine_walls) uses Follow the camera's
-    process_recording(rec, tmp, params=dataclasses.replace(pp, fine_walls=False), poses=poses)
+    report = process_recording(rec, tmp, params=dataclasses.replace(pp, fine_walls=False), poses=poses)
+    # as the server's stage (ProcessManager._fuse_into): the tracked pass's probation of re-locks, which this pass at
+    # given poses cannot have (relock6c)
+    from ohs.app.process import carry_probation
+
+    if carry_probation(report, _track_report(out.parent)):
+        write_json(tmp / "report.json", _plain(report))
     shutil.rmtree(out, ignore_errors=True)
     tmp.rename(out)
 

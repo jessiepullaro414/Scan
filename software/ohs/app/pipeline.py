@@ -301,6 +301,30 @@ is not matched again: the kept depth, sigma and sigma profile are used as the ma
 matcher's device buffer is then not offered to the tracking filter). A tracked frame's depth that was
 matched is handed to the cache (its writer thread keeps it), unless the matcher's settings changed
 while it ran (a fallback to the processor).
+
+A re-lock on probation (``PipelineParams.relock_probation``; 2026-12-18; Make mesh only: ``process_recording`` turns
+the default None on for a tracked markerless scan, every other pipeline, the live one too, keeps it off). A re-lock
+(a frame tracked after lost frames) that the IMU judge did not confirm ("agrees"; no vote for whatever reason, or no
+judge) is accepted by the tracker as before, but its frames and their laser points do not count for the mesh until it
+has :data:`RELOCK_PROBATION_S` of continuous tracking (the time between consecutive tracked frames, no interval longer
+than the judge's break, 0.75 s, counted: a pause or a cut proves nothing): they are held out of the mesh model and
+the laser cloud, then fused in order exactly as they would have been (proven). A run lost again first is held until
+the next re-lock: when the judge agrees with that one and its miss (``mismatch_mm``, from the held run's last poses)
+is at most :data:`RELOCK_JOIN_MAX_MISS_MM` (3 mm; the judge's own 15 mm says only that nothing jumped, too loose to
+vouch for the held run at mesh accuracy), it joins the same chain and the tracked time adds up across the loss (each
+join and its miss are reported). An "agrees" that misses by more leaves the held run out and counts as an ordinary
+confirmed re-lock (fused at once); one without a miss leaves it out and goes on probation itself. A re-lock without a
+vote (or a refusal, or a loss longer than the judge's gap, 1 s) leaves the chain out: not fused, no laser points, not
+tracked in the trajectory (``ok`` False) and counted (:attr:`FramePipeline.relock_probation`,
+:attr:`FramePipeline.probation_dropped`); a re-lock without a vote then begins a chain of its own. A chain still held
+when the scan ends is left out too. At most :data:`RELOCK_PROBATION_MAX_FRAMES` frames are held: at the bound they are
+left out and the run goes on held from its next frame, a new chain of the same stretch (one place in the report,
+kind "cap"). An "agrees" right after a chain that was left out confirms nothing (the judge's base poses are that
+chain's): it goes on probation. The tracking model
+is not touched (it tracks as before, so a run that proves itself gives today's result). Off with single-model tracking
+(``track_filter_px`` 0: the mesh model is the tracking model) and during the scan's start (it holds its frames itself).
+On the owner's scan 161108 every unconfirmed re-lock from 80.95 s on was wrong and each of its runs ended in a new
+loss within 0.16-0.73 s; right unconfirmed re-locks on two other scans went on for many seconds.
 """
 from __future__ import annotations
 
@@ -319,7 +343,7 @@ import numpy as np
 from ohs.track.feature_odometry import FeatureOdometry
 from ohs.track.filter_gpu import TrackingFilterGpu
 from ohs.track.fusion import LaserCloud
-from ohs.track.accel_judge import AccelJudge
+from ohs.track.accel_judge import AccelJudge, AccelJudgeParams
 from ohs.track.imu_prior import GyroPredictor
 from ohs.track.markerless import RAYCAST_WEIGHT_THRESHOLD, VELOCITY_MAX_ACCEL, FusionParams, MarkerlessTracker
 from ohs.track.markers import MarkerParams, MarkerTracker
@@ -357,6 +381,21 @@ THIN_WALLS = ("auto", "on", "off")  # PipelineParams.thin_walls
 START_PREDICT = ("pose", "fit")  # PipelineParams.start_predict (module docstring, "The scan's start")
 START_DETAIL = ("frame", "window")  # PipelineParams.start_detail
 IMU_JUDGE = ("off", "relocks")  # PipelineParams.imu_judge
+# how long (s of recording time) an unconfirmed re-lock must last without a new loss before its frames count for the
+# mesh (module docstring, "A re-lock on probation"): above the longest wrong run of scan 161108 (0.73 s)
+RELOCK_PROBATION_S = 1.0
+# ... and the most frames a chain on probation holds (each one's depth and sigma: about 8 MB at 1280x800, so at most
+# about 740 MB); a chain proves itself in about 31 frames at Standard and 61 at 60 a second, unless its tracking is cut
+# by breaks or short runs: at the bound it is left out (said), and the run goes on held from its next frame
+RELOCK_PROBATION_MAX_FRAMES = 90
+# ... and the most an "agrees" may miss (the judge's mismatch_mm from the held run's last poses) to vouch for the held
+# run before it (a join): the judge's own limit, 15 mm, is too loose at mesh accuracy (the wrong runs of 161108 were
+# 2-6 mm off; the good re-locks of the real scans missed by 0.5-1.7 mm). Above it the held run is left out and the
+# re-lock counts as an ordinary confirmed one
+RELOCK_JOIN_MAX_MISS_MM = 3.0
+# ... and how many joins the report lists one by one (a flicker can join thousands; the count and the largest miss
+# cover them all)
+RELOCK_JOINS_LISTED = 20
 NOMINAL_WIDTH = 1280  # px per camera of the ELP module; pixel-based defaults are tuned for it
 GYRO_SIGMA_DEG = 0.02  # gyro rotation prior per frame used by the default fusion parameters
 # truncation of the tracking model on the GPU, in voxels (4 mm at its 2 mm voxels; module docstring, "Model backends")
@@ -701,8 +740,14 @@ class PipelineParams:
     # IMU carries the last two accepted poses is refused ("imu_disagrees"; no vote past 1 s, after a break, without
     # accelerometer samples or gravity yet, over a knock: then as before); "off" = as before. Needs the gyro prior on.
     imu_judge: str = "relocks"
+    # markerless: a re-lock no judge confirmed counts for the mesh only once it has lasted RELOCK_PROBATION_S (module
+    # docstring, "A re-lock on probation"). None: on in Make mesh (process_recording, a tracked markerless scan), off
+    # in every other pipeline (live); True: on; False: off, exactly as before.
+    relock_probation: bool | None = None
 
     def __post_init__(self) -> None:
+        if self.relock_probation is not None and not isinstance(self.relock_probation, bool):
+            raise ValueError(f"relock_probation must be True, False or None, got {self.relock_probation!r}")
         if self.near_depth not in ("auto", "on", "off"):
             raise ValueError(f"near_depth must be 'auto', 'on' or 'off', got {self.near_depth!r}")
         if self.mode not in MODES:
@@ -799,6 +844,21 @@ class _Held:
     def of(self, tracker: Any) -> TrackResult | None:
         """The result of ``tracker`` for this frame (None: it did not track it)."""
         return next((r for tr, r in self.res if tr is tracker), None)
+
+
+@dataclass(eq=False)
+class _OnProbation:
+    """A tracked frame of a re-lock on probation, held out of the mesh model and the laser cloud (module docstring,
+    "A re-lock on probation")."""
+
+    pos: int  # its place in the pipeline's trajectory
+    t: float
+    T_wc: np.ndarray
+    depth: np.ndarray | None  # what the mesh model fuses
+    sigma: np.ndarray | None
+    hole: tuple[float, float] | None  # the hole factor of the matcher that made its sigma (REVIEW F7)
+    fuse: bool  # False: a pose placed by the pictures' detail alone, which is fused nowhere ("Feature odometry")
+    pts: dict[str, np.ndarray] | None = None  # its laser points (camera frame); None: no laser points were made
 
 
 def _fit_start(P: list[np.ndarray], times: list[float], j: int) -> np.ndarray:
@@ -1032,6 +1092,13 @@ class FramePipeline:
         self._held_now: _Held | None = None  # the frame being processed, when it is held back
         #: what the scan's start did (None: it was off or has not ended yet)
         self.start_report: dict | None = None
+        # a re-lock on probation (module docstring, "A re-lock on probation"): on only with the separate tracking model
+        self._probation_on = bool(p.relock_probation) and p.mode == "markerless" and p.tracking and self.dual_model
+        if p.relock_probation and not self._probation_on:
+            log.info("relock_probation is set, but this pipeline %s: no re-lock is put on probation",
+                     "tracks on the mesh model itself (track_filter_px 0)" if p.mode == "markerless" and p.tracking
+                     else "does not track markerless")
+        self._probation_reset()
         #: detail mode on the CPU matcher's depth leaves its raw depth out this close (px) to a hole ("Detailed parts")
         hole = DETAIL_HOLE_PX_FLIP_1280 if self.depth_params.flip_average else DETAIL_HOLE_PX_1280
         self.detail_hole_px = int(round(hole * self.image_size[0] / NOMINAL_WIDTH))
@@ -1466,6 +1533,7 @@ class FramePipeline:
         n_fallbacks = len(self.gpu_fallbacks)
         t_start = time.perf_counter()
         self._held_now = None
+        self._prob_now = None
         mine = self._ahead  # this frame's depth begun ahead: used only for this same frame object
         if mine is not None and mine.frame is not frame:
             self.drop_ahead()
@@ -1647,6 +1715,8 @@ class FramePipeline:
                 pts = {name: self._clip_points(P, clip_plane) for name, P in pts.items()}
             if self._held_now is not None:  # the scan's start: added at the frame's pose when the start is over
                 self._held_now.pts = pts
+            elif self._prob_now is not None:  # a re-lock on probation: added when it has proven itself
+                self._prob_now.pts = pts
             elif track.ok:
                 self.cloud.add_frame(pts, track.T_wc, t=t)  # all lines at once: the frame counts once
             wait = _ms(t0)
@@ -1677,6 +1747,8 @@ class FramePipeline:
         self._n_ok += int(track.ok)
         self._trajectory.append((t, np.asarray(track.T_wc, dtype=np.float64).copy(), bool(track.ok)))
         self._held_now = None
+        if self._probation_on:
+            self._probation_step(track, t)
         if self._start_due:
             self.finish_start()
         return FrameResult(int(frame.index), t, left_r, right_r, depth, lines, pts, track, tim, lines_r, extra, sigma)
@@ -1874,7 +1946,14 @@ class FramePipeline:
             if fo_on and res.ok:
                 res.info.setdefault("source", "icp")
             # a pose placed by the pictures' detail alone is fused nowhere (module docstring, "Feature odometry")
-            if res.ok and self._held_now is None and res.info.get("source") != "features":
+            fuse = res.info.get("source") != "features"
+            if res.ok and self._held_now is None and self._on_probation(res, t):
+                # held out of the mesh model until the re-lock has proven itself (module docstring, "A re-lock on
+                # probation"): _probation_step at the end of the frame, once its laser points are in
+                self._prob_now = _OnProbation(len(self._trajectory), float(t),
+                                              np.asarray(res.T_wc, dtype=np.float64).copy(), depth, sigma,
+                                              self._hole_now, fuse)
+            elif res.ok and self._held_now is None and fuse:
                 self._fuse(depth, res.T_wc, t, tim, sigma)
         for k, v in res.info.get("timings_ms", {}).items():
             if k == "total":
@@ -2197,6 +2276,193 @@ class FramePipeline:
                 P = [A @ T for T in P]
         return P
 
+    # ------------------------------------------------------------------ a re-lock on probation (module docstring)
+    def _probation_reset(self) -> None:
+        """No re-lock on probation and every count at 0 (the pipeline's start, :meth:`reset`)."""
+        self._prob: list[_OnProbation] | None = None  # the held chain's frames, in order (None: no chain)
+        self._prob_t0 = 0.0  # ... the time of the re-lock that began it
+        self._prob_s = 0.0  # ... its continuous tracked time so far (s)
+        self._prob_prev: float | None = None  # ... the time of the run's last tracked frame (None: after a join)
+        self._prob_last = 0.0  # ... the time of its last tracked frame (the judge's base while it is lost)
+        self._prob_lost = False  # ... its last run was lost: held until the next re-lock
+        self._prob_now: _OnProbation | None = None  # the frame being processed, when it is held
+        self._prob_base_dropped = False  # the last chain was left out: the judge's base is its poses
+        self._prob_in_cap = False  # the held chain goes on a stretch the bound split (its place is that stretch's)
+        self._prob_join_miss: float | None = None  # the miss of the "agrees" joining the held chain at this frame
+        self._prob_counts = dict.fromkeys(("put_on", "joined", "not_joined", "proven", "dropped", "ended_on",
+                                           "capped", "frames_kept", "frames_left_out"), 0)
+        self._prob_places: list[dict[str, Any]] = []  # each stretch left out: where, how many frames, how it ended
+        self._prob_joins: list[dict[str, Any]] = []  # the first joins: when, and the judge's miss that vouched for it
+        self._prob_join_max: float | None = None  # the largest miss over all joins
+        self._prob_dropped: list[int] = []
+
+    def _judge_limits(self) -> tuple[float, float]:
+        """The judge's own break and gap limits (s): what is continuous tracking, and how long a lost chain may wait
+        for a re-lock the judge could tie to it (``AccelJudgeParams.break_s``, ``max_gap_s``; its defaults without a
+        judge)."""
+        jp = self.imu_judge.params if self.imu_judge is not None else AccelJudgeParams()
+        return float(jp.break_s), float(jp.max_gap_s)
+
+    def _on_probation(self, res: TrackResult, t: float) -> bool:
+        """The tracked frame ``res`` at ``t`` is held out of the mesh (module docstring, "A re-lock on probation"): a
+        held chain's run goes on, a re-lock the judge agrees with, missing by at most :data:`RELOCK_JOIN_MAX_MISS_MM`,
+        joins a held chain it is tied to, or it is a re-lock no judge confirmed (no "agrees", or an "agrees" whose base
+        is a chain that was left out). A held chain that this frame does not continue or join is left out here, before
+        the frame is counted; an "agrees" that missed by more is then an ordinary confirmed re-lock (not held)."""
+        if not self._probation_on:
+            return False
+        if self._prob is not None and not self._prob_lost:
+            return True
+        relock = not res.info.get("first_frame") and bool(int(res.info.get("lost_frames") or 0))
+        verdict = res.info.get("imu_judge") or {}
+        agrees = verdict.get("vote") == "agrees"
+        if self._prob is not None:
+            if relock and agrees and float(t) - self._prob_last <= self._judge_limits()[1] + 1e-9:
+                miss = verdict.get("mismatch_mm")
+                miss = None if isinstance(miss, bool) or not isinstance(miss, (int, float)) else float(miss)
+                if miss is not None and miss <= RELOCK_JOIN_MAX_MISS_MM + 1e-9:
+                    self._prob_join_miss = miss
+                    return True  # joins the chain (_probation_step)
+                # too far (or no miss) to vouch for the held run at mesh accuracy: the held run is left out
+                self._prob_counts["not_joined"] += 1
+                log.info("a re-lock at %.3f s the IMU judge agrees with misses the held run(s) since %.3f s by %s, "
+                         "more than %g mm: they are left out", float(t), self._prob_t0,
+                         "an unknown amount" if miss is None else f"{miss:.2f} mm", RELOCK_JOIN_MAX_MISS_MM)
+                self._drop(ended=False)
+                if miss is not None:  # the judge confirmed it all the same: an ordinary confirmed re-lock
+                    self._prob_base_dropped = False
+                    return False
+                return True  # without a miss: its base was the run left out, so it is held like any unconfirmed one
+            self._drop(ended=False)  # broken: no vote, a reseed, or past what the judge could tie to it
+        return relock and (not agrees or self._prob_base_dropped)
+
+    def _probation_step(self, track: TrackResult, t: float) -> None:
+        """The end of a frame (its laser points in): the frame held begins a chain, joins one or goes on with its run;
+        the chain is proven once its continuous tracked time reaches :data:`RELOCK_PROBATION_S`. A lost frame holds
+        the chain until the next re-lock, or leaves it out on a refusal or once the loss outlasts the judge's gap."""
+        e, self._prob_now = self._prob_now, None
+        t = float(t)
+        brk, gap = self._judge_limits()
+        if e is not None:
+            if self._prob is None:
+                self._prob, self._prob_t0, self._prob_s, self._prob_prev = [], t, 0.0, None
+                self._prob_counts["put_on"] += 1
+                self._prob_in_cap = False
+                v = track.info.get("imu_judge")
+                log.info("a re-lock at %.3f s no judge confirmed (%s) is on probation for %g s of tracking", t,
+                         "no IMU judge" if v is None else v.get("why") or v.get("vote") or "no vote",
+                         RELOCK_PROBATION_S)
+            elif not self._prob:  # the first frame of the chain the bound began again (R2-S1: counted, it can end)
+                self._prob_counts["put_on"] += 1
+            if self._prob_lost:
+                self._prob_prev = None  # the time lost between the runs is no tracking
+                self._prob_counts["joined"] += 1
+                miss = self._prob_join_miss
+                t_first = self._trajectory[0][0] if self._trajectory else t
+                if len(self._prob_joins) < RELOCK_JOINS_LISTED:  # the first ones; the count and the largest miss: all
+                    self._prob_joins.append({"t_s": round(t - t_first, 2),
+                                             "miss_mm": None if miss is None else round(float(miss), 2)})
+                if miss is not None:
+                    big = self._prob_join_max
+                    self._prob_join_max = float(miss) if big is None else max(big, float(miss))
+                log.info("a re-lock at %.3f s the IMU judge agrees with (miss %s mm) joins the held run(s) since "
+                         "%.3f s", t, "?" if miss is None else f"{miss:.2f}", self._prob_t0)
+            self._prob_join_miss = None
+            self._prob_lost = False
+            if self._prob_prev is not None and t - self._prob_prev <= brk:  # only continuous tracking counts
+                self._prob_s += t - self._prob_prev
+            self._prob_prev = self._prob_last = t
+            self._prob.append(e)
+            if self._prob_s >= RELOCK_PROBATION_S - 1e-9:
+                self._prove()
+            elif len(self._prob) >= RELOCK_PROBATION_MAX_FRAMES:
+                # the bound on what is held: left out, and the run goes on held from its next frame (a new chain, of
+                # the same stretch: one place in the report)
+                log.info("a run on probation since %.3f s holds %d frames without %g s of continuous tracking",
+                         self._prob_t0, len(self._prob), RELOCK_PROBATION_S)
+                self._drop(ended=False, cap=True)
+                self._prob, self._prob_t0, self._prob_s, self._prob_prev = [], t, 0.0, t  # counted at its first frame
+        elif self._prob is not None and not track.ok:
+            self._prob_lost = True
+            if track.info.get("reason") == "imu_disagrees" or t - self._prob_last > gap + 1e-9:
+                self._drop(ended=False)
+
+    def _prove(self) -> None:
+        """The chain has lasted: its frames fused and their laser points added, in order, as they would have been at
+        once."""
+        held, self._prob = self._prob or [], None
+        for e in held:
+            if e.fuse:
+                self._fuse(e.depth, e.T_wc, e.t, {}, e.sigma, pos=e.pos, hole=e.hole)
+            if e.pts is not None:
+                self.cloud.add_frame(e.pts, e.T_wc, t=e.t)
+        self._prob_counts["proven"] += 1
+        self._prob_counts["frames_kept"] += len(held)
+        self._prob_base_dropped = self._prob_lost = self._prob_in_cap = False
+        log.info("the re-lock at %.3f s held for %.2f s of tracking: its %d frames count for the mesh", self._prob_t0,
+                 self._prob_s, len(held))
+
+    def _drop(self, ended: bool, cap: bool = False) -> None:
+        """The chain is left out (lost again and not tied to the next re-lock; ``ended``: the scan ended while it
+        tracked; ``cap``: it reached :data:`RELOCK_PROBATION_MAX_FRAMES`): its frames are not fused, their laser
+        points not added, and they are no longer tracked frames of the trajectory. Its place in the report is a new
+        one (``kind`` "lost", "end" or "cap"), or, for a chain the bound began again, that stretch's (kind "cap")."""
+        held, self._prob = self._prob or [], None
+        self._prob_lost = False
+        in_cap, self._prob_in_cap = self._prob_in_cap, cap
+        if not held:
+            return
+        for e in held:
+            t, T, _ = self._trajectory[e.pos]
+            self._trajectory[e.pos] = (t, T, False)
+            self._prob_dropped.append(e.pos)
+        self._n_ok -= len(held)
+        self._prob_counts["capped" if cap else "ended_on" if ended else "dropped"] += 1
+        self._prob_counts["frames_left_out"] += len(held)
+        if in_cap and self._prob_places and self._prob_places[-1]["kind"] == "cap":
+            place = self._prob_places[-1]  # the same stretch, split by the bound: one place
+            place["frames"] += len(held)
+            place["at_end"] = bool(ended)
+        else:
+            t_first = self._trajectory[0][0] if self._trajectory else held[0].t
+            self._prob_places.append({"t_s": round(held[0].t - t_first, 2), "frames": len(held),
+                                      "at_end": bool(ended), "kind": "cap" if cap else "end" if ended else "lost"})
+        self._prob_base_dropped = True
+        log.info("the re-lock at %.3f s was on probation when %s: its %d frames are left out of the mesh and the "
+                 "laser points", self._prob_t0, "it reached the bound" if cap else "the scan ended" if ended
+                 else "tracking was lost again", len(held))
+
+    def finish_probation(self) -> None:
+        """The scan has ended: a chain still held is left out (it never had :data:`RELOCK_PROBATION_S` of tracking;
+        ``ended_on`` when it was tracking at the end, ``dropped`` when it was lost). Called by process_recording after
+        the last frame, by :meth:`close` and by everything that reads the whole scan; nothing when none is held."""
+        if self._prob is not None:
+            self._drop(ended=not self._prob_lost)
+
+    @property
+    def relock_probation(self) -> dict[str, Any]:
+        """What the probation of unconfirmed re-locks did (module docstring, "A re-lock on probation"): ``{"on":
+        False}`` when it is off, else ``on``, ``seconds``, ``max_frames``, ``join_max_miss_mm`` and the counts: chains
+        ``put_on`` probation (a chain the bound began again counts too), re-locks the judge agrees with that
+        ``joined`` one and that did ``not_joined`` (missed by more than ``join_max_miss_mm``, or no miss), chains
+        ``proven``, ``dropped`` (lost again first), ``ended_on`` (the scan ended) and ``capped`` (left out at the
+        bound), so that ``put_on`` = proven + dropped + ended_on + capped once nothing is held; their frames
+        ``frames_kept`` and ``frames_left_out``; ``places``: each stretch left out (``t_s`` into the scan from the
+        first processed frame, ``frames``, ``at_end``, ``kind``: "lost", "end" or "cap", one place for a stretch the
+        bound split); ``joins``: the first :data:`RELOCK_JOINS_LISTED` joins (``t_s``, the judge's ``miss_mm``;
+        ``joined`` counts them all) and ``joins_max_miss_mm``, the largest miss over all joins (None without one)."""
+        if not self._probation_on:
+            return {"on": False}
+        return {"on": True, "seconds": float(RELOCK_PROBATION_S), "max_frames": int(RELOCK_PROBATION_MAX_FRAMES),
+                "join_max_miss_mm": float(RELOCK_JOIN_MAX_MISS_MM), **self._prob_counts,
+                "places": [dict(x) for x in self._prob_places], "joins": [dict(x) for x in self._prob_joins],
+                "joins_max_miss_mm": None if self._prob_join_max is None else round(self._prob_join_max, 2)}
+
+    @property
+    def probation_dropped(self) -> list[int]:
+        """The places in :meth:`trajectory` of the frames the probation left out, in order."""
+        return list(self._prob_dropped)
+
     def _resolve_tracking_defaults(self) -> None:
         """The CPU path's defaults (module docstring): fill in ``DepthParams.flip_average`` and the tracking
         model's ``velocity_max_accel`` and ``raycast_weight_threshold`` where they are left ``None``. On the CPU
@@ -2309,6 +2575,7 @@ class FramePipeline:
         reconstruction is Open3D's (no confidence); with ``with_looks`` also each vertex's count of
         independent looks (float32, :meth:`ConfidenceTsdf.extract_mesh`), ``None`` the same way."""
         self.finish_start()
+        self.finish_probation()
         if not self.has_confidence:
             V, F, N = self.mesh()
             return (V, F, N, None, None) if with_looks else (V, F, N, None)
@@ -2328,6 +2595,7 @@ class FramePipeline:
         """TSDF zero-crossing points and normals ``(P, N)`` (world, mm), e.g. for Poisson meshing."""
         self._check_open()
         self.finish_start()
+        self.finish_probation()
         empty = (np.zeros((0, 3)), np.zeros((0, 3)))
         if self.markerless is None or self.markerless.n_integrated == 0:
             return empty
@@ -2341,6 +2609,7 @@ class FramePipeline:
         """The accumulated laser points (world frame, mm)."""
         if not self._closed:
             self.finish_start()
+            self.finish_probation()
         return self.cloud
 
     def release_model(self) -> MarkerlessTracker | ConfidenceTsdf | None:
@@ -2348,6 +2617,7 @@ class FramePipeline:
         no longer has one, and :meth:`close` leaves it alone."""
         self._check_open()
         self.finish_start()
+        self.finish_probation()
         m, self.markerless = self.markerless, None
         if self.tracker is m:
             self.tracker = None
@@ -2358,6 +2628,7 @@ class FramePipeline:
         the scan's start are those it ended with (module docstring, "The scan's start")."""
         if not self._closed:
             self.finish_start()
+            self.finish_probation()
         return [(t, T.copy(), ok) for t, T, ok in self._trajectory]
 
     def mark_lost(self, reason: str) -> None:
@@ -2403,6 +2674,7 @@ class FramePipeline:
         self._start_wide = False
         self._held_now = None
         self.start_report = None
+        self._probation_reset()  # a re-lock still on probation is forgotten with the scan
         if self.markers is not None:
             self.markers.reset()
         self.cloud.clear()
@@ -2430,6 +2702,8 @@ class FramePipeline:
             self._wide.close()
             self._wide = None
         self._start = None  # frames still held back are dropped
+        self._prob_now = None
+        self.finish_probation()  # ... and those of a re-lock on probation are left out: none stays marked tracked
         if self._laser_pool is not None:
             self._laser_pool.shutdown(wait=True)
             self._laser_pool = None

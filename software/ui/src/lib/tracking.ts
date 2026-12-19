@@ -33,6 +33,11 @@ const REASONS: Record<string, Reason> = {
     hint: "Move to a spot with an edge, a hole or a corner you scanned before.",
   },
   weak_view: { text: "This view is too flat to follow", hint: "Tilt the scanner so an edge or a corner is in view." },
+  // Make mesh only (ohs.app.pipeline, "A re-lock on probation"): frames left out of the mesh, never a live reason
+  relock_unproven: {
+    text: "Left out: the scanner found its place but lost it again within a second",
+    hint: "Scan that area again if surface is missing there.",
+  },
   // markers (AprilTags)
   not_initialized: { text: "Waiting for tags", hint: "Show at least 2 AprilTags to start the map." },
   no_tags: { text: "No tags in view", hint: "Point at an area with AprilTag stickers." },

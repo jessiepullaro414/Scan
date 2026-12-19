@@ -138,6 +138,7 @@ after the laser frames are read, and its result folder is removed when this call
 """
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import math
@@ -665,6 +666,73 @@ def features_warning(pipe: Any) -> str | None:
             f"{pts:,} laser points were placed at those positions and not checked against depth.")
 
 
+def probation_warning(block: dict[str, Any] | None) -> str | None:
+    """The report's warning when the probation of unconfirmed re-locks (ohs.app.pipeline, "A re-lock on probation")
+    left frames out, in plain words (no "probation", "re-lock" or "IMU"): how many frames, where and why, and what to
+    do; None when it left nothing out. Each place says what happened there (its ``kind``): tracking was lost again
+    ("lost"), the scan ended ("end"), or tracking kept breaking up so long that the frames held reached the bound
+    ("cap": one stretch, not a loss). Times are seconds from the first processed frame."""
+    places = list((block or {}).get("places") or [])
+    if not (block or {}).get("on") or not places:
+        return None
+
+    def kind(p: dict[str, Any]) -> str:  # a place written before kinds: by its at_end
+        return str(p.get("kind") or ("end" if p.get("at_end") else "lost"))
+
+    def count(m: int) -> str:
+        return f"{m:,} frame" if m == 1 else f"{m:,} frames"
+
+    def at(ps: list[dict[str, Any]]) -> str:
+        times = [f"{float(p['t_s']):.1f}" for p in ps[:3]]
+        when = times[0] if len(times) == 1 else ", ".join(times[:-1]) + " and " + times[-1]
+        return when + " s into the scan" + (f", and {len(ps) - 3} more" if len(ps) > 3 else "")
+
+    n = int(sum(int(p["frames"]) for p in places))
+    parts: list[tuple[str, int]] = []
+    lost = [p for p in places if kind(p) == "lost"]
+    if lost:
+        where = f"in one place (at {at(lost)})" if len(lost) == 1 else \
+            f"in {len(lost)} places (at {at(lost)})"
+        again = "was lost again" if len(lost) == 1 else "was lost again each time"
+        parts.append((f"{where} tracking found its place again but {again} before it had held for a second",
+                      sum(int(p["frames"]) for p in lost)))
+    cap = [p for p in places if kind(p) == "cap"]
+    if cap:
+        where = f"from {at(cap)}" if len(cap) == 1 else \
+            f"in {len(cap)} stretches (from {at(cap)})"
+        parts.append((f"{where} tracking kept breaking up, finding its place again over and over but never holding "
+                      "for a second without a break", sum(int(p["frames"]) for p in cap)))
+    end = [p for p in places if kind(p) == "end"]
+    if end:
+        parts.append(("at the end of the scan tracking had found its place again but had not yet held for a second "
+                      "without a break when the scan ended", sum(int(p["frames"]) for p in end)))
+    were, belong = ("was", "that frame belongs") if n == 1 else ("were", "those frames belong")
+    said = "; ".join(s if len(parts) == 1 else f"{s} ({count(m)})" for s, m in parts)
+    return (f"{count(n)} {were} left out of the mesh and the laser points because where {belong} could not be "
+            f"trusted: {said}. If part of the surface is missing there, scan that area again.")
+
+
+def carry_probation(report: dict[str, Any], track_report: dict[str, Any] | None) -> bool:
+    """A pass fused at given poses (Straighten, Build the surface) tracks nothing, so its probation of unconfirmed
+    re-locks is off and its report says nothing of it: the stage's report takes what the tracked pass's says when the
+    rule was on there (``imu.relock_probation``, ``failures.relock_unproven``, ``params.pipeline.relock_probation``
+    and the warning, not said twice). The frames left out have no pose, so they were not fused again. Returns
+    whether the tracked pass had the rule on; nothing changes otherwise."""
+    block = ((track_report or {}).get("imu") or {}).get("relock_probation") if isinstance(track_report, dict) else None
+    if not isinstance(block, dict) or not block.get("on"):
+        return False
+    report.setdefault("imu", {})["relock_probation"] = copy.deepcopy(block)
+    n = (track_report.get("failures") or {}).get("relock_unproven")
+    if n:
+        report.setdefault("failures", {})["relock_unproven"] = n
+    report.setdefault("params", {}).setdefault("pipeline", {})["relock_probation"] = True
+    w = probation_warning(block)
+    ws = [x for x in report.get("warnings") or [] if isinstance(x, str)]
+    if w and w not in ws:
+        report["warnings"] = ws + [w]
+    return True
+
+
 def _judge_row(v: dict[str, Any]) -> dict[str, Any]:
     """The IMU's vote on a re-lock for the frame's row, with the numbers that decided it: those of the poses a moment
     before the loss (``"base": "before_loss"``) when the last ones refused, else those of the last accepted poses."""
@@ -882,6 +950,10 @@ def process_recording(
         poses = {int(k): np.asarray(T, dtype=np.float64).reshape(4, 4) for k, T in poses.items()}
         # nothing is tracked: no tracking model and no gyro prior, only the reconstruction
         p = replace(p, pipeline=replace(p.pipeline, tracking=False, use_imu=False))
+    if p.pipeline.relock_probation is None and p.pipeline.mode == "markerless" and p.pipeline.tracking:
+        # Make mesh: a re-lock no judge confirmed counts for the mesh once it has lasted (ohs.app.pipeline, "A re-lock
+        # on probation"); off in every other pipeline (live)
+        p = replace(p, pipeline=replace(p.pipeline, relock_probation=True))
     export = _check_export(tuple(p.export))
     if int(p.frame_step) < 1:
         raise ValueError("frame_step must be >= 1")
@@ -1179,9 +1251,16 @@ def process_recording(
         if dots:
             feed_known(None)
         pipe.finish_start()
+        pipe.finish_probation()  # a re-lock still on probation at the end is left out (pipeline, "A re-lock on probation")
         pipe.free_near()  # the near search's matcher (graphics-card memory) is not needed after the last frame
         if pipe.start_report is not None:
             traj_rows = [(i, t, ok, T) for (i, _, _, _), (t, T, ok) in zip(traj_rows, pipe.trajectory())]
+        probation = pipe.relock_probation
+        for q in pipe.probation_dropped:  # frames the probation left out: not tracked frames of the scan
+            i, t_q, _, T_q = traj_rows[q]
+            traj_rows[q] = (i, t_q, False, T_q)
+            rows[q].update(ok=False, reason="relock_unproven", probation="dropped")
+            reasons["relock_unproven"] += 1  # with the failures: processed - tracked adds up
         # frames in turn: each laser frame placed between the dot frames' final poses, its points into the cloud
         laser_rows: list = []
         turn_block: dict[str, Any] | None = None
@@ -1240,6 +1319,8 @@ def process_recording(
                        if pipe.params.imu_judge != "off" else {})},
             "timings_ms": {key: _stats(v) for key, v in timings.items()},
         }
+        if probation.get("on"):  # what the probation of unconfirmed re-locks did (whenever it is on)
+            report["imu"]["relock_probation"] = probation
         if mending is not None:
             report["self_calibration"] = mending
         if turn_block is not None:
@@ -1388,6 +1469,9 @@ def process_recording(
             cw = cleaning_warning(cleaning)
             if cw:
                 report["warnings"].append(cw)
+        pw = probation_warning(probation)  # frames left out where tracking found its place again only briefly
+        if pw:
+            report["warnings"].append(pw)
         fw = features_warning(pipe)
         if fw:
             report["warnings"].append(fw)
@@ -1445,6 +1529,8 @@ def process_recording(
             "frame_step": p.frame_step, "export": list(export), "poisson": p.poisson,
             "clean_min_component": p.clean_min_component,
         }
+        if probation.get("on"):  # the switch (PipelineParams.relock_probation), recorded only when it is on
+            report["params"]["pipeline"]["relock_probation"] = True
         # where the work ran (M3): the GPU or the CPU, per stage
         de = getattr(pipe, "depth_estimator", None)
         # ... and every GPU stage that failed during the scan, at the frame it failed on (REVIEW F7)

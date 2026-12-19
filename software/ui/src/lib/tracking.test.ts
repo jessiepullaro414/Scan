@@ -3,7 +3,7 @@
  * sends a distance under its too_close_mm (DIST_MIN when it sends none) while the part is too near (ohs/server/near.py).
  * Plain TypeScript that Node runs as it is (type stripping), no test framework: a failed check throws.
  */
-import { DIST_MIN, TOO_CLOSE, ZONE_TEXT, describeTracking, distanceZone } from "./tracking.ts";
+import { DIST_MIN, TOO_CLOSE, ZONE_TEXT, describeReason, describeTracking, distanceZone } from "./tracking.ts";
 
 let checks = 0;
 function check(ok: boolean, what: string): void {
@@ -37,5 +37,9 @@ const far = describeTracking("lost", "few_inliers", 260);
 check(far.text === "Too little shape to follow", "lost at a good distance keeps its reason");
 check(describeTracking("lost", "few_inliers").text === "Too little shape to follow", "no distance given: as before");
 check(describeTracking("ok", null, 118).text === null, "tracking fine: the badge adds nothing (the gauge says it)");
+// the result viewer's "Frames not tracked" (report.failures): the frames Make mesh left out have words of their own
+const unproven = describeReason("relock_unproven");
+check(unproven?.text === "Left out: the scanner found its place but lost it again within a second" &&
+      unproven?.hint === "Scan that area again if surface is missing there.", "relock_unproven: its own words, not the key");
 
 console.log(`tracking.test: ${checks} checks passed`);

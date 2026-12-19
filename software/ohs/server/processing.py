@@ -2658,7 +2658,7 @@ class ProcessManager:
         the folder's move into place is the job's point of no return (``JobContext.commit``: a stage on the scan
         itself). ``into``: the folder's name when it is not ``name`` (Straighten builds beside its old folder).
         ``st_rep``: Straighten's report so far, when it is not yet in ``straighten.json``."""
-        from ohs.app.process import process_recording
+        from ohs.app.process import carry_probation, process_recording
 
         rec, mode, width = self._scan_params(sp)
         params = self._stage_params(mode, quality, voxel_mm, width,
@@ -2725,6 +2725,8 @@ class ProcessManager:
                 track_rep = _read_json(sp.dir / "track" / "report.json")
                 _carry_path_check(report, track_rep)
                 _carry_health_path(report, track_rep)
+                if poses is not None:  # tracked nothing: the tracked pass's probation of re-locks (relock6c)
+                    carry_probation(report, track_rep or self._tracked_report(sp))
             (tmp / "report.json").write_text(json.dumps(jsonable(report), indent=1), encoding="utf-8")
             if commit:
                 ctx.commit()  # a cancel from here on is too late: the stage's new folder goes in whole
