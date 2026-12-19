@@ -11661,7 +11661,12 @@ part of the upper piston reads 82.04 mm against 82.31 mm (calipers 83.47 mm); th
 24 mm against 103 mm. The flat top of the stack stands 145.2 mm above the table in the new mesh and 144.5 mm in the
 old one: two makes of one recording differ by 0.7 mm there.
 
-Not done: the scorecard scenes with the rule on. Known limits: the tracking model keeps the
+On the laptop (RTX 3070 Ti, d0618c1, 2026-12-19): the two re-lock test files 26 passed on the graphics-card path and
+26 on the processor path. Scorecard, core set (36 recordings, 15 scenes, tracked and true poses), the rule on against
+the rule off: identical on every scene; 837 metric rows identical, the other 71 are run time and memory only. On the
+simulated set the rule never acts; it acts on the real recordings above.
+
+Known limits: the tracking model keeps the
 frames left out; a join shows that the re-lock and the held run agree, not that the run is right; pauses under 0.75 s
 count as tracking; times count from the first processed frame.
 
