@@ -11851,6 +11851,81 @@ Not built, tried first and set aside: a follower that tracks every picture on it
 step 4). On scan 10 it took 20 ms a picture, cut the followed pictures by about 20 %, was 4 to 10 mm off in the worst
 tenth, and followed a projected dot pattern as if it were the part. Nothing of it is in the code.
 
+## A stricter bar for a live re-lock, after a loss of any length (2026-12-19)
+
+What changed: the live scan's settings only (`ohs.track.markerless.LIVE_RELOCK`): a frame registered after lost frames
+is refused when more than 3 % of its points lie in space the model saw empty (12 % before), and that is judged after a
+loss of any length (before: only in the first 4 s, 50 frames without times). Make mesh does not use these settings.
+
+Why it was looked at: in 26 one-minute live replays of scan 10 (2026-12-18/19) 4 of 46 re-locks came back at a wrong
+place and were fused at once (35, 88, 152 and 274 mm from Make mesh's path); three of them after 4.5 to 11.4 s lost,
+where the rule stood aside.
+
+**The test bed** (`relock7\trials.py`, not in the repository; numbers only here). The live tracking model is built
+over the whole of scan 10 at Make mesh's poses, every 5th picture. At an anchor every 2 s the tracker is put in the
+state a loss of 0.5, 1, 2, 4, 6 or 8 s leaves, the picture after the loss goes through the tracker's own `track`,
+nothing is fused, and the landing is compared with Make mesh's pose (wrong: more than 10 mm). The tracker is restored
+after each trial and a fingerprint of its state and of a ray cast of the model is compared: 0 differences in every
+run below.
+
+**Make mesh's path of scan 10 is itself wrong for 12 s.** The path of 2026-12-15 lost the part from picture 59903 to
+60197 (4.9 s), came back about 95 mm away, one pitch along the part's repeated shape, and jumped 74 mm home at
+picture 60912. Every normal-speed whole-length live replay of 2026-12-19 tracks straight through picture 60197
+(tracked, 7 to 8 mm from the prediction, fitness 0.8) and agrees with the path to 1 to 4 mm before and after. Pictures
+60197 to 60912 are left out of the bed's truth. The 2026-12-15 study (the sections "A re-lock the tracker can stand
+behind" and "What tells a wrong re-lock from a right one") judged re-locks at 147 to 160 s against this path: its
+"right re-locks after 5 to 7 s with a share up to 0.171" and "the 90 mm twin scores 0.000", the reasons for the 4 s
+limit, are not safe. They were not re-examined one by one.
+
+**Results on the bed, the same trials under the settings before and after** (graphics card; accepted re-locks):
+
+| model | trials | wrong accepted, before -> after | right accepted, before -> after |
+|---|---|---|---|
+| as built | 674 | 53 -> 15 (37 refused, 1 now lands right) | 246 -> 248 (all 246 stay right) |
+| drifting 2 mm and 0.2 deg | 472 | 33 -> 10 (23 refused) | 171 -> 173 (1 refused at a share of 0.036, 3 new) |
+
+Read from the landings of the settings before, a bar of 0.03 at any loss length would refuse 38 of 53 wrong and 0 of
+246 right (drifting: 24 of 33, 1 of 171); on the processor's Open3D model (942 trials, 226 right, 68 wrong) 37 of 68
+and 0 of 226. The processor's model was not rerun with the new settings themselves. Right landings' share on the
+graphics card: at most 0.026 (0.036 drifting); after 4 s or more lost at most 0.010 (0.012). Wrong landings: median
+0.07 to 0.10. Other measures tried and left out: inliers, points and fitness separate poorly; the fit error (rmse over
+1.0 to 1.3 mm) costs right re-locks once the model drifts; "no re-lock in a weak view" refuses nothing on the
+graphics-card model; how long a landing keeps tracking the unchanged model tells nothing (a third of the wrong ones
+track on for 3 s). Not built: a trial over the next half second (the re-lock dropped when the median share of the
+following pictures is over 0.03, nothing fused meanwhile); read from the landings before, it and the bar together
+would refuse 47 of 53 wrong for 1 of 246 right (drifting 30 of 33 for 2 of 171).
+
+A flaw of the bed, found on the way: its model build forces each picture to Make mesh's pose instead of registering
+it, so with the drifting model and the new bar the build's own re-lock after one lost picture was refused for 9 s (99
+pictures). The build is now exempt from the bar (the numbers above). What it does say about the tracker: where a live
+model has drifted by several mm, a right re-lock can be refused; with the tracker's own registration that was 1 of
+171.
+
+**Paced live replays on the graphics card** (today's code against the new settings, alternating):
+
+| replay | before | after |
+|---|---|---|
+| scan 10, whole length (192 s), normal speed: time lost | 0.3 %, 0.3 % (a third run had a 0.7 s stall in the replay's own reading: no measure) | 0.4 %, 1.6 %, 0.3 % |
+| ... wrong re-locks; pictures over 10 mm off outside the path's wrong stretch | 0; 0 | 0; 0 |
+| the 23:32 scan, 60 s: time lost (no reference path) | 30.2 %, 27.3 %, 27.7 % | 33.1 %, 27.3 %, 24.4 % |
+| scan 10, 60 s, 150 ms added to every picture: time lost | 91.0 %, 91.2 %, 4.6 % | 26.6 %, 29.0 %, 91.1 %, 69.9 %, 5.0 % |
+| ... wrong re-locks | 0 | 0 |
+
+In the run with the stall, the code before was lost for 59.6 s and re-locked 269 mm off. The slowed minute flips
+between "lost after a few seconds for good" and "gets through" with either setting: no gain is claimed, no harm seen.
+
+Limits, said plainly: one scan with a reference path, and the 0.03 is fitted on it. The bed's model is cleaner than a
+live one (no earlier wrong fusion; drift tried only to 2 mm). A refused trial in the bed is final, while live tries
+the next picture. The real replays have one to three re-locks each, so they show no harm rather than a gain. On the
+23:32 scan the new settings followed 3 to 5 % fewer pictures a second (14.7 to 15.0 against 15.1 to 15.8): after a
+long loss a second start is now registered on every lost picture. About a quarter of the wrong landings still pass
+the bar; the half-second trial would stop most of those and is not built. Not tried on the real scanner.
+
+Tests: `tests/test_track_markerless_relock.py` (four new: the live settings' values; a share between the old and the
+new bar refused after a short and after a 6 s loss; a share under the bar taken after both, with the velocity start
+compared after the long loss too), seen failing on the code before; the stand-aside itself stays tested with the limit
+set by hand.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

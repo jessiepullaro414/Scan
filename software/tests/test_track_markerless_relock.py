@@ -123,7 +123,7 @@ def test_live_settings_exist_and_defaults_are_off():
     p = FusionParams()
     assert p.relock_velocity_starts == () and p.relock_empty_max is None
     q = FusionParams(**LIVE)
-    assert q.relock_velocity_starts and q.relock_empty_max == pytest.approx(0.12)
+    assert q.relock_velocity_starts and q.relock_empty_max == pytest.approx(0.03)
     assert q.relock_velocity_tau_s == pytest.approx(TAU)
 
 
@@ -463,29 +463,35 @@ def test_defaults_relocalise_as_before():
 # loss; relock_rule_max_lost, in lost frames, when the frames have no times). On the owner's scan 10 the wrong re-locks
 # it refused came after 2 to 11 lost frames (under 1 s); after 63 to 87 lost frames (5 to 7 s) it refused right
 # re-locks (share up to 0.171, the true poses up to 0.232) and never caught a wrong one (the 90 mm twin scores 0.000):
-# past the limit it stands aside and the re-lock is taken from the one start, as without the rule.
+# past the limit it stands aside and the re-lock is taken from the one start, as without the rule. Until 2026-12-19 the
+# live settings held 4 s, 50 frames and the bar 0.12 (that study's "right re-locks after 5 to 7 s" were judged against a
+# path itself about 95 mm off there: not safe); the live scan now judges every loss (LIVE_RELOCK None, None, 0.03), so
+# the tests of the stand-aside set those limits and the bar they were written for by hand (RULE_SET).
 SHARE = 0.15  # a right re-lock's share after a long loss (scan 10: up to 0.171), above relock_empty_max (0.12)
+RULE_SET = {**LIVE, "relock_empty_max": 0.12, "relock_rule_max_lost_s": 4.0, "relock_rule_max_lost": 50}
 
 
-def _right_relock(tr, rng, lost_times, t1):
+def _right_relock(tr, rng, lost_times, t1, share: float = SHARE):
     """Lose a frame at each of ``lost_times`` (None: no times), then the right place (the seed's, the camera still)
-    with a share of SHARE; returns the result and the number of frames fused by it."""
+    with a share of ``share``; returns the result and the number of frames fused by it."""
     for tk in lost_times:
         r = tr.track(np.zeros((H, W), np.float32), None, tk, np.eye(3))
         assert not r.ok and r.info["reason"] == "no_depth"
     n0 = tr.n_integrated
-    tr._empty_frac = lambda *a, **kw: SHARE
+    tr._empty_frac = lambda *a, **kw: share
     r = tr.track(render_depth(_pose(0.0), rng, box=True), None, t1, np.eye(3))
     return r, tr.n_integrated - n0
 
 
 def test_live_settings_limit_the_rule_to_short_losses_and_defaults_do_not():
-    """The guard tests' premise: the live settings stop the rule after 4 s of loss (50 lost frames when there are no
-    times: about 12.3 frames a second); the defaults have no limit."""
+    """The stand-aside tests' premise: the limits they set by hand stop the rule after 4 s of loss (50 lost frames
+    when there are no times: about 12.3 frames a second); the defaults have no limit, and since 2026-12-19 neither have
+    the live settings (the rule judges a re-lock after a loss of any length)."""
     p = FusionParams()
     assert p.relock_rule_max_lost_s is None and p.relock_rule_max_lost is None
-    assert LIVE.get("relock_rule_max_lost_s") == pytest.approx(4.0), LIVE
-    assert LIVE.get("relock_rule_max_lost") == 50, LIVE
+    q = FusionParams(**RULE_SET)
+    assert q.relock_rule_max_lost_s == pytest.approx(4.0) and q.relock_rule_max_lost == 50
+    assert LIVE.get("relock_rule_max_lost_s", 0) is None and LIVE.get("relock_rule_max_lost", 0) is None, LIVE
 
 
 @pytest.mark.parametrize("bad", [dict(relock_rule_max_lost_s=-1.0), dict(relock_rule_max_lost=-1),
@@ -509,9 +515,9 @@ def test_the_rule_judges_a_relock_only_while_the_loss_is_short(n_lost, lost_s, j
     """Seeded still, ``n_lost`` frames lost over ``lost_s`` seconds, then the frame at its right place with a share of
     0.15: refused as contradicting the model while the loss is short; past 4 s the rule stands aside
     (``info["relock_rule"]`` says so, the share is still measured and reported) and the re-lock is taken and fused
-    from the one start, as without the rule."""
+    from the one start, as without the rule. (The limits and the bar set by hand: RULE_SET.)"""
     rng = np.random.default_rng(11)
-    tr = _tracker(**LIVE)
+    tr = _tracker(**RULE_SET)
     try:
         _, _, t = _seed(tr, rng, n=4, step=0.0)
         lost_times = [t + lost_s * (k + 1) / (n_lost + 1) for k in range(n_lost)]
@@ -532,9 +538,9 @@ def test_the_rule_judges_a_relock_only_while_the_loss_is_short(n_lost, lost_s, j
 
 @pytest.mark.parametrize("n_lost, judged", [(2, True), (50, True), (51, False)])
 def test_without_times_the_lost_frames_count(n_lost, judged):
-    """Frames without times (t None): the limit is the number of lost frames, 50 judged, 51 not."""
+    """Frames without times (t None): the limit is the number of lost frames, 50 judged, 51 not (RULE_SET)."""
     rng = np.random.default_rng(12)
-    tr = _tracker(**LIVE)
+    tr = _tracker(**RULE_SET)
     try:
         for k in range(4):
             assert tr.track(render_depth(_pose(0.0), rng, box=True), None, None, np.eye(3) if k else None).ok
@@ -562,3 +568,73 @@ def test_without_a_limit_a_long_loss_is_judged_as_before():
         assert fused == 0
     finally:
         tr.close()
+
+
+# The live bar at 3 %, judged after a loss of any length (2026-12-19): 1,146 simulated losses of 0.5 to 8 s over the
+# whole of scan 10 (GPU model, truth from Make mesh's path): right re-locks' share at most 0.026 (0.036 with the model
+# drifting), wrong ones' median 0.07 to 0.10; 0.03 refuses 38 of 53 wrong and 0 of 246 right; the old 0.12 with the
+# 4 s limit refused none of them.
+BETWEEN = 0.06  # a share over the live bar (0.03) and under the old one (0.12): the wrong re-locks' range
+
+
+def test_live_settings_hold_the_bar_and_no_loss_limit():
+    """LIVE_RELOCK holds exactly the bar 0.03 and no limit on the loss (None, None)."""
+    assert M.LIVE_RELOCK["relock_empty_max"] == 0.03, M.LIVE_RELOCK
+    assert M.LIVE_RELOCK["relock_rule_max_lost_s"] is None, M.LIVE_RELOCK
+    assert M.LIVE_RELOCK["relock_rule_max_lost"] is None, M.LIVE_RELOCK
+
+
+def test_live_settings_refuse_a_share_between_the_bars_after_a_long_loss():
+    """Seeded still, 45 frames lost over 6 s, then the frame with a share of 0.06: with the live settings the rule
+    judges it and refuses it ("relock_contradicts", nothing fused); it does not stand aside."""
+    rng = np.random.default_rng(14)
+    tr = _tracker(**M.LIVE_RELOCK)
+    try:
+        _, _, t = _seed(tr, rng, n=4, step=0.0)
+        r, fused = _right_relock(tr, rng, [t + 6.0 * (k + 1) / 46 for k in range(45)], t + 6.0, share=BETWEEN)
+        assert not r.ok and r.info.get("reason") == "relock_contradicts", (r.ok, r.info.get("reason"),
+                                                                           r.info.get("relock_rule"))
+        assert r.info["relock_rule"] is True and fused == 0 and tr.is_lost
+    finally:
+        tr.close()
+
+
+def test_live_settings_refuse_a_share_between_the_bars_after_a_short_loss():
+    """Seeded still, 2 frames lost over 0.4 s, then the frame with a share of 0.06: refused with the live settings."""
+    rng = np.random.default_rng(15)
+    tr = _tracker(**M.LIVE_RELOCK)
+    try:
+        _, _, t = _seed(tr, rng, n=4, step=0.0)
+        r, fused = _right_relock(tr, rng, [t + 0.4 * (k + 1) / 3 for k in range(2)], t + 0.4, share=BETWEEN)
+        assert not r.ok and r.info.get("reason") == "relock_contradicts", (r.ok, r.info.get("reason"))
+        assert r.info["relock_rule"] is True and fused == 0
+    finally:
+        tr.close()
+
+
+def test_live_settings_take_a_share_under_the_bar_after_short_and_long_losses():
+    """Seeded moving at 225 mm/s, then the camera stops at the seed's last place; after 1 lost frame (0.27 s) and,
+    on a second tracker, after 45 lost frames (6 s), the frame there with a share of 0.01: taken and fused with the
+    live settings, judged by the rule (``info["relock_rule"]`` True), and after the long loss too the starts are
+    compared: the velocity start is among the candidates."""
+    for n_lost, lost_s in ((1, 2 / SLOW), (45, 6.0)):
+        rng = np.random.default_rng(16)
+        tr = _tracker(**M.LIVE_RELOCK)
+        try:
+            _, x, t = _seed(tr, rng)
+            T0 = _pose(0.0)
+            for k in range(n_lost):
+                _lose(tr, t + lost_s * (k + 1) / (n_lost + 1))
+            n0 = tr.n_integrated
+            _fake_icp_to(tr, _world(_pose(x), T0), 0.65)
+            tr._empty_frac = lambda *a, **kw: 0.01
+            r = tr.track(render_depth(_pose(x), rng, box=True), None, t + lost_s, np.eye(3))
+            rel = r.info.get("relock")
+            assert r.ok, (n_lost, r.info.get("reason"), r.info.get("relock_rule"), rel)
+            assert r.info["relock_rule"] is True and tr.n_integrated == n0 + 1, (n_lost, r.info.get("relock_rule"))
+            assert rel is not None, (n_lost, r.info.get("relock_rule"))
+            starts = [c["start"] for c in rel["candidates"]]
+            assert starts[0] == "rest" and any(s.startswith("velocity") for s in starts), (n_lost, starts)
+            assert G.pose_error(r.T_wc, _world(_pose(x), T0))[1] < 1.0
+        finally:
+            tr.close()

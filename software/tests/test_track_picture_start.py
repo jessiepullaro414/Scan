@@ -114,7 +114,7 @@ def test_the_settings_are_checked():
     p = PictureStartParams()
     assert (p.n_corners, p.lk_win, p.lk_levels, p.fb_max_px, p.min_inliers, p.max_rms_px, p.wait_ms) == (
         200, 15, 4, 1.0, 30, 2.0, 40.0)
-    assert (p.carry_max_fails, p.carry_max_s) == (5, 4.0)  # 4 s: the free-space rule's time (LIVE_RELOCK)
+    assert (p.carry_max_fails, p.carry_max_s) == (5, 4.0)  # 4 s: until 2026-12-19 the free-space rule's time
     assert (p.static_px, p.static_pred_px, p.static_max_share) == (0.5, 3.0, 0.10)
     assert (p.far_mm, p.far_mm_s, p.far_deg_gyro, p.far_deg_pnp) == (30.0, 300.0, 3.0, 20.0)
     with pytest.raises(Exception):
@@ -363,8 +363,8 @@ def test_a_chain_goes_back_to_the_accepted_picture_after_five_failed_steps():
 
 
 def test_a_chain_goes_back_to_the_accepted_picture_after_four_seconds():
-    """4 s by default: the free-space rule judges a re-lock only in the first 4 s of a loss (LIVE_RELOCK), so no
-    re-lock from a carried start goes unjudged by it."""
+    """4 s by default: until 2026-12-19 the free-space rule judged a re-lock only in the first 4 s of a loss
+    (LIVE_RELOCK), so no re-lock from a carried start went unjudged by it; it now judges every one."""
     from ohs.track.picture_start import PictureStartParams, PictureStartRunner
 
     L, D = np.zeros((400, 640), np.uint8), np.full((400, 640), 250.0, np.float32)

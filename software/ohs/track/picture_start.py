@@ -48,8 +48,8 @@ passed the gates becomes the reference at its carried pose (unverified: only ICP
 that a loss longer than the reference stays in view can still be bridged. A step from a carried picture starts with
 no translation and the gyro's rotation between the two pictures (each reference keeps the gyro rotation accumulated
 since the last accepted pose; without one: no motion, PnP). After ``carry_max_fails`` failed steps in a row, or
-``carry_max_s`` (4 s: the time the free-space rule judges a re-lock) after the last accepted picture, it goes back to
-the last accepted picture. Any accepted picture becomes the reference at its accepted pose.
+``carry_max_s`` (4 s: until 2026-12-19 the time the free-space rule judged a re-lock) after the last accepted
+picture, it goes back to the last accepted picture. Any accepted picture becomes the reference at its accepted pose.
 
 **Limits.** The step follows what the pictures show. Light that moves with the scanner (the laser lines, the DOE
 dot pattern, its own highlights) pulls it towards "no motion": the ridge mask removes the lines, and the static-light
@@ -138,7 +138,7 @@ class PictureStartParams:
     wait_ms: float = 40.0  # longest wait for the step when the tracker is about to run; past it: today's start
     carry: bool = True
     carry_max_fails: int = 5
-    carry_max_s: float = 4.0  # the free-space rule judges re-locks in the first 4 s of a loss (LIVE_RELOCK)
+    carry_max_s: float = 4.0  # until 2026-12-19 the free-space rule judged re-locks in the first 4 s of a loss only
     seed: int = 0
 
     def __post_init__(self) -> None:

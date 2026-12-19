@@ -253,12 +253,20 @@ and 25 to 28 % at the two wrong ones; ordinary tracked frames 0.45 % on the medi
   device), or whose look-up failed (an OpenCL error mid-scan: one warning, never raised out of :meth:`track`), has
   the rule off until the next reset: one log line, ``info["relock_rule"]`` False, and re-locks judged as before the
   rule, from the one start, rather than every one refused for good.
-* **Only while the loss is short** (``relock_rule_max_lost_s``; ``relock_rule_max_lost`` lost frames when the frames
-  have no times): after a longer loss the rule stands aside, the re-lock is taken from the one start as without the
-  rule (no "relock_contradicts", "relock_unsure" or "relock_unjudged"), its share is still reported and
-  ``info["relock_rule"]`` says "not judged: lost 5.12 s". On scan 10 the wrong re-locks it refused came after 2 to 11
+* **The bar, after a loss of any length** (:data:`LIVE_RELOCK` since 2026-12-19: 0.03, no limit on the loss). Over
+  1,146 simulated losses of 0.5 to 8 s across the whole of scan 10 (GPU model, truth from Make mesh's path) right
+  re-locks had a share of at most 0.026 (0.036 with the model drifting 2 mm / 0.2 deg), at most 0.010 after 4 s or
+  more lost; wrong ones a median of 0.07 to 0.10. 0.03 refuses 38 of 53 wrong and 0 of 246 right (drifting: 24 of 33,
+  1 of 171); the 0.12 and the 4 s limit before refused none of them. One scan, the levels fitted on it.
+* **Only while the loss is short, when set** (``relock_rule_max_lost_s``; ``relock_rule_max_lost`` lost frames when
+  the frames have no times; None in :data:`LIVE_RELOCK` since 2026-12-19, 4 s / 50 frames before): after a longer loss
+  the rule stands aside, the re-lock is taken from the one start as without the rule (no "relock_contradicts",
+  "relock_unsure" or "relock_unjudged"), its share is still reported and ``info["relock_rule"]`` says "not judged:
+  lost 5.12 s". The 2026-12-15 study behind the limit: on scan 10 the wrong re-locks it refused came after 2 to 11
   lost frames; after 5 to 7 s of loss it refused right ones (share up to 0.171) and never caught a wrong one (a twin
-  90 mm along repeated geometry scores 0.000: no free-space measure sees it).
+  90 mm along repeated geometry scores 0.000: no free-space measure sees it). Not safe: that study judged them
+  against Make mesh's path, itself about 95 mm off from picture 60197 to 60900 (it came back from a 4.9 s loss one
+  pitch along the part's repeated shape and jumped home at 60912; the live replays track straight through).
 * **Starts compared** (``relock_velocity_starts``, ``relock_velocity_tau_s``): it is registered from the prediction
   ("rest", the last good pose turned by the gyro) and from that pose moved by each fraction of the last good velocity
   carried through the time lost, decayed (``v * tau * (1 - exp(-dt / tau))``: half the plain constant velocity at
@@ -459,17 +467,19 @@ EMPTY_TOL_MM = 2.0
 # ... where a voxel observed with at least this TSDF (truncated SDF / truncation) is space the model saw empty
 EMPTY_TSDF = 0.99
 #: the live scan's relocalisation (ohs.app.live, PipelineProcessor.params(); module docstring, "A relocalisation it
-#: can stand behind"): FusionParams fields, chosen from the owner's scan 10 (REPORT X4q, 2026-12-15). 0.12: about
-#: twice the worst ordinary tracked frame (6.3 %), half the best wrong re-lock (25.4 %)
+#: can stand behind"): FusionParams fields, chosen from the owner's scan 10. 0.03, judged after a loss of any length
+#: (2026-12-19): 1,146 simulated losses of 0.5 to 8 s over the whole scan on the GPU model, truth from Make mesh's
+#: path: right re-locks' share at most 0.026 (0.036 with the model drifting 2 mm / 0.2 deg), after 4 s or more lost at
+#: most 0.010; wrong ones' median 0.07 to 0.10. 0.03 refuses 38 of 53 wrong and 0 of 246 right (drifting: 24 of 33,
+#: 1 of 171); the 0.12 and 4 s / 50 frames of 2026-12-15 (REPORT X4q) refused none of them. One scan, levels fitted on it
 LIVE_RELOCK: dict[str, Any] = {
     "relock_velocity_starts": (1.0,),
     "relock_velocity_tau_s": 0.35,
-    "relock_empty_max": 0.12,
-    # the rule only while the loss is short (X4q-3, the attempts on the card): the wrong re-locks it refused came after
-    # 2 to 11 lost frames (under 1 s); after 63 to 87 (5 to 7 s) it refused right ones (share up to 0.171) and never
-    # caught a wrong one (the 90 mm twin scores 0.000). 50 frames: 4 s at the scan's 12.3 frames a second
-    "relock_rule_max_lost_s": 4.0,
-    "relock_rule_max_lost": 50,
+    "relock_empty_max": 0.03,
+    # no limit on the loss: the 4 s (50 frames) of 2026-12-15 came from right re-locks after 5 to 7 s judged against
+    # Make mesh's path where that path itself is about 95 mm off (pictures 60197 to 60900): not safe
+    "relock_rule_max_lost_s": None,
+    "relock_rule_max_lost": None,
 }
 #: the live scan's weak-view gate (module docstring, "A view too weak to hold the position"), on the GPU tracking model
 #: only: 6 mm: good steps in views under 0.02 moved at most 1.6-4.4 mm from the prediction on the GPU live replays of

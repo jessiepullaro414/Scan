@@ -470,11 +470,11 @@ def test_scan_replay_headless_records_frames_and_calibration(tmp_path, sim_rec, 
     p = pipe.params
     assert (p.mode, p.scale, p.use_imu, p.use_lasers) == ("markerless", 0.5, True, True)
     assert (p.depth.min_depth_mm, p.depth.max_depth_mm) == (150.0, 450.0) and p.markers.tag_mm == 20.0
-    assert p.fusion is not None and p.fusion.relock_empty_max == 0.12  # the live scan's relocalisation (X4q-3)
+    assert p.fusion is not None and p.fusion.relock_empty_max == 0.03  # the live scan's relocalisation (2026-12-19)
     # ... and its weak-view gate, on the GPU tracking model only (X4q-3 piece 2)
     assert p.fusion.weak_strength == 0.02 and p.fusion.weak_jump_mm == 6.0 and p.fusion.weak_models == ("gpu",)
-    # ... the free-space rule judging short losses only (X4q-3: 4 s, 50 lost frames without times)
-    assert p.fusion.relock_rule_max_lost_s == 4.0 and p.fusion.relock_rule_max_lost == 50
+    # ... the free-space rule judging a re-lock after a loss of any length (2026-12-19; 4 s, 50 frames until then)
+    assert p.fusion.relock_rule_max_lost_s is None and p.fusion.relock_rule_max_lost is None
     outp = capsys.readouterr().out
     assert "Recorded 5 frames" in outp and "ohs process" in outp
 
