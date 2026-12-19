@@ -1,11 +1,58 @@
 /** Materials: a procedural clay matcap (no texture download) and the live-mesh material. */
-import { CanvasTexture, DoubleSide, MeshStandardMaterial, SRGBColorSpace } from "three";
+import {
+  DataTexture,
+  DoubleSide,
+  LinearFilter,
+  LinearMipmapLinearFilter,
+  MeshStandardMaterial,
+  RGBAFormat,
+  SRGBColorSpace,
+  UnsignedByteType,
+} from "three";
 
-let clay: CanvasTexture | null = null;
+let clay: DataTexture | null = null;
 
-/** A neutral "clay" matcap drawn on a canvas: soft key light top-left, cool rim bottom-right. */
-export function clayMatcap(): CanvasTexture {
+/**
+ * A neutral "clay" matcap: soft key light top-left, cool rim bottom-right. Drawn once on a 2D canvas, whose pixels are
+ * read back at once: the texture holds them in memory, so three.js can upload them again into any renderer at any
+ * time (after a lost WebGL context too; a GPU reset may wipe an accelerated 2D canvas, which made clay surfaces black).
+ */
+export function clayMatcap(): DataTexture {
   if (clay) return clay;
+  const c = drawClay();
+  clay = clayTexture(c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data, c.width, c.height);
+  return clay;
+}
+
+/**
+ * The matcap texture over a canvas's RGBA pixels (rows top to bottom), set up as a CanvasTexture of that canvas would
+ * be: the same picture the same way up (the rows turned over here, as a CanvasTexture's flipY does on upload), sRGB,
+ * linear filtering with mipmaps.
+ */
+export function clayTexture(rgba: ArrayLike<number>, w: number, h: number): DataTexture {
+  const t = new DataTexture(flipRows(rgba, w, h), w, h, RGBAFormat, UnsignedByteType);
+  t.colorSpace = SRGBColorSpace;
+  t.magFilter = LinearFilter; // a DataTexture's defaults are Nearest, no mipmaps, no flip, alignment 1
+  t.minFilter = LinearMipmapLinearFilter;
+  t.generateMipmaps = true;
+  t.flipY = false;
+  t.unpackAlignment = 4;
+  t.needsUpdate = true;
+  return t;
+}
+
+/** RGBA pixels with the rows in the other order (bottom to top), as a new array. */
+export function flipRows(rgba: ArrayLike<number>, w: number, h: number): Uint8Array {
+  const row = w * 4;
+  const out = new Uint8Array(row * h);
+  for (let y = 0; y < h; y++) {
+    const from = (h - 1 - y) * row;
+    for (let i = 0; i < row; i++) out[y * row + i] = rgba[from + i];
+  }
+  return out;
+}
+
+function drawClay(): HTMLCanvasElement {
   const S = 256;
   const r = S / 2;
   const c = document.createElement("canvas");
@@ -42,10 +89,7 @@ export function clayMatcap(): CanvasTexture {
   g.fillStyle = grad;
   g.fillRect(0, 0, S, S);
   g.restore();
-
-  clay = new CanvasTexture(c);
-  clay.colorSpace = SRGBColorSpace;
-  return clay;
+  return c;
 }
 
 /**

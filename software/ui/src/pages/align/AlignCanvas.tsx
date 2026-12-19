@@ -17,6 +17,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 import { DoubleSide, MeshStandardMaterial, NeutralToneMapping, Sphere, Vector3, type BufferGeometry, type Group, type Mesh } from "three";
 import { applyPose, SCAN_PALETTE, type Vec3 } from "../../lib/align";
 import { CameraRig } from "../../three/CameraRig";
+import { ContextRecovery, useCanvasRecovery } from "../../three/ContextRecovery";
 import { cvRotation, cvToThree, gridYUnder, matrixFromRowMajor } from "../../three/coords";
 import { useUpsideDown } from "../../store/device";
 import { AxisGizmo, SceneGrid, StudioEnvironment, StudioLights } from "../../three/Studio";
@@ -42,9 +43,11 @@ function Stage({
   children: ReactNode;
 }) {
   const turned = useUpsideDown(); // cameras mounted upside down: the view turns about its line of sight
+  const recovery = useCanvasRecovery();
   return (
     <div className="absolute inset-0" role="img" aria-label={label} onPointerEnter={onPointerEnter}>
       <Canvas
+        key={recovery.key}
         frameloop="demand"
         dpr={[1, 2]}
         gl={{ antialias: true, alpha: true, powerPreference: "high-performance" }}
@@ -54,6 +57,7 @@ function Stage({
           gl.setClearColor(0x000000, 0);
         }}
       >
+        <ContextRecovery recovery={recovery}>
         <StudioEnvironment intensity={0.45} />
         <StudioLights strength={0.65} />
         <OrbitControls makeDefault enableDamping dampingFactor={0.12} zoomToCursor screenSpacePanning minDistance={5} maxDistance={20000} />
@@ -61,6 +65,7 @@ function Stage({
         <group rotation={cvRotation(turned)}>{children}</group>
         <SceneGrid y={gridY} />
         <AxisGizmo margin={[54, 54]} />
+        </ContextRecovery>
       </Canvas>
     </div>
   );

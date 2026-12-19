@@ -11577,6 +11577,39 @@ Not checked: the whole test suite with the module; a second recording; the strai
 processors or NumPy builds (the compiled 3-vector dot and norm follow NumPy's summing order, pinned by
 `test_einsum_and_norm_order` only). Nothing builds the module automatically: a PC without it runs the Python code.
 
+## The 3D views come back after the graphics driver resets (2026-12-18)
+
+On 2026-12-18 at 19:28 the graphics driver of the development PC timed out while Studio's window showed a finished
+mesh. The window's graphics process restarted, and from then on the mesh was drawn as a black silhouette until Studio
+was restarted. The mesh file was intact. The screens had no handling of a lost WebGL context.
+
+What changed (`ui/src/three/contextLoss.ts`, `ui/src/three/ContextRecovery.tsx`, used by all five 3D views: result
+viewer, Edit mesh, live scan, Align, second-pass reference):
+
+- The clay shading picture (`clayMatcap` in `ui/src/three/materials.ts`) is kept as pixels in the page's own memory (a
+  `DataTexture`), no longer as a canvas that the graphics side may wipe. It is uploaded again for any renderer at any
+  time, also when no 3D view was on screen at the reset.
+- When the context comes back, the studio lighting environment and the axis labels are made again and one frame is
+  drawn. Nothing is remounted: mesh, shading, camera and marks stay.
+- When the context stays lost (5 s, then 10 s, then every 20 s) and a test context can be made, the view is rebuilt on
+  a new canvas with the camera where it was. The live scan keeps its growing mesh, its trail and its framing, and the
+  finished mesh is not downloaded again.
+
+Checks:
+
+| Check | Result |
+|---|---|
+| `npm test` in a clean copy of main with the change | 110 pass, 0 fail (two new test files: `contextLoss.test.ts` with 34 checks, `materials.test.ts` with 22) |
+| `npm run build` (type check and bundle) | passes |
+| Independent review | one must-fix (the shading picture was redrawn only for a view on screen at the reset), fixed as above; back-off and one shared test context added |
+| Real browser (demo mode), context lost and restored after 1.2 s with `WEBGL_lose_context` | result viewer in plain grey and in studio lighting, Edit mesh, live scan during a simulated scan: same canvas, same picture and camera as before the loss; the live mesh went on growing |
+| Real browser, context lost and not restored | result viewer in studio lighting and live scan during a scan: a new canvas after 5 s with the same camera, shading and mesh; the live mesh went on growing |
+
+Not checked: Align and the second-pass reference picture (same wrapper, not tried in a browser); a real driver reset
+(the forced loss does not wipe a 2D canvas, so the first point above rests on its construction and its unit tests).
+Known limit: if no context can be made in the instant between the test and the rebuild, the page shows its error
+screen. A restore logs harmless "object does not belong to this context" warnings in the browser console.
+
 ## What the metrics mean
 
 - **Stereo errors** compare the estimated raw intrinsics/extrinsics (`K1`, `K2`, `R`, `T`) with

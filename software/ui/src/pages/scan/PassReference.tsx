@@ -14,6 +14,7 @@ import type { CheckPose } from "../../api/types";
 import { Spinner } from "../../components/ui/Feedback";
 import { decodeFaces, regionTriangles } from "../../lib/fits";
 import { CameraRig } from "../../three/CameraRig";
+import { ContextRecovery, useCanvasRecovery } from "../../three/ContextRecovery";
 import { cvRotation, cvToThree } from "../../three/coords";
 import { useUpsideDown } from "../../store/device";
 import { StudioEnvironment, StudioLights } from "../../three/Studio";
@@ -58,10 +59,12 @@ export function PassReference({ meshUrl, firstId, faces, poses, label }: { meshU
     for (const p of poses) out.expandByPoint(cvToThree(new Vector3(...p.position_mm)));
     return out;
   }, [geometry, poses, turned]);
+  const recovery = useCanvasRecovery();
   return (
     <div className="relative h-[210px] overflow-hidden rounded-lg border border-line viewport-bg" role="img" aria-label={label}>
       {geometry ? (
         <Canvas
+          key={recovery.key}
           frameloop="demand"
           dpr={[1, 2]}
           gl={{ antialias: true, alpha: true }}
@@ -71,6 +74,7 @@ export function PassReference({ meshUrl, firstId, faces, poses, label }: { meshU
             gl.setClearColor(0x000000, 0);
           }}
         >
+          <ContextRecovery recovery={recovery}>
           <StudioEnvironment intensity={0.45} />
           <StudioLights strength={0.65} />
           <OrbitControls makeDefault enableDamping dampingFactor={0.12} screenSpacePanning minDistance={5} maxDistance={20000} />
@@ -82,6 +86,7 @@ export function PassReference({ meshUrl, firstId, faces, poses, label }: { meshU
               <ScannerAt key={i} pose={p} label={false} />
             ))}
           </group>
+          </ContextRecovery>
         </Canvas>
       ) : load?.phase === "error" ? (
         <div className="grid h-full place-items-center p-3 text-center text-[11.5px] text-muted">

@@ -31,6 +31,7 @@ import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
 import type { HoleOutline, TrajectoryView } from "../../api/types";
 import { CameraRig } from "../../three/CameraRig";
+import { ContextRecovery, useCanvasRecovery } from "../../three/ContextRecovery";
 import { cvMatrix, cvRotation, cvToThree, gridYUnder } from "../../three/coords";
 import { useUpsideDown } from "../../store/device";
 import { deviationOf } from "../../three/deviation";
@@ -811,10 +812,12 @@ export function ProcessCanvas({
   }, [moves, gaps]);
   const meshRef = useRef<Mesh | null>(null);
   const model = <Model geometry={removed?.after ?? shown.geometry} shading={shading} wireframe={wireframe} meshRef={meshRef} />;
+  const recovery = useCanvasRecovery();
 
   return (
     <div className="absolute inset-0" role="img" aria-label="3D view of the mesh being processed">
       <Canvas
+        key={recovery.key}
         frameloop="demand"
         dpr={[1, 2]}
         gl={{ antialias: true, alpha: true, powerPreference: "high-performance" }}
@@ -824,6 +827,7 @@ export function ProcessCanvas({
           gl.setClearColor(0x000000, 0);
         }}
       >
+        <ContextRecovery recovery={recovery}>
         <StudioEnvironment intensity={shading === "studio" ? 0.55 : 0.4} />
         <StudioLights strength={shading === "studio" ? 0.75 : 0.6} />
         <OrbitControls
@@ -869,6 +873,7 @@ export function ProcessCanvas({
         />
         <SceneGrid y={gridY} />
         <AxisGizmo margin={[62, 62]} />
+        </ContextRecovery>
       </Canvas>
     </div>
   );

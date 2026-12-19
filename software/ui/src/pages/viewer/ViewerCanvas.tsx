@@ -34,6 +34,7 @@ import {
 } from "three";
 import { useUi } from "../../store/ui";
 import { CameraRig } from "../../three/CameraRig";
+import { ContextRecovery, useCanvasRecovery } from "../../three/ContextRecovery";
 import type { FitKind, FlushAnswer, PartFrameView, SectionAnswer, SectionPlane } from "../../api/types";
 import { deviationReadout, interpolateMove } from "../../lib/deviation";
 import { laserReadout } from "../../lib/lasers";
@@ -545,10 +546,12 @@ export function ViewerCanvas({
   const markerRadius = Math.max(0.6, bounds.radius * 0.007);
   const clip = section?.hideFront && section.plane ? section.plane : null;
   const model = <Model geometry={geometry} shading={shading} wireframe={wireframe} meshRef={meshRef} clip={clip} referenceLimit={reference?.limit} stress={stressPaint} />;
+  const recovery = useCanvasRecovery();
   return (
     // `isolate`: the labels in the view (fits, measurements) stack inside it, under the toolbar and the panels on top
     <div className="absolute inset-0 isolate" role="img" aria-label="3D view of the scan result">
       <Canvas
+        key={recovery.key}
         frameloop="demand"
         dpr={[1, 2]}
         gl={{ antialias: true, alpha: true, powerPreference: "high-performance" }}
@@ -559,6 +562,7 @@ export function ViewerCanvas({
           gl.localClippingEnabled = true; // the Section tool's "hide the front" (materials without planes are not clipped)
         }}
       >
+        <ContextRecovery recovery={recovery}>
         <StudioEnvironment intensity={shading === "studio" ? 0.55 : 0.4} />
         <StudioLights strength={shading === "studio" ? 0.75 : 0.6} />
         <OrbitControls makeDefault enableDamping dampingFactor={0.12} zoomToCursor screenSpacePanning minDistance={5} maxDistance={20000} />
@@ -613,6 +617,7 @@ export function ViewerCanvas({
         <ViewCapture marks={captureMarks} />
         <SceneGrid y={bounds.gridY} />
         <AxisGizmo margin={[62, 62]} />
+        </ContextRecovery>
       </Canvas>
     </div>
   );

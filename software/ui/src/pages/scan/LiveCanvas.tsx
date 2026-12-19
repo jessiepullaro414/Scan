@@ -10,7 +10,7 @@
 import { Html, Line, OrbitControls } from "@react-three/drei";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { RotateCcw } from "lucide-react";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   Box3,
   BufferAttribute,
@@ -40,6 +40,7 @@ import { useProjects } from "../../store/projects";
 import { useSession } from "../../store/session";
 import { toast } from "../../store/toasts";
 import { CameraRig } from "../../three/CameraRig";
+import { ContextRecovery, useCanvasRecovery } from "../../three/ContextRecovery";
 import { boundsOf, cvRotation, cvToThree, gridYUnder, matrixFromRowMajor } from "../../three/coords";
 import { useUpsideDown } from "../../store/device";
 import { clayMatcap, liveMeshMaterial, SRGB_TO_LINEAR } from "../../three/materials";
@@ -132,7 +133,11 @@ function hasNormals(n: Float32Array, V: number): boolean {
 }
 
 // ------------------------------------------------------------------ live mesh + auto framing
-function LiveMesh({ onBounds }: { onBounds: (boxCv: Box3 | null) => void }) {
+/** The auto-framing's state: `latest` as it is now; `kept` what a new canvas (a lost WebGL context, ContextRecovery.tsx) starts from. */
+type FramingKeep = { latest: { current: Framing }; kept: { current: Framing | null } };
+type Framing = { framed: boolean; follow: boolean; lastR: number };
+
+function LiveMesh({ onBounds, framing }: { onBounds: (boxCv: Box3 | null) => void; framing: FramingKeep }) {
   const mesh = useRef<Mesh>(null);
   const geo = useMemo(() => new LiveGeometry(), []);
   const mat = useMemo(() => liveMeshMaterial(), []);
@@ -141,9 +146,12 @@ function LiveMesh({ onBounds }: { onBounds: (boxCv: Box3 | null) => void }) {
   onBoundsRef.current = onBounds;
 
   useEffect(() => {
-    let framed = false;
-    let follow = true;
-    let lastR = 0;
+    // a new canvas after a lost WebGL context goes on where the old one was (no framing again)
+    let { framed, follow, lastR } = framing.kept.current ?? { framed: false, follow: true, lastR: 0 };
+    const save = () => {
+      framing.latest.current = { framed, follow, lastR };
+    };
+    save();
     // Auto-framing follows the growing model until the user actually moves the view
     // (a plain click on the canvas doesn't count).
     let dragging = false;
@@ -152,6 +160,7 @@ function LiveMesh({ onBounds }: { onBounds: (boxCv: Box3 | null) => void }) {
     };
     const onChange = () => {
       if (dragging) follow = false;
+      save();
     };
     const onEnd = () => {
       dragging = false;
@@ -183,6 +192,7 @@ function LiveMesh({ onBounds }: { onBounds: (boxCv: Box3 | null) => void }) {
           framed = false;
           follow = true;
           lastR = 0;
+          save();
           onBoundsRef.current(null);
         }
         return;
@@ -202,6 +212,7 @@ function LiveMesh({ onBounds }: { onBounds: (boxCv: Box3 | null) => void }) {
         lastR = s.radius;
         viewBus.emit({ type: "frame", animate: true, sphere: withScanner(s), margin: 0.92 });
       }
+      save();
     };
     const st = useLive.getState();
     apply(st.mesh, st.meshCount);
@@ -214,7 +225,7 @@ function LiveMesh({ onBounds }: { onBounds: (boxCv: Box3 | null) => void }) {
       controls?.removeEventListener("change", onChange);
       controls?.removeEventListener("end", onEnd);
     };
-  }, [geo, controls]);
+  }, [geo, controls, framing]);
 
   useEffect(
     () => () => {
@@ -335,7 +346,10 @@ function GhostScanner() {
   );
 }
 
-function Trail({ visible }: { visible: boolean }) {
+/** The trail's points and the last pose it took, kept by LiveCanvas: a new canvas (a lost WebGL context) draws them again. */
+type TrailKeep = { pts: { current: number[] }; lastAt: { current: number } };
+
+function Trail({ visible, keep }: { visible: boolean; keep: TrailKeep }) {
   const N = 360;
   const color = useThemeColors().accent;
   const line = useMemo(() => {
@@ -346,12 +360,33 @@ function Trail({ visible }: { visible: boolean }) {
     const m = new LineBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false });
     return new ThreeLine(g, m);
   }, []);
-  const pts = useRef<number[]>([]);
-  const lastAt = useRef(0);
+  const { pts, lastAt } = keep;
   const rgb = useMemo(() => {
     const v = parseInt(color.slice(1), 16);
     return [((v >> 16) & 255) / 255, ((v >> 8) & 255) / 255, (v & 255) / 255];
   }, [color]);
+  const draw = () => {
+    const P = pts.current;
+    const count = P.length / 3;
+    const pos = line.geometry.getAttribute("position") as BufferAttribute;
+    const col = line.geometry.getAttribute("color") as BufferAttribute;
+    (pos.array as Float32Array).set(P);
+    const ca = col.array as Float32Array;
+    for (let i = 0; i < count; i++) {
+      ca[i * 4] = rgb[0];
+      ca[i * 4 + 1] = rgb[1];
+      ca[i * 4 + 2] = rgb[2];
+      ca[i * 4 + 3] = Math.pow(i / Math.max(1, count - 1), 1.6) * 0.75;
+    }
+    pos.needsUpdate = true;
+    col.needsUpdate = true;
+    line.geometry.setDrawRange(0, count);
+    line.geometry.computeBoundingSphere();
+  };
+  // a new canvas: the trail so far
+  useEffect(() => {
+    if (pts.current.length) draw();
+  }, [line]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(
     () =>
@@ -395,21 +430,7 @@ function Trail({ visible }: { visible: boolean }) {
     }
     P.push(x, y, z);
     if (P.length > N * 3) P.splice(0, P.length - N * 3);
-    const count = P.length / 3;
-    const pos = line.geometry.getAttribute("position") as BufferAttribute;
-    const col = line.geometry.getAttribute("color") as BufferAttribute;
-    (pos.array as Float32Array).set(P);
-    const ca = col.array as Float32Array;
-    for (let i = 0; i < count; i++) {
-      ca[i * 4] = rgb[0];
-      ca[i * 4 + 1] = rgb[1];
-      ca[i * 4 + 2] = rgb[2];
-      ca[i * 4 + 3] = Math.pow(i / Math.max(1, count - 1), 1.6) * 0.75;
-    }
-    pos.needsUpdate = true;
-    col.needsUpdate = true;
-    line.geometry.setDrawRange(0, count);
-    line.geometry.computeBoundingSphere();
+    draw();
   });
 
   return <primitive object={line} visible={visible} />;
@@ -495,10 +516,23 @@ function FinishedMesh({ geometry, onBounds }: { geometry: BufferGeometry; onBoun
 }
 
 // ------------------------------------------------------------------ canvas
-function Scene({ showGrid, showTrail }: { showGrid: boolean; showTrail: boolean }) {
+function Scene({
+  showGrid,
+  showTrail,
+  finishedHolder,
+  framing,
+  trail,
+}: {
+  showGrid: boolean;
+  showTrail: boolean;
+  /** The finished mesh (FinishedMeshKeeper, outside the Canvas). */
+  finishedHolder: FinishedHolder;
+  framing: FramingKeep;
+  trail: TrailKeep;
+}) {
+  const finished = useSyncExternalStore(finishedHolder.subscribe, finishedHolder.get);
   const [gridY, setGridY] = useState(-110);
   const lastGrid = useRef(-110);
-  const finished = useFinishedMesh();
   const turned = useUpsideDown(); // cameras mounted upside down: the view turns about its line of sight
   const onBounds = (boxCv: Box3 | null) => {
     // Grid just under the model: three.js min y = −(OpenCV max y) (OpenCV min y for cameras mounted upside down).
@@ -536,12 +570,12 @@ function Scene({ showGrid, showTrail }: { showGrid: boolean; showTrail: boolean 
       <CameraRig getBounds={() => liveModel.sphere ?? HOME_SPHERE} defaultDirection={HOME_DIR} />
       <group rotation={cvRotation(turned)}>
         <group visible={!finished}>
-          <LiveMesh onBounds={onBounds} />
+          <LiveMesh onBounds={onBounds} framing={framing} />
         </group>
         {finished ? <FinishedMesh geometry={finished} onBounds={onBounds} /> : null}
         <LiveScanner />
         <GhostScanner />
-        <Trail visible={showTrail} />
+        <Trail visible={showTrail} keep={trail} />
       </group>
       {showGrid ? <SceneGrid y={gridY} /> : null}
       <AxisGizmo margin={[62, 62]} />
@@ -549,11 +583,52 @@ function Scene({ showGrid, showTrail }: { showGrid: boolean; showTrail: boolean 
   );
 }
 
+/** The finished mesh as useFinishedMesh has it, handed to the Scene without rendering the Canvas around it. */
+type FinishedHolder = { get: () => BufferGeometry | null; set: (g: BufferGeometry | null) => void; subscribe: (fn: () => void) => () => void };
+
+function finishedHolder(): FinishedHolder {
+  let value: BufferGeometry | null = null;
+  const listeners = new Set<() => void>();
+  return {
+    get: () => value,
+    set: (g) => {
+      if (g === value) return;
+      value = g;
+      for (const fn of [...listeners]) fn();
+    },
+    subscribe: (fn) => {
+      listeners.add(fn);
+      return () => {
+        listeners.delete(fn);
+      };
+    },
+  };
+}
+
+/**
+ * Holds the finished mesh outside the Canvas (a new canvas after a lost WebGL context does not download it again) and
+ * in a component of its own: its stores' changes (job progress) render this, not the Canvas.
+ */
+function FinishedMeshKeeper({ holder }: { holder: FinishedHolder }) {
+  const finished = useFinishedMesh();
+  useLayoutEffect(() => holder.set(finished), [holder, finished]);
+  return null;
+}
+
 /** Memoised: the page around it renders for reasons that do not concern the 3D view. */
 export const LiveCanvas = memo(function LiveCanvas({ showGrid, showTrail }: { showGrid: boolean; showTrail: boolean }) {
+  const finished = useMemo(finishedHolder, []);
+  // what lives in the scene but must outlast a new canvas after a lost WebGL context (ContextRecovery.tsx)
+  const framing = useMemo<FramingKeep>(() => ({ latest: { current: { framed: false, follow: true, lastR: 0 } }, kept: { current: null } }), []);
+  const trail = useMemo<TrailKeep>(() => ({ pts: { current: [] }, lastAt: { current: 0 } }), []);
+  const recovery = useCanvasRecovery(() => {
+    framing.kept.current = { ...framing.latest.current };
+  });
   return (
     <div className="absolute inset-0" role="img" aria-label="Live 3D model of the scan">
+      <FinishedMeshKeeper holder={finished} />
       <Canvas
+        key={recovery.key}
         dpr={[1, 2]}
         gl={{ antialias: true, alpha: true, powerPreference: "high-performance" }}
         camera={{ fov: 40, near: 2, far: 60000, position: [330, 380, 340] }}
@@ -562,7 +637,9 @@ export const LiveCanvas = memo(function LiveCanvas({ showGrid, showTrail }: { sh
           gl.setClearColor(0x000000, 0);
         }}
       >
-        <Scene showGrid={showGrid} showTrail={showTrail} />
+        <ContextRecovery recovery={recovery}>
+          <Scene showGrid={showGrid} showTrail={showTrail} finishedHolder={finished} framing={framing} trail={trail} />
+        </ContextRecovery>
       </Canvas>
     </div>
   );

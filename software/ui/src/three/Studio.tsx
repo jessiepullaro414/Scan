@@ -8,11 +8,16 @@ import { useEffect, useMemo } from "react";
 import { PMREMGenerator, type Scene } from "three";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { useUi } from "../store/ui";
+import { useGlGeneration } from "./ContextRecovery";
 
-/** The room environment, built once per renderer and scene; `intensity` only sets how strong it is. */
+/**
+ * The room environment, built once per renderer and scene, and again after a lost WebGL context came back (it lives
+ * only on the GPU, in a render target); `intensity` only sets how strong it is.
+ */
 export function StudioEnvironment({ intensity = 0.55 }: { intensity?: number }) {
   const gl = useThree((s) => s.gl);
   const scene = useThree((s) => s.scene) as Scene & { environmentIntensity?: number };
+  const generation = useGlGeneration();
   useEffect(() => {
     const pmrem = new PMREMGenerator(gl);
     const room = new RoomEnvironment();
@@ -28,7 +33,7 @@ export function StudioEnvironment({ intensity = 0.55 }: { intensity?: number }) 
         m.material?.dispose();
       });
     };
-  }, [gl, scene]);
+  }, [gl, scene, generation]);
   // its own effect: a change of the intensity (a switch of the shading) must not rebuild the environment
   useEffect(() => {
     scene.environmentIntensity = intensity;
@@ -79,11 +84,16 @@ export function SceneGrid({ y = 0 }: { y?: number }) {
   );
 }
 
-/** Axis gizmo of the view (y up); click an axis to look along it. */
+/**
+ * Axis gizmo of the view (y up); click an axis to look along it. Its axis heads are pictures drawn on 2D canvases:
+ * made again (a new key) after a lost WebGL context came back.
+ */
 export function AxisGizmo({ margin = [64, 64] as [number, number] }: { margin?: [number, number] }) {
+  const generation = useGlGeneration();
   return (
     <GizmoHelper alignment="bottom-right" margin={margin}>
       <GizmoViewport
+        key={generation}
         axisColors={["#f0605a", "#5fcf6a", "#5a9cff"]}
         labelColor="#0b0d11"
         axisHeadScale={0.95}
