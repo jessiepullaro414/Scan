@@ -63,10 +63,47 @@ def test_a_damaged_file_is_a_miss_and_goes(tmp_path):
     c.flush()
     (f,) = list((tmp_path / "dc").glob("*.depth"))
     raw = bytearray(f.read_bytes())
-    raw[-10] ^= 0xFF  # a flipped byte in the compressed data
+    raw[-10] ^= 0xFF  # a flipped byte, and the end cut off
     f.write_bytes(bytes(raw[:-3]))
     assert c.get("k1", 3) is None and not f.exists()
     assert c.stats()["damaged"] == 1
+    c.remove()
+
+
+def test_odd_values_come_back_bit_for_bit(tmp_path):
+    """Only +0.0 is left out of the file: NaN, infinity, -0.0 and a sigma that is not exactly where the depth is all
+    come back with the same bits."""
+    from ohs.app.process import DepthCache
+
+    c = DepthCache(tmp_path / "dc")
+    d, s = _arrays(5, shape=(37, 61))  # a pixel count that is no multiple of 8
+    d[0, :4] = [np.nan, -0.0, np.inf, -np.inf]
+    s2 = s.copy()
+    s2[1, :] = 0.5  # a sigma where there is no depth, and none where there is one
+    s2[2, :] = 0.0
+    s2[3, 0] = np.nan
+    empty = np.zeros_like(d)
+    for i, (dd, ss) in enumerate([(d, s), (d, s2), (d, None), (empty, empty), (empty, s2)]):
+        c.put(f"k{i}", i, dd, ss, "gpu")
+        c.flush()
+        got = c.get(f"k{i}", i)
+        assert got is not None and got[0].tobytes() == dd.tobytes()
+        assert (got[1] is None) if ss is None else (got[1].tobytes() == ss.tobytes())
+        assert got[0].flags.writeable
+    c.remove()
+
+
+def test_a_changed_byte_is_a_miss(tmp_path):
+    from ohs.app.process import DepthCache
+
+    c = DepthCache(tmp_path / "dc")
+    c.put("k1", 3, *_arrays(6), "gpu")
+    c.flush()
+    (f,) = list((tmp_path / "dc").glob("*.depth"))
+    raw = bytearray(f.read_bytes())
+    raw[-10] ^= 0x01  # same length, one bit of one value
+    f.write_bytes(bytes(raw))
+    assert c.get("k1", 3) is None and not f.exists() and c.stats()["damaged"] == 1
     c.remove()
 
 

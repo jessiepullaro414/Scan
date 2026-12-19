@@ -73,7 +73,16 @@ The module `ohs_native`, optional, called from Python. Bit-identical throughout.
 
 **The whole of step A, measured** (600 frames of one recording with Studio's Make mesh settings, three alternating pairs through the waiting line, mesh, camera path and laser points identical in all six runs): 152.7 s without the module and 139.8 s with it (medians), so 8 % less time; 217 s of processor time against 167 s, so 23 % less; a frame 238 ms against 219, of which depth on the graphics card is about 127. `tests/test_app_process_unchanged.py` passes with the module on and off.
 
-**Gate:** a measured gain on a whole Make mesh, through the waiting line, on at least two recordings. One recording so far, and the first of the three passes only.
+**Gate:** a measured gain on a whole Make mesh, through the waiting line, on at least two recordings. **Met, with a limit.** A second recording (600 frames, two alternating pairs, the three files identical in all four runs): processor time 127 and 130 s with the module against 183 and 186 s without, so 29 % less; the run times were 110 and 133 s against 121 and 129 s, too far apart between runs of the same kind to show a gain.
+
+**The other two passes, measured** (the first recording to frame 2400, 1,200 frames, the passes chained as `ohs/server/processing.py` chains them):
+
+- **Straighten** takes 130 s with the module and 142 s without, the outputs identical. Of the 130 s, 101 are a second run over every frame (the fuse at the corrected poses), 20 the laser crossings and 9 the closing of the loops. Summed over its threads, the fuse spends 47 s on the files of kept depth (zlib and reading), 40 s in OpenCV, 27 s waiting for the graphics card, 23 s decoding PNG pictures, 13 s in the module and 33 s in the engine's own Python, the last spread over more than a hundred lines of which none is above 4 s. **Nothing there is a step for this module.**
+- **Refine with lasers** takes 4 s, 60 % of it scipy's sparse products. Not worth a step.
+- **What would shorten Straighten is not a language.** The first pass did not keep the depth of 117 of 1,200 frames because the writer was busy, so the second matches them again on the graphics card; the kept depth is compressed with zlib and copied once more when read (`ohs/app/process.py`, `_decode`); the laser lines are extracted a second time. Each is a change to the engine, to be measured as one.
+- **The kept depth, done (2026-12-18).** zlib took about 230 ms a frame to compress, longer than a frame takes, which is why frames were not kept. Only 18 % of a frame's pixels hold a depth, so the file is now a bit mask and the values under it, with a checksum and no compression (`DepthCache`, format 2): 21 ms to write, 23 ms to read, bit for bit the same arrays, files 38 % larger (2.4 against 1.75 MB a frame). One run of each, back to back on the same 1,200 frames, outputs identical: the first pass kept 1,200 frames instead of 1,040, in 346 s against 353 s, with 462 s of processor time against 717 s; Straighten took 130 s against 173 s (its fuse 93 s against 136 s). The laser lines are still extracted twice.
+
+So step A is finished as far as it pays: what is left in Python on a frame's path is small, or belongs to a library, or waits for the graphics card. More speed from Rust needs step B.
 
 ### B. The frame loop in Rust (L)
 
